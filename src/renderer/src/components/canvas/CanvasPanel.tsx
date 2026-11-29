@@ -534,8 +534,8 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
         </div>
       )}
 
-      {/* Inner wrapper — clips content within rounded corners */}
-      <div className="relative z-[1] flex flex-col flex-1 min-h-0 overflow-hidden rounded-[11px]">
+      {/* Match the outer radius, minus the panel's 1px border, so content follows the status border. */}
+      <div className="relative z-[1] flex flex-col flex-1 min-h-0 overflow-hidden rounded-[calc(var(--radius-xl)-1px)]">
       {/* Title bar — drag handle */}
       <div
         className={`flex items-center gap-2 px-3 py-2 border-b border-border/40 flex-shrink-0 cursor-grab active:cursor-grabbing group select-none ${cfg.bg}`}
@@ -659,7 +659,7 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
       )}
 
       {/* Paint the status border above the clipped content and resize handle so the rounded corner stays visible. */}
-      <div data-canvas-panel-border="true" className={`pointer-events-none absolute -inset-px z-[2] rounded-xl border ${cfg.border}`} aria-hidden="true" />
+      <div data-canvas-panel-border="true" className={`pointer-events-none absolute -inset-px z-[2] rounded-[inherit] border ${cfg.border}`} aria-hidden="true" />
 
       {/* Side handle — React Flow style, for task panels: click to create browser, drag to connect */}
       {panel.type === 'task' && !isCollapsed && !isDragging && (
