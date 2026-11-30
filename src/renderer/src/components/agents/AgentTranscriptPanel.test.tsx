@@ -774,4 +774,23 @@ git push 2>&1 | tail -2`
     expect(block).toHaveAttribute('data-running', 'true')
     expect(screen.getByRole('button', { name: /Working… · 1 command so far|Working… · 1 step so far/ })).toBeInTheDocument()
   })
+
+  it('shows child agent tools in the running step count', () => {
+    const now = new Date()
+    render(
+      <AgentTranscriptPanel
+        messages={[
+          { id: 'u1', role: 'user', content: 'Fix it', timestamp: now, partType: 'text' },
+          { id: 'agent', role: 'assistant', content: 'Agent', timestamp: now, partType: 'tool', tool: { name: 'Agent', status: 'running' } },
+          {
+            id: 'child', role: 'assistant', content: '', timestamp: now, partType: 'task_progress',
+            taskProgress: { taskId: 'child-1', status: 'running', description: 'Fix bug', usage: { total_tokens: 5000, tool_uses: 86, duration_ms: 720000 } }
+          }
+        ]}
+        status={SessionStatus.WORKING}
+        onStop={() => undefined}
+      />
+    )
+    expect(screen.getByRole('button', { name: /Working… · 87 steps so far/ })).toBeInTheDocument()
+  })
 })

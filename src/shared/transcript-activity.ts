@@ -45,6 +45,10 @@ export interface ActivityMessageLike {
     questions?: unknown[]
     todos?: unknown[]
   }
+  taskProgress?: {
+    taskId: string
+    usage?: { tool_uses: number }
+  }
 }
 
 /** Where a part belongs. `text` is an assistant reply-or-note; see above. */
@@ -198,11 +202,24 @@ export function isFailedTool(message: ActivityMessageLike): boolean {
   return s === 'error' || s === 'failed'
 }
 
-/** Tool calls that count as steps: no plan updates, no thinking, no notes. */
+/** Direct tool calls that count as steps: no plan updates, thinking, or notes. */
 export function blockSteps<M extends ActivityMessageLike>(block: ActivityBlock<M>): M[] {
   return block.messages.filter(
     (m) => m.partType !== 'reasoning' && Boolean(m.tool?.name) && !(m.tool?.todos && m.tool.todos.length > 0)
   )
+}
+
+/** Task progress updates report a cumulative count for each child agent. */
+export function childToolCount(block: ActivityBlock): number {
+  const counts = new Map<string, number>()
+  for (const message of block.messages) {
+    if (message.partType !== 'task_progress') continue
+    const progress = message.taskProgress
+    const uses = progress?.usage?.tool_uses
+    if (!progress?.taskId || typeof uses !== 'number' || !Number.isSafeInteger(uses) || uses < 0) continue
+    counts.set(progress.taskId, Math.max(counts.get(progress.taskId) ?? 0, uses))
+  }
+  return [...counts.values()].reduce((sum, count) => sum + count, 0)
 }
 
 /**
@@ -288,10 +305,11 @@ export function formatActivityClock(ms: number): string {
 
 /**
  * "12 steps · 5 file reads · 3 commands": the largest families first, at most
- * three. With one family it replaces the step count.
+ * three. With one family it replaces the step count. Child agent tools add to
+ * the total and get their own label.
  */
-export function stepCountsText(steps: readonly ActivityMessageLike[]): string {
-  if (steps.length === 0) return ''
+export function stepCountsText(steps: readonly ActivityMessageLike[], childTools = 0): string {
+  if (steps.length === 0 && childTools === 0) return ''
   const counts = new Map<StepFamily, number>()
   for (const step of steps) {
     const family = stepFamily(step)
@@ -300,7 +318,14 @@ export function stepCountsText(steps: readonly ActivityMessageLike[]): string {
   const ranked = [...counts.entries()].sort(
     (a, b) => b[1] - a[1] || FAMILY_ORDER.indexOf(a[0]) - FAMILY_ORDER.indexOf(b[0])
   )
-  const total = plural(steps.length, 'step', 'steps')
+  const total = plural(steps.length + childTools, 'step', 'steps')
+  if (childTools > 0) {
+    const named = ranked
+      .filter(([family]) => family !== 'tool')
+      .slice(0, 2)
+      .map(([family, n]) => plural(n, ...NOUNS[family]))
+    return [total, plural(childTools, 'child tool', 'child tools'), ...named].join(' · ')
+  }
   if (ranked.length === 1) {
     const [family, n] = ranked[0]
     return family === 'tool' ? total : plural(n, ...NOUNS[family])
@@ -347,20 +372,21 @@ export function blockSummary(
   state: { running: boolean; nowMs?: number }
 ): { title: string; detail: string; elapsed: string | null } {
   const steps = blockSteps(block)
+  const childTools = childToolCount(block)
   if (state.running) {
     const latestNote = [...block.messages].reverse().find((m) => block.noteIds.has(m.id))
     const title = latestNote ? noteSummary(latestNote.content) : ''
     const elapsedMs = (state.nowMs ?? Date.now()) - block.startedAtMs
     return {
       title: title || 'Working…',
-      detail: steps.length ? `${plural(steps.length, 'step', 'steps')} so far` : '',
+      detail: steps.length + childTools ? `${plural(steps.length + childTools, 'step', 'steps')} so far` : '',
       elapsed: elapsedMs >= 1000 ? formatActivityClock(elapsedMs) : null
     }
   }
   const durationMs = block.endedAtMs - block.startedAtMs
   return {
     title: durationMs >= 1000 ? `Worked for ${formatActivityDuration(durationMs)}` : 'Worked',
-    detail: stepCountsText(steps),
+    detail: stepCountsText(steps, childTools),
     elapsed: null
   }
 }
