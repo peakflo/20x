@@ -231,6 +231,28 @@ describe('summary text', () => {
     if (fresh.type !== 'activity') throw new Error('expected block')
     expect(blockSummary(fresh.block, { running: true, nowMs: T0 + 500 }).title).toBe('Working…')
   })
+
+  it('includes child agent tool use without counting progress updates twice', () => {
+    const progress = (id: string, taskId: string, uses?: number): ActivityMessageLike => ({
+      id,
+      role: 'assistant',
+      content: '',
+      timestamp: at(5),
+      partType: 'task_progress',
+      taskProgress: { taskId, usage: uses === undefined ? undefined : { tool_uses: uses } }
+    })
+    const [, item] = groupActivity([
+      user('u'),
+      tool('agent', 'Agent', 0),
+      progress('started', 'task-a'),
+      progress('update', 'task-a', 12),
+      progress('finished', 'task-a', 86),
+      progress('other', 'task-b', 3)
+    ])
+    if (item.type !== 'activity') throw new Error('expected block')
+    expect(blockSummary(item.block, { running: true, nowMs: T0 + 10_000 }).detail).toBe('90 steps so far')
+    expect(blockSummary(item.block, { running: false }).detail).toBe('90 steps · 89 child tools')
+  })
 })
 
 describe('notePlainText', () => {

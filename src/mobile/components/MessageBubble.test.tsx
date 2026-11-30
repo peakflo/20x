@@ -374,6 +374,19 @@ describe('ActivityBlockView', () => {
     expect(screen.getByRole('button', { name: /Running the tests · 2 steps so far/ })).toBeTruthy()
   })
 
+  it('shows child agent tools in the running step count', () => {
+    const block = firstBlock([
+      transcript[0],
+      msg('agent', { partType: 'tool', content: 'Agent', tool: { name: 'Agent', status: 'running' } }, 1),
+      msg('child', {
+        partType: 'task_progress',
+        taskProgress: { taskId: 'child-1', status: 'running', description: 'Fix bug', usage: { total_tokens: 5000, tool_uses: 86, duration_ms: 720000 } }
+      }, 2)
+    ])
+    render(<ActivityBlockView block={block} open={false} onOpenChange={vi.fn()} running />)
+    expect(screen.getByRole('button', { name: /Working… · 87 steps so far/ })).toBeTruthy()
+  })
+
   it('keeps an unrecovered failure visible while collapsed', () => {
     const onOpenChange = vi.fn()
     const block = firstBlock([
