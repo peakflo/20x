@@ -25,8 +25,7 @@ import { ActivityBlock } from './ActivityBlock'
 const EMPTY_ARTIFACTS: Artifact[] = []
 
 // Approximate rendered height (px) of the "Agent is working..." row — a single
-// text-xs line with a small icon, plus its bottom padding. Used to grow the
-// virtualizer's end padding so that row still clears the floating composer.
+// text-xs line with a small icon, plus its bottom padding.
 const WORKING_INDICATOR_HEIGHT = 28
 
 function formatStepMeta(meta: NonNullable<AgentMessage['stepMeta']>): string {
@@ -1150,11 +1149,10 @@ export function AgentTranscriptPanel({
     paddingStart: floatingTop
       ? topOverlayHeight > 0 ? topOverlayHeight + 12 : externalHeaderHeight + (embeddedHeader ? (isSearchOpen ? 80 : 16) : (isSearchOpen ? 96 : 48))
       : 16,
-    // Reserve extra room for the "Agent is working" row rendered as the last
-    // transcript item below, so it still clears the floating composer instead
-    // of landing inside its own clearance gap.
-    paddingEnd: onSend ? (status === SessionStatus.WORKING ? 64 + WORKING_INDICATOR_HEIGHT : 64) : 16,
-    scrollPaddingEnd: onSend ? (status === SessionStatus.WORKING ? 64 + WORKING_INDICATOR_HEIGHT : 64) : 16,
+    // The working indicator follows the final virtual row. Keep it and the
+    // final message clear of the bottom edge of the scroll area.
+    paddingEnd: status === SessionStatus.WORKING ? 16 + WORKING_INDICATOR_HEIGHT : 16,
+    scrollPaddingEnd: status === SessionStatus.WORKING ? 16 + WORKING_INDICATOR_HEIGHT : 16,
     // Transcript rows can change indexes when adjacent tool/reasoning parts are
     // grouped. Keep measured heights attached to the message/group itself,
     // rather than allowing an index to inherit the previous row's height.
@@ -1604,11 +1602,8 @@ export function AgentTranscriptPanel({
                       </div>
                     )
                   })}
-                  {/* Rendered as the last row inside the translated window (not as a
-                      sibling after the fixed-height virtual-size div) so it lands
-                      directly after the last message and before the virtualizer's
-                      paddingEnd clearance — otherwise it falls inside that reserved
-                      gap and ends up hidden behind the floating composer. */}
+                  {/* Keep this after the final message and before the virtualizer's
+                      bottom clearance. */}
                   {status === SessionStatus.WORKING && (
                     <div className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -1634,7 +1629,7 @@ export function AgentTranscriptPanel({
       </div>
 
       {/* Input + Footer */}
-      <div className={cn('glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0', onSend && '-mt-[64px]')}>
+      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0">
         {onSend && (
           <div
             data-testid="transcript-composer"

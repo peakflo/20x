@@ -37,8 +37,7 @@ const EMPTY_MESSAGES: AgentMessage[] = []
 const EMPTY_ARTIFACTS: Artifact[] = []
 
 // Approximate rendered height (px) of the "Agent is working..." row (dots +
-// label, with its vertical padding). Used to grow the virtualizer's end
-// padding so the row still clears the floating composer overlap below it.
+// label, with its vertical padding).
 const WORKING_INDICATOR_HEIGHT = 36
 
 // Cache per message object: search runs over the whole transcript on every
@@ -393,11 +392,10 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
     paddingStart: hasLeadingContent ? 0 : headerClearance,
-    // Reserve extra room for the "Agent is working" row rendered as the last
-    // transcript item below, so it still clears the floating composer instead
-    // of landing inside its own clearance gap.
-    paddingEnd: isWorking ? 80 + WORKING_INDICATOR_HEIGHT : 80,
-    scrollPaddingEnd: isWorking ? 80 + WORKING_INDICATOR_HEIGHT : 80,
+    // The working indicator follows the final virtual row. Keep it and the
+    // final message clear of the bottom edge of the scroll area.
+    paddingEnd: isWorking ? 16 + WORKING_INDICATOR_HEIGHT : 16,
+    scrollPaddingEnd: isWorking ? 16 + WORKING_INDICATOR_HEIGHT : 16,
     estimateSize: () => 120,
     overscan: 8
   })
@@ -776,18 +774,14 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                   </div>
                 )
               })}
-              {/* Working indicator — positioned as the last row inside this
-                  sized/relative wrapper (right after the last message, at
-                  totalSize - paddingEnd) rather than as a sibling rendered
-                  after it, which would fall inside the virtualizer's
-                  end-padding gap and end up hidden underneath the floating
-                  composer below. */}
+              {/* Working indicator — directly after the last message and before
+                  the virtualizer's bottom clearance. */}
               {isWorking && (
                 <div
                   className="flex items-center gap-2 px-3 py-2"
                   style={{
                     position: 'absolute',
-                    top: virtualizer.getTotalSize() - 80 - WORKING_INDICATOR_HEIGHT,
+                    top: virtualizer.getTotalSize() - 16 - WORKING_INDICATOR_HEIGHT,
                     left: 0,
                     right: 0
                   }}
@@ -819,7 +813,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
       </div>
 
       {/* Input area — matches desktop transcript panel input */}
-      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0 -mt-[80px]">
+      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0">
         {showAttachmentPicker && taskAttachments.length > 0 && (
           <div className="glass-popover pointer-events-auto mx-3 mb-2 max-h-40 overflow-y-auto rounded-2xl border px-3 py-2">
             <div className="flex items-center justify-between mb-2">

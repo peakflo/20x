@@ -39,7 +39,7 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
     vi.clearAllMocks()
   })
 
-  it('includes header and composer clearance in the virtualized scroll height', () => {
+  it('includes header and working indicator clearance in the virtualized scroll height', () => {
     render(
       <AgentTranscriptPanel
         messages={[{ id: 'latest', role: 'assistant', content: 'Newest answer', timestamp: new Date(), partType: 'text' }]}
@@ -49,9 +49,9 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
       />
     )
 
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 64, scrollPaddingEnd: 64 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 16, scrollPaddingEnd: 16 })
     fireEvent.click(screen.getByRole('button', { name: 'Search transcript' }))
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 64 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 16 })
   })
 
   it('uses the task header without duplicating the transcript title, and opens search from it', async () => {
@@ -61,13 +61,13 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
     expect(screen.queryByText('Agent transcript')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Search transcript' })).not.toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 64 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 16 })
 
     rerender(
       <AgentTranscriptPanel embeddedHeader searchRequest={1} messages={[]} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />
     )
     expect(await screen.findByPlaceholderText('Search transcript...')).toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 64 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 16 })
   })
 
   it('keeps the floating task header and pinned todos in the virtualized scroll clearance', () => {
@@ -92,7 +92,7 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
       expect(container.querySelector('.glass-todo-summary')).toHaveTextContent('Tasks')
       expect(container.querySelector('.glass-todo-summary')?.closest('.glass-bar')).toBeTruthy()
-      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 64 })
+      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 16 })
     } finally {
       rect.mockRestore()
     }
@@ -373,16 +373,15 @@ describe('AgentTranscriptPanel message layout', () => {
     const virtualWindow = screen.getByTestId('transcript-virtual-window')
     const composer = screen.getByTestId('transcript-composer')
 
-    // The indicator must live inside the virtualized message list (as the last
-    // row, after the last transcript message), not as a sibling rendered after
-    // it — otherwise it falls into the virtualizer's end-padding gap reserved
-    // for the floating composer and ends up hidden underneath it.
+    // The indicator stays after the final transcript message.
     expect(virtualWindow.contains(indicator)).toBe(true)
     expect(composer.contains(indicator)).toBe(false)
 
-    // Growing the gap by the indicator's own height keeps real composer
-    // clearance after it (instead of the indicator eating into that gap).
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 64 + 28, scrollPaddingEnd: 64 + 28 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 16 + 28, scrollPaddingEnd: 16 + 28 })
+
+    // The composer has its own flex row, so its controls cannot cover the
+    // bottom of the scroll area when the agent is working.
+    expect(composer.parentElement?.className).not.toContain('-mt-')
 
     // The scroll container renders the virtual-size wrapper, then the virtual
     // window (which now contains the indicator) — never the indicator as a
