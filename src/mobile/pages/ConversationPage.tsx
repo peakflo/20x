@@ -37,9 +37,10 @@ const EMPTY_MESSAGES: AgentMessage[] = []
 const EMPTY_ARTIFACTS: Artifact[] = []
 
 // Approximate rendered height (px) of the "Agent is working..." row (dots +
-// label, with its vertical padding). Used to grow the virtualizer's end
-// padding so the row still clears the floating composer overlap below it.
+// label, with its vertical padding).
 const WORKING_INDICATOR_HEIGHT = 36
+const COMPOSER_OVERLAP = 80
+const COMPOSER_GAP = 16
 
 // Cache per message object: search runs over the whole transcript on every
 // keystroke AND every streamed delta. Message objects are identity-stable per
@@ -393,11 +394,10 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
     paddingStart: hasLeadingContent ? 0 : headerClearance,
-    // Reserve extra room for the "Agent is working" row rendered as the last
-    // transcript item below, so it still clears the floating composer instead
-    // of landing inside its own clearance gap.
-    paddingEnd: isWorking ? 80 + WORKING_INDICATOR_HEIGHT : 80,
-    scrollPaddingEnd: isWorking ? 80 + WORKING_INDICATOR_HEIGHT : 80,
+    // Rows can pass behind the glass composer during scrolling. At the end,
+    // leave room for its overlap, a visible gap, and the working indicator.
+    paddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
+    scrollPaddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
     estimateSize: () => 120,
     overscan: 8
   })
@@ -776,18 +776,14 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                   </div>
                 )
               })}
-              {/* Working indicator — positioned as the last row inside this
-                  sized/relative wrapper (right after the last message, at
-                  totalSize - paddingEnd) rather than as a sibling rendered
-                  after it, which would fall inside the virtualizer's
-                  end-padding gap and end up hidden underneath the floating
-                  composer below. */}
+              {/* Working indicator — directly after the last message and before
+                  the virtualizer's bottom clearance. */}
               {isWorking && (
                 <div
                   className="flex items-center gap-2 px-3 py-2"
                   style={{
                     position: 'absolute',
-                    top: virtualizer.getTotalSize() - 80 - WORKING_INDICATOR_HEIGHT,
+                    top: virtualizer.getTotalSize() - COMPOSER_OVERLAP - COMPOSER_GAP - WORKING_INDICATOR_HEIGHT,
                     left: 0,
                     right: 0
                   }}
