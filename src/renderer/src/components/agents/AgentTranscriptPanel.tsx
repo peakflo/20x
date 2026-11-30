@@ -27,6 +27,8 @@ const EMPTY_ARTIFACTS: Artifact[] = []
 // Approximate rendered height (px) of the "Agent is working..." row — a single
 // text-xs line with a small icon, plus its bottom padding.
 const WORKING_INDICATOR_HEIGHT = 28
+const COMPOSER_OVERLAP = 64
+const COMPOSER_GAP = 16
 
 function formatStepMeta(meta: NonNullable<AgentMessage['stepMeta']>): string {
   const parts: string[] = []
@@ -1149,10 +1151,10 @@ export function AgentTranscriptPanel({
     paddingStart: floatingTop
       ? topOverlayHeight > 0 ? topOverlayHeight + 12 : externalHeaderHeight + (embeddedHeader ? (isSearchOpen ? 80 : 16) : (isSearchOpen ? 96 : 48))
       : 16,
-    // The working indicator follows the final virtual row. Keep it and the
-    // final message clear of the bottom edge of the scroll area.
-    paddingEnd: status === SessionStatus.WORKING ? 16 + WORKING_INDICATOR_HEIGHT : 16,
-    scrollPaddingEnd: status === SessionStatus.WORKING ? 16 + WORKING_INDICATOR_HEIGHT : 16,
+    // Rows can pass behind the glass composer during scrolling. At the end,
+    // leave room for its overlap, a visible gap, and the working indicator.
+    paddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
+    scrollPaddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
     // Transcript rows can change indexes when adjacent tool/reasoning parts are
     // grouped. Keep measured heights attached to the message/group itself,
     // rather than allowing an index to inherit the previous row's height.
@@ -1629,7 +1631,7 @@ export function AgentTranscriptPanel({
       </div>
 
       {/* Input + Footer */}
-      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0">
+      <div className={cn('glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0', onSend && '-mt-[64px]')}>
         {onSend && (
           <div
             data-testid="transcript-composer"

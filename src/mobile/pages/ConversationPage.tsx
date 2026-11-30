@@ -39,6 +39,8 @@ const EMPTY_ARTIFACTS: Artifact[] = []
 // Approximate rendered height (px) of the "Agent is working..." row (dots +
 // label, with its vertical padding).
 const WORKING_INDICATOR_HEIGHT = 36
+const COMPOSER_OVERLAP = 80
+const COMPOSER_GAP = 16
 
 // Cache per message object: search runs over the whole transcript on every
 // keystroke AND every streamed delta. Message objects are identity-stable per
@@ -392,10 +394,10 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
     paddingStart: hasLeadingContent ? 0 : headerClearance,
-    // The working indicator follows the final virtual row. Keep it and the
-    // final message clear of the bottom edge of the scroll area.
-    paddingEnd: isWorking ? 16 + WORKING_INDICATOR_HEIGHT : 16,
-    scrollPaddingEnd: isWorking ? 16 + WORKING_INDICATOR_HEIGHT : 16,
+    // Rows can pass behind the glass composer during scrolling. At the end,
+    // leave room for its overlap, a visible gap, and the working indicator.
+    paddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
+    scrollPaddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
     estimateSize: () => 120,
     overscan: 8
   })
@@ -781,7 +783,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                   className="flex items-center gap-2 px-3 py-2"
                   style={{
                     position: 'absolute',
-                    top: virtualizer.getTotalSize() - 16 - WORKING_INDICATOR_HEIGHT,
+                    top: virtualizer.getTotalSize() - COMPOSER_OVERLAP - COMPOSER_GAP - WORKING_INDICATOR_HEIGHT,
                     left: 0,
                     right: 0
                   }}
@@ -813,7 +815,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
       </div>
 
       {/* Input area — matches desktop transcript panel input */}
-      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0">
+      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0 -mt-[80px]">
         {showAttachmentPicker && taskAttachments.length > 0 && (
           <div className="glass-popover pointer-events-auto mx-3 mb-2 max-h-40 overflow-y-auto rounded-2xl border px-3 py-2">
             <div className="flex items-center justify-between mb-2">

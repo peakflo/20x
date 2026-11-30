@@ -49,9 +49,9 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
       />
     )
 
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 16, scrollPaddingEnd: 16 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 80, scrollPaddingEnd: 80 })
     fireEvent.click(screen.getByRole('button', { name: 'Search transcript' }))
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 16 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 80 })
   })
 
   it('uses the task header without duplicating the transcript title, and opens search from it', async () => {
@@ -61,13 +61,13 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
     expect(screen.queryByText('Agent transcript')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Search transcript' })).not.toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 16 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 80 })
 
     rerender(
       <AgentTranscriptPanel embeddedHeader searchRequest={1} messages={[]} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />
     )
     expect(await screen.findByPlaceholderText('Search transcript...')).toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 16 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 80 })
   })
 
   it('keeps the floating task header and pinned todos in the virtualized scroll clearance', () => {
@@ -92,7 +92,7 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
       expect(container.querySelector('.glass-todo-summary')).toHaveTextContent('Tasks')
       expect(container.querySelector('.glass-todo-summary')?.closest('.glass-bar')).toBeTruthy()
-      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 16 })
+      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 80 })
     } finally {
       rect.mockRestore()
     }
@@ -377,11 +377,10 @@ describe('AgentTranscriptPanel message layout', () => {
     expect(virtualWindow.contains(indicator)).toBe(true)
     expect(composer.contains(indicator)).toBe(false)
 
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 16 + 28, scrollPaddingEnd: 16 + 28 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 64 + 16 + 28, scrollPaddingEnd: 64 + 16 + 28 })
 
-    // The composer has its own flex row, so its controls cannot cover the
-    // bottom of the scroll area when the agent is working.
-    expect(composer.parentElement?.className).not.toContain('-mt-')
+    // The scroll area stays behind the glass controls, with a gap at the end.
+    expect(composer.parentElement?.className).toContain('-mt-[64px]')
 
     // The scroll container renders the virtual-size wrapper, then the virtual
     // window (which now contains the indicator) — never the indicator as a
