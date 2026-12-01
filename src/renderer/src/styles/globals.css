@@ -368,6 +368,12 @@ body, .theme-transition {
 }
 .glass-surface { background: var(--glass-control); }
 .glass-panel { background: var(--glass-panel); box-shadow: var(--glass-rim), var(--glass-shadow); }
+/* Clip the rail's own backdrop layer at the canvas corner as well as its
+   ancestor: Chromium can composite blurred descendants outside rounded overflow. */
+[data-canvas-panel] [data-artifact-rail] {
+  border-bottom-right-radius: calc(var(--radius-xl) - 1px);
+  overflow: hidden;
+}
 .glass-task-detail-bar { background: var(--glass-panel); }
 .glass-filter-block { background: var(--glass-inset); }
 .glass-attachment-chip { background: var(--glass-panel); border: 1px solid var(--glass-outline); box-shadow: var(--glass-rim); }
