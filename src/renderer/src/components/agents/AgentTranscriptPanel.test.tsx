@@ -7,6 +7,7 @@ import { useArtifactStore } from '@/stores/artifact-store'
 import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifacts'
 
 const virtualizerOptions = vi.hoisted(() => vi.fn())
+const scrollToIndex = vi.hoisted(() => vi.fn())
 
 /** Tool rows live inside collapsed activity blocks; open them all. */
 function openActivityBlocks() {
@@ -16,22 +17,29 @@ function openActivityBlocks() {
   }
 }
 
-vi.mock('@tanstack/react-virtual', () => ({
-  useVirtualizer: (options: { count: number; paddingStart?: number; paddingEnd?: number }) => {
-    virtualizerOptions(options)
-    const { count } = options
-    return ({
-    getTotalSize: () => count * 120,
-    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({
+vi.mock('@tanstack/react-virtual', () => {
+  // One stable instance, like the real hook, so effects keyed on the
+  // virtualizer do not re-run on every render.
+  let latest: { count: number; paddingEnd?: number } = { count: 0 }
+  const virtualizer = {
+    getTotalSize: () => latest.count * 120 + (latest.paddingEnd ?? 0),
+    getVirtualItems: () => Array.from({ length: latest.count }, (_, index) => ({
       index,
       key: index,
       start: index * 120,
       size: 120
     })),
-    scrollToIndex: vi.fn(),
+    scrollToIndex,
     measureElement: vi.fn()
-  })}
-}))
+  }
+  return {
+    useVirtualizer: (options: { count: number; paddingStart?: number; paddingEnd?: number }) => {
+      virtualizerOptions(options)
+      latest = options
+      return virtualizer
+    }
+  }
+})
 
 describe('AgentTranscriptPanel drag and drop attachments', () => {
   afterEach(() => {
@@ -389,6 +397,22 @@ describe('AgentTranscriptPanel message layout', () => {
     const directChildren = Array.from(scrollContainer.children)
     expect(directChildren).toHaveLength(1)
     expect(directChildren[0].contains(indicator)).toBe(true)
+  })
+
+  it('scrolls the working indicator into view when the agent starts working', async () => {
+    const messages = [{ id: 'latest', role: 'assistant' as const, content: 'Done for now', timestamp: new Date(), partType: 'text' as const }]
+    const { rerender } = render(
+      <AgentTranscriptPanel messages={messages} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalled())
+    scrollToIndex.mockClear()
+
+    // Same messages, only the status changes: the indicator row appears and
+    // the list grows, so the view must follow it to the bottom.
+    rerender(
+      <AgentTranscriptPanel messages={messages} status={SessionStatus.WORKING} onStop={() => undefined} onSend={() => undefined} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'end' }))
   })
 
   it('renders tool calls as compact expandable rows without a card bubble', () => {

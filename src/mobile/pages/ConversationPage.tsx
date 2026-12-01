@@ -401,6 +401,11 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
     estimateSize: () => 120,
     overscan: 8
   })
+  // Follow every change to the list's height while pinned to the bottom, not
+  // just new or streamed messages. The "Agent is working" row, a late image
+  // load or an expanding activity block all grow the list without changing
+  // message content; without this, the indicator lands behind the composer.
+  const virtualTotalSize = virtualizer.getTotalSize()
 
   useEffect(() => {
     if (activeSearchItemIndex < 0) return
@@ -428,7 +433,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
         autoScrollRafRef.current = null
       }
     }
-  }, [activeSearchItemIndex, lastTranscriptItemContentLength, transcriptItems.length, virtualizer])
+  }, [activeSearchItemIndex, lastTranscriptItemContentLength, transcriptItems.length, virtualTotalSize, virtualizer])
 
   // Track scroll position
   const handleScroll = useCallback(() => {

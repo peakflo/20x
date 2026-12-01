@@ -1165,6 +1165,11 @@ export function AgentTranscriptPanel({
     // Increased overscan to reduce blank flashes during fast scrolling
     overscan: 8,
   })
+  // Follow every change to the list's height while pinned to the bottom, not
+  // just new or streamed messages. The "Agent is working" row, a late image
+  // load or an expanding activity block all grow the list without changing
+  // message content; without this, the indicator lands behind the composer.
+  const virtualTotalSize = virtualizer.getTotalSize()
   const virtualRows = virtualizer.getVirtualItems()
   const virtualWindowOffset = virtualRows[0]?.start ?? 0
 
@@ -1207,7 +1212,7 @@ export function AgentTranscriptPanel({
         autoScrollRafRef.current = null
       }
     }
-  }, [activeSearchItemIndex, lastTranscriptItemContentLength, transcriptItems.length, virtualizer])
+  }, [activeSearchItemIndex, lastTranscriptItemContentLength, transcriptItems.length, virtualTotalSize, virtualizer])
 
   useEffect(() => {
     return () => {
