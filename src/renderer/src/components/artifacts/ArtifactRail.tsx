@@ -27,7 +27,7 @@ export function ArtifactRail({ artifacts, expanded, activeTabId, agentActive, ha
           {expanded ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
         </button>
       </div>
-      <div className="flex-1 space-y-1 overflow-y-auto p-1.5">
+      <div data-artifact-rail-scroll className="flex-1 space-y-1 overflow-y-auto p-1.5">
         <RailItem icon={List} label="Details" expanded={expanded} active={activeTabId === PinnedArtifactTabId.DETAILS} onClick={() => onSelectTab(PinnedArtifactTabId.DETAILS)} />
         {hasSubtasks && <RailItem icon={ListTree} label="Subtasks" expanded={expanded} active={activeTabId === PinnedArtifactTabId.SUBTASKS} onClick={() => onSelectTab(PinnedArtifactTabId.SUBTASKS)} />}
         {hasChanges && <RailItem icon={GitCompareArrows} label={`Changes${changesCount ? ` · ${changesCount}` : ''}`} expanded={expanded} active={activeTabId === PinnedArtifactTabId.CHANGES} onClick={() => onSelectTab(PinnedArtifactTabId.CHANGES)} />}

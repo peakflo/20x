@@ -371,8 +371,14 @@ body, .theme-transition {
 /* Clip the rail's own backdrop layer at the canvas corner as well as its
    ancestor: Chromium can composite blurred descendants outside rounded overflow. */
 [data-canvas-panel] [data-artifact-rail] {
-  border-bottom-right-radius: calc(var(--radius-xl) - 1px);
+  --canvas-artifact-corner-radius: calc(var(--radius-xl) - 1px);
+  border-bottom-right-radius: var(--canvas-artifact-corner-radius);
   overflow: hidden;
+}
+/* The scrollbar is painted with the scrolling layer. Clip that layer directly
+   so it cannot leave a square corner when Chromium promotes it during scroll. */
+[data-canvas-panel] [data-artifact-rail-scroll] {
+  clip-path: inset(0 round 0 0 var(--canvas-artifact-corner-radius) 0);
 }
 .glass-task-detail-bar { background: var(--glass-panel); }
 .glass-filter-block { background: var(--glass-inset); }
