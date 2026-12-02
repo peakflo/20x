@@ -87,6 +87,13 @@ const HIDDEN_PART_TYPES = new Set(['step-start', 'step-finish', 'system-status']
 /** Part types that always stay visible outside a block. */
 const OUTSIDE_PART_TYPES = new Set(['question', 'planreview', 'error', 'retry', 'task-notification'])
 
+/** Claude Code's generic label for a Stop hook that sends the agent back to work. */
+function isRoutineStopHookNotice(message: ActivityMessageLike): boolean {
+  return message.role === 'system' &&
+    (!message.partType || message.partType === 'text') &&
+    message.content.trim().toLowerCase().replace(/\s+/g, ' ') === 'stop hook problem · ctrl+o to see'
+}
+
 /**
  * Which block a part belongs to. Mirrors the dispatch in the transcript
  * renderers: a card a person reads or acts on stays outside.
@@ -125,6 +132,10 @@ export function groupActivity<M extends ActivityMessageLike>(
   messages: readonly M[],
   classify: (message: M) => ActivityPartClass = classifyActivityPart
 ): ActivityTranscriptItem<M>[] {
+  // Keep the generic Claude Code status label out of both desktop and mobile
+  // transcripts, including transcripts saved before this filter was added.
+  // Detailed hook errors remain visible.
+  const visibleMessages = messages.filter((message) => !isRoutineStopHookNotice(message))
   const keys: string[] = []
   const classes: ActivityPartClass[] = []
   const hasActivity = new Set<string>()
@@ -132,7 +143,7 @@ export function groupActivity<M extends ActivityMessageLike>(
   const endedAt = new Map<string, number>()
   let turn = 'initial'
 
-  messages.forEach((message, index) => {
+  visibleMessages.forEach((message, index) => {
     if (message.role === 'user') turn = message.id
     const kind = message.role === 'user' ? 'outside' : classify(message)
     keys.push(turn)
@@ -149,7 +160,7 @@ export function groupActivity<M extends ActivityMessageLike>(
 
   const items: ActivityTranscriptItem<M>[] = []
   const blocks = new Map<string, ActivityBlock<M> & { noteIds: Set<string> }>()
-  messages.forEach((message, index) => {
+  visibleMessages.forEach((message, index) => {
     const key = keys[index]
     const kind = classes[index]
     // Only an earlier text of a turn that did real work is a note. The turn's

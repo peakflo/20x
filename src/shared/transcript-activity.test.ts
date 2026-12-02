@@ -72,6 +72,18 @@ describe('classifyActivityPart', () => {
 })
 
 describe('groupActivity', () => {
+  it('hides only the generic Stop hook notice', () => {
+    const notice = 'Stop hook problem · ctrl+o to see'
+    const items = groupActivity([
+      user('u1'),
+      { id: 'routine', role: 'system', content: notice, timestamp: at(1), partType: 'text' },
+      { id: 'real-error', role: 'system', content: notice, timestamp: at(2), partType: 'error' },
+      { id: 'details', role: 'system', content: 'Stop hook error: script failed', timestamp: at(3), partType: 'text' },
+      text('quoted', notice, 4),
+    ])
+    expect(shape(items)).toEqual(['u1', 'real-error', 'details', 'quoted'])
+  })
+
   it('folds one turn into a single block and keeps the final answer outside', () => {
     const items = groupActivity([
       user('u1'),
