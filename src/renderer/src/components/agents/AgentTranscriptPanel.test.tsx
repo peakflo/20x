@@ -415,6 +415,39 @@ describe('AgentTranscriptPanel message layout', () => {
     await waitFor(() => expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'end' }))
   })
 
+  it('keeps following streamed text when content growth fires a scroll event', async () => {
+    const message = { id: 'latest', role: 'assistant' as const, content: 'First line', timestamp: new Date(), partType: 'text' as const }
+    const onSend = () => undefined
+    const { rerender } = render(
+      <AgentTranscriptPanel messages={[message]} status={SessionStatus.WORKING} onStop={() => undefined} onSend={onSend} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalled())
+
+    const scrollElement = screen.getByTestId('transcript-virtual-window').closest('.overflow-y-auto') as HTMLElement
+    Object.defineProperties(scrollElement, {
+      scrollTop: { configurable: true, writable: true, value: 400 },
+      scrollHeight: { configurable: true, writable: true, value: 600 },
+      clientHeight: { configurable: true, value: 200 }
+    })
+    await act(async () => {
+      fireEvent.scroll(scrollElement)
+      await new Promise(requestAnimationFrame)
+    })
+
+    // The viewport has not moved upward; only the content below it grew.
+    Object.defineProperty(scrollElement, 'scrollHeight', { configurable: true, value: 800 })
+    await act(async () => {
+      fireEvent.scroll(scrollElement)
+      await new Promise(requestAnimationFrame)
+    })
+    scrollToIndex.mockClear()
+
+    rerender(
+      <AgentTranscriptPanel messages={[{ ...message, content: 'First line\nSecond line' }]} status={SessionStatus.WORKING} onStop={() => undefined} onSend={onSend} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'end' }))
+  })
+
   it('renders tool calls as compact expandable rows without a card bubble', () => {
     render(
       <AgentTranscriptPanel

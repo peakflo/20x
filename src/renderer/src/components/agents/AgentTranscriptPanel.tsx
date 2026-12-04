@@ -20,6 +20,7 @@ import { useClipboardAttachmentPaste } from '@/hooks/use-clipboard-attachment-pa
 import { InlineHtmlRender } from '@/components/artifacts/InlineHtmlRender'
 import { findMessageArtifact } from '@/components/artifacts/find-message-artifact'
 import { groupActivity, lastActivityBlockId, type ActivityBlock as ActivityBlockModel, type ActivityTranscriptItem } from '@shared/transcript-activity'
+import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ActivityBlock } from './ActivityBlock'
 
 const EMPTY_ARTIFACTS: Artifact[] = []
@@ -1105,6 +1106,7 @@ export function AgentTranscriptPanel({
   }, [embeddedHeader, externalHeaderHeight, isSearchOpen, latestTodos])
 
   const atBottomRef = useRef(true)
+  const previousScrollTopRef = useRef(0)
   const scrollRafRef = useRef<number | null>(null)
   const autoScrollRafRef = useRef<number | null>(null)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
@@ -1180,7 +1182,10 @@ export function AgentTranscriptPanel({
       const el = scrollRef.current
       if (!el) return
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-      const isAtBottom = distanceFromBottom < 100
+      const isAtBottom = shouldFollowTranscriptScroll(
+        atBottomRef.current, previousScrollTopRef.current, el.scrollTop, distanceFromBottom, 100
+      )
+      previousScrollTopRef.current = el.scrollTop
       atBottomRef.current = isAtBottom
       setShowScrollToBottom(!isAtBottom)
     })

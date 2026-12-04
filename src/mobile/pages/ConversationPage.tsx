@@ -8,6 +8,7 @@ import { api } from '../api/client'
 import { useSessionControls } from '../hooks/useSessionControls'
 import { ActivityBlockView, MessageBubble } from '../components/MessageBubble'
 import { groupActivity, lastActivityBlockId, type ActivityTranscriptItem } from '@shared/transcript-activity'
+import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ArtifactCard } from '../components/ArtifactCard'
 import { ChatInput, type ChatInputAttachment } from '../components/ChatInput'
 import { useArtifactStore } from '../stores/artifact-store'
@@ -156,6 +157,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const [topOverlayHeight, setTopOverlayHeight] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const isAtBottomRef = useRef(true)
+  const previousScrollTopRef = useRef(0)
   const scrollRafRef = useRef<number | null>(null)
   const autoScrollRafRef = useRef<number | null>(null)
   const [todosExpanded, setTodosExpanded] = useState(false)
@@ -442,7 +444,10 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
       scrollRafRef.current = null
       if (!scrollRef.current) return
       const { scrollTop, scrollHeight, clientHeight } = scrollRef.current
-      const isAtBottom = scrollHeight - scrollTop - clientHeight < 80
+      const isAtBottom = shouldFollowTranscriptScroll(
+        isAtBottomRef.current, previousScrollTopRef.current, scrollTop, scrollHeight - scrollTop - clientHeight, 80
+      )
+      previousScrollTopRef.current = scrollTop
       isAtBottomRef.current = isAtBottom
       setShowScrollToBottom(!isAtBottom)
     })
