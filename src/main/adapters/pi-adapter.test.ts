@@ -574,6 +574,74 @@ describe('PiAdapter', () => {
     }
   })
 
+  it('hides assistant text blocks that are only the leaked "\n\n" separator', async () => {
+    const adapter = new PiAdapter({ getSetting: vi.fn(() => null) } as any)
+    const session = fakeSession()
+    ;(adapter as any).sessions.set(session.id, session)
+
+    // Streaming path: the separator arrives as its own block (contentIndex 1)
+    // between the thinking block and the block that carries the real reply.
+    ;(adapter as any).handleEvent(session, { type: 'message_start', message: { role: 'assistant' } })
+    ;(adapter as any).handleEvent(session, {
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_end', contentIndex: 1, content: '\n\n' },
+    })
+    ;(adapter as any).handleEvent(session, {
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_end', contentIndex: 2, content: '\n\nReading the file.' },
+    })
+
+    const parts = (await adapter.pollMessages(session.id)).filter((part) => part.type === MessagePartType.TEXT)
+    expect(parts.map((part) => part.id)).toEqual(['pi-text-1:1:2'])
+    expect(parts.map((part) => part.text)).toEqual(['Reading the file.'])
+  })
+
+  it('hides blank text blocks in a finished message and in reloaded history', async () => {
+    const adapter = new PiAdapter({ getSetting: vi.fn(() => null) } as any)
+    const session = fakeSession()
+    ;(adapter as any).sessions.set(session.id, session)
+
+    // A no-op turn that only carries the separator must not become a message…
+    ;(adapter as any).handleEvent(session, {
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'text', text: '\n\n' }], stopReason: 'stop' },
+    })
+    // …while a real reply that starts with the separator keeps its text, without the gap.
+    ;(adapter as any).handleEvent(session, { type: 'message_start', message: { role: 'assistant' } })
+    ;(adapter as any).handleEvent(session, {
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'text', text: '\n\nHey — I am here.' }], stopReason: 'stop' },
+    })
+
+    expect((await adapter.pollMessages(session.id)).map((part) => part.text)).toEqual(['Hey — I am here.'])
+
+    const history = (adapter as any).convertMessages([
+      { role: 'assistant', timestamp: 1, content: [{ type: 'text', text: '\n\n' }] },
+      { role: 'assistant', timestamp: 2, content: [{ type: 'text', text: '\n\nHey — I am here.' }] },
+    ])
+    expect(history.map((message: any) => message.parts[0].text)).toEqual(['Hey — I am here.'])
+  })
+
+  it('streams one text part per block when the separator arrives as its own delta', async () => {
+    const adapter = new PiAdapter({ getSetting: vi.fn(() => null) } as any)
+    const session = fakeSession()
+    ;(adapter as any).sessions.set(session.id, session)
+
+    ;(adapter as any).handleEvent(session, { type: 'message_start', message: { role: 'assistant' } })
+    for (const delta of ['\n', '\n', 'Hello']) {
+      ;(adapter as any).handleEvent(session, {
+        type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta },
+      })
+    }
+
+    // The two separator deltas never become a part on their own, so the block
+    // keeps a single stream id and the published text starts at "Hello".
+    const parts = await adapter.pollMessages(session.id)
+    expect(new Set(parts.map((part) => part.id)).size).toBe(1)
+    expect(parts.at(-1)).toMatchObject({ id: 'pi-text-1:1:0', text: 'Hello', update: true })
+  })
+
   it('adds a retry hint to provider 64-char name errors', () => {
     const hinted = withProviderNameLimitHint('Error from provider (Console): name must be at most 64 characters, got 76')
     expect(hinted).toContain('Stop and start the agent')
