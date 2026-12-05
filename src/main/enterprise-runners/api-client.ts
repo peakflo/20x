@@ -150,6 +150,12 @@ export interface RunnerApi {
   /** Opens one SSE connection. Resolves events until the server closes it. */
   stream(sessionId: string, sinceRev: number, signal: AbortSignal): AsyncGenerator<StreamEvent>
   listArtifacts(sessionId: string): Promise<WireArtifact[]>
+  /**
+   * A short-lived URL for a stored artifact file. Main process only: the URL
+   * must never be handed to the renderer, cached or logged.
+   * Throws `not-found` on a server without the route.
+   */
+  getArtifactDownload(artifactId: string, filename: string): Promise<{ url: string; name: string }>
   /** Local secret values that must never appear in a request body. */
   setKnownSecrets(values: Iterable<string>): void
   /** Ports of local services (broker, local MCP): their URLs are removed from message text. */
@@ -547,6 +553,15 @@ export class EnterpriseRunnersApi implements RunnerApi {
   async listArtifacts(sessionId: string): Promise<WireArtifact[]> {
     const res = await this.call<{ artifacts: WireArtifact[] }>('GET', `/sessions/${encodeURIComponent(sessionId)}/artifacts`)
     return res?.artifacts ?? []
+  }
+
+  async getArtifactDownload(artifactId: string, filename: string): Promise<{ url: string; name: string }> {
+    const res = await this.call<{ url?: unknown; name?: unknown } | null>(
+      'GET',
+      `/artifacts/${encodeURIComponent(artifactId)}/download?filename=${encodeURIComponent(filename)}`
+    )
+    if (typeof res?.url !== 'string') throw new RunnerHttpError('The server did not return a download link.', null, 'server')
+    return { url: res.url, name: typeof res.name === 'string' ? res.name : filename }
   }
 
   async *stream(sessionId: string, sinceRev: number, signal: AbortSignal): AsyncGenerator<StreamEvent> {

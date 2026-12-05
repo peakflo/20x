@@ -44,6 +44,7 @@ class FakeApi implements RunnerApi {
   async transcript(sessionId: string) { this.log('transcript', sessionId); return this.transcriptPage }
   async delta(sessionId: string, sinceRev: number) { this.log('delta', sessionId, sinceRev); return this.deltaPage }
   async listArtifacts() { return [] }
+  async getArtifactDownload() { return { url: '', name: '' } }
   setKnownSecrets(values: Iterable<string>) { this.log('setKnownSecrets', [...values]) }
   async *stream(_id: string, sinceRev: number, signal: AbortSignal): AsyncGenerator<StreamEvent> {
     this.streamStarts.push(sinceRev)

@@ -279,3 +279,19 @@ describe('EnterpriseRunnersApi: commands', () => {
     expect((a.apiRequest as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1)
   })
 })
+
+describe('artifact download route', () => {
+  const requester = (apiRequest: (...a: unknown[]) => Promise<unknown>) => ({ apiRequest: vi.fn(apiRequest), getApiUrl: () => 'https://api.peakflo.ai', isSignedIn: async () => true })
+
+  it('asks the user-authenticated download route for a stored file', async () => {
+    const r = requester(async () => ({ url: 'https://s/x', name: 'a b.zip' }))
+    await expect(new EnterpriseRunnersApi(r).getArtifactDownload('art-1', 'a b.zip')).resolves.toEqual({ url: 'https://s/x', name: 'a b.zip' })
+    expect(r.apiRequest.mock.calls[0].slice(0, 2)).toEqual(['GET', '/api/coding-agents/artifacts/art-1/download?filename=a%20b.zip'])
+  })
+
+  it('reports a missing route as not-found and a non-link answer as an error', async () => {
+    const missing = requester(async () => { throw Object.assign(new Error('Route GET not found'), { status: 404 }) })
+    await expect(new EnterpriseRunnersApi(missing).getArtifactDownload('a', 'f')).rejects.toMatchObject({ kind: 'not-found' })
+    await expect(new EnterpriseRunnersApi(requester(async () => null)).getArtifactDownload('a', 'f')).rejects.toThrow(/download link/)
+  })
+})

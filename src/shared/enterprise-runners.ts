@@ -1199,6 +1199,8 @@ export interface SpacesArtifactContent {
   content: string | null
   sizeBytes: number
   webUrl: string | null
+  /** Why there is no content, when 20x knows (shown instead of the artifact). */
+  unavailableReason?: string
 }
 
 export interface OpenLocallyResult {

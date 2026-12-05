@@ -34,8 +34,16 @@ import {
   type TaskRunOn
 } from '../../shared/enterprise-runners'
 import type { RunnerSyncSnapshot } from '../adapters/enterprise-runner-adapter'
-import { RunnerHttpError, type RunnerApi, type WireArtifact } from './api-client'
+import { RunnerHttpError, type RunnerApi, type WireArtifact, type WireArtifactFile } from './api-client'
 import { SpacesArtifactCache, type CachedArtifact } from './spaces-artifact-cache'
+import {
+  encodeStoredBytes,
+  fetchStoredBytes,
+  MAX_VIEWABLE_STORED_BYTES,
+  readStoredReceipt,
+  STORED_FILE_MESSAGES,
+  StoredFileError
+} from './spaces-stored-file'
 
 const execFileAsync = promisify(execFile)
 
@@ -80,6 +88,8 @@ export interface EnterpriseRunnerServiceDeps {
   emitState(event: RemoteTaskStateEvent): void
   openExternal?(url: string): void
   cacheFile?: string
+  /** Test seam for downloading stored artifact files. */
+  fetchImpl?: typeof fetch
   now?: () => number
 }
 
@@ -120,6 +130,11 @@ export class EnterpriseRunnerService {
   private readonly cache = new SpacesArtifactCache()
   private readonly snapshots = new Map<string, RunnerSyncSnapshot>()
   private readonly states = new Map<string, RemoteTaskState>()
+  /**
+   * The last opened stored file that is too big to cache, in memory only, so the
+   * panel's periodic refresh does not download it again.
+   */
+  private lastLarge: { id: string; version: string; content: SpacesArtifactContent } | null = null
   private saveTimer: ReturnType<typeof setTimeout> | null = null
   private readonly now: () => number
 
@@ -363,12 +378,29 @@ export class EnterpriseRunnerService {
       const summaries = artifacts.map((a) => this.toSummary(sessionId, a, 'live'))
       for (const a of artifacts) {
         const summary = this.toSummary(sessionId, a, 'cached')
-        const file = a.files.find((f) => f.filename === a.previewFilename) ?? a.files[0]
+        const file = previewFile(a)
+        const base = { key: summary.id, taskId, meta: summary, sizeBytes: a.totalBytes }
+        if (file?.encoding === 'stored') {
+          // `content` is only a storage receipt: never cache or show it. Keep
+          // bytes fetched earlier for the same revision; otherwise fetch on open.
+          const receipt = readStoredReceipt(file.content)
+          const version = storedVersion(file)
+          const kept = this.cache.get(summary.id)
+          const same = kept?.version === version && kept.content !== null
+          this.cache.put({
+            ...base,
+            version,
+            content: same ? kept.content : null,
+            encoding: same ? kept.encoding : 'none',
+            mimeType: same ? kept.mimeType : storedMime(summary.kind, summary.filename, receipt.mimeType)
+          })
+          continue
+        }
         const text = file?.content ?? null
         this.cache.put({
-          key: summary.id, taskId, meta: summary, content: file && typeof text === 'string' ? text : null,
+          ...base, content: file && typeof text === 'string' ? text : null,
           encoding: file && typeof text === 'string' ? (file.encoding === 'base64' ? 'base64' : 'utf8') : 'none',
-          mimeType: mimeFor(summary.kind, summary.filename), sizeBytes: a.totalBytes
+          mimeType: mimeFor(summary.kind, summary.filename)
         })
       }
       this.scheduleSave()
@@ -398,7 +430,8 @@ export class EnterpriseRunnerService {
     if (sessionId && artifactId && this.deps.isSignedIn()) {
       try {
         const art = (await this.deps.api.listArtifacts(sessionId)).find((a) => a.artifactId === artifactId)
-        const file = art?.files.find((f) => f.filename === art.previewFilename) ?? art?.files[0]
+        const file = art ? previewFile(art) : undefined
+        if (art && file?.encoding === 'stored') return await this.readStoredFile(_taskId, this.toSummary(sessionId, art, 'live'), art, file)
         if (art && file && typeof file.content === 'string') {
           const summary = this.toSummary(sessionId, art, 'live')
           return { availability: 'live', encoding: file.encoding === 'base64' ? 'base64' : 'utf8', mimeType: mimeFor(summary.kind, summary.filename), content: file.content, sizeBytes: art.totalBytes, webUrl: summary.webUrl }
@@ -406,6 +439,41 @@ export class EnterpriseRunnerService {
       } catch { /* offline: fall through to not-cached */ }
     }
     return { availability: 'not-cached', encoding: 'none', mimeType: cached?.mimeType ?? 'application/octet-stream', content: null, sizeBytes: cached?.sizeBytes ?? 0, webUrl: url }
+  }
+
+  /** Fetches a stored file's bytes here in main; the signed URL goes no further. */
+  private async readStoredFile(
+    taskId: string,
+    summary: SpacesArtifactSummary,
+    art: WireArtifact,
+    file: WireArtifactFile
+  ): Promise<SpacesArtifactContent> {
+    const receipt = readStoredReceipt(file.content)
+    const mimeType = storedMime(summary.kind, summary.filename, receipt.mimeType)
+    const version = storedVersion(file)
+    const sizeBytes = file.sizeBytes || receipt.sizeBytes || 0
+    const unavailable = (reason: string): SpacesArtifactContent =>
+      ({ availability: 'live', encoding: 'none', mimeType, content: null, sizeBytes, webUrl: summary.webUrl, unavailableReason: reason })
+    if (this.lastLarge?.id === summary.id && this.lastLarge.version === version) return this.lastLarge.content
+    if (sizeBytes > MAX_VIEWABLE_STORED_BYTES) return unavailable(STORED_FILE_MESSAGES.tooLarge)
+    try {
+      const { url } = await this.deps.api.getArtifactDownload(art.artifactId, file.filename)
+      const bytes = await fetchStoredBytes(url, { apiUrl: this.deps.getApiUrl(), fetchImpl: this.deps.fetchImpl, sha256: receipt.sha256 })
+      const encoded = encodeStoredBytes(bytes, summary.kind, mimeType)
+      const result: SpacesArtifactContent = { availability: 'live', ...encoded, mimeType, sizeBytes: bytes.length, webUrl: summary.webUrl }
+      const stored = this.cache.put({ key: summary.id, taskId, meta: { ...summary, availability: 'cached' }, version, content: encoded.content, encoding: encoded.encoding, mimeType, sizeBytes: art.totalBytes })
+      // Over the cache limit (or credential-looking): nothing on disk, fetched again on open.
+      this.lastLarge = stored.content === null ? { id: summary.id, version, content: result } : null
+      this.scheduleSave()
+      return result
+    } catch (error) {
+      if (error instanceof StoredFileError) return unavailable(error.message)
+      const kind = error instanceof RunnerHttpError ? error.kind : null
+      // 404: an older server without the download route, or the file is gone.
+      if (kind === 'not-found') return unavailable(STORED_FILE_MESSAGES.unsupported)
+      if (kind === 'forbidden') return unavailable(STORED_FILE_MESSAGES.forbidden)
+      return unavailable(STORED_FILE_MESSAGES.failed)
+    }
   }
 
   private remoteSessionIdOf(taskId: string): string | null {
@@ -477,6 +545,19 @@ export class EnterpriseRunnerService {
   dispose(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer)
   }
+}
+
+function previewFile(a: WireArtifact): WireArtifactFile | undefined {
+  return a.files.find((f) => f.filename === a.previewFilename) ?? a.files[0]
+}
+
+function storedVersion(file: WireArtifactFile): string {
+  return readStoredReceipt(file.content).sha256 ?? `${file.updatedAt ?? ''}:${file.sizeBytes}`
+}
+
+/** The receipt's type, unless it says nothing useful. */
+function storedMime(kind: SpacesArtifactSummary['kind'], filename: string | null, declared: string | null): string {
+  return declared && declared !== 'application/octet-stream' ? declared : mimeFor(kind, filename)
 }
 
 const IMAGE_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', avif: 'image/avif' }

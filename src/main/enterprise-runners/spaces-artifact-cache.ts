@@ -16,6 +16,8 @@ export interface CachedArtifact {
   encoding: 'utf8' | 'base64' | 'none'
   mimeType: string
   sizeBytes: number
+  /** Identifies the file revision, so fetched bytes survive a list refresh of the same file. */
+  version?: string
   storedAt: number
 }
 
@@ -69,7 +71,9 @@ export class SpacesArtifactCache {
 
   put(entry: Omit<CachedArtifact, 'storedAt'>): CachedArtifact {
     const tooBig = entry.content !== null && entry.content.length > this.o.maxEntryBytes
-    const secret = entry.content !== null && looksSecret(entry.content)
+    // Binary is stored as base64: look inside the bytes, not at the base64 text.
+    const secret = !tooBig && entry.content !== null
+      && looksSecret(entry.encoding === 'base64' ? Buffer.from(entry.content, 'base64').toString('latin1') : entry.content)
     const stored: CachedArtifact = {
       ...entry,
       content: tooBig || secret ? null : entry.content,

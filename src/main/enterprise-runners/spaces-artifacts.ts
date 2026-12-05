@@ -40,6 +40,7 @@ export function setSpacesArtifactReader(next: SpacesReader | null): void {
 /** Turns service content into what the existing viewers expect. */
 export function toArtifactContent(content: SpacesArtifactContent): ArtifactContent {
   if (content.content === null || content.encoding === 'none') {
+    if (content.unavailableReason) throw new Error(content.unavailableReason)
     throw new Error(content.availability === 'not-cached'
       ? 'This Spaces artifact is not available offline. Reconnect, or open it in Spaces.'
       : 'This Spaces artifact has no previewable content. Open it in Spaces.')
