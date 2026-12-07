@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
+import { createElement, Fragment, useEffect } from 'react'
+import { act, cleanup, render } from '@testing-library/react'
 import { useTaskStore } from './task-store'
 import type { WorkfloTask, CreateTaskDTO, UpdateTaskDTO } from '@/types'
 
@@ -9,6 +11,8 @@ const mockElectronAPI = window.electronAPI
 // The store registers these once at module init time.
 let deletedCallback: ((event: { taskId: string }) => void) | null = null
 let createdCallback: ((event: { task: WorkfloTask }) => void) | null = null
+let refreshCallback: (() => void) | null = null
+let updatedCallback: ((event: { taskId: string; updates: Partial<WorkfloTask> }) => void) | null = null
 {
   const calls = (mockElectronAPI.onTaskDeleted as unknown as Mock).mock.calls
   if (calls.length > 0) deletedCallback = calls[0][0]
@@ -16,6 +20,14 @@ let createdCallback: ((event: { task: WorkfloTask }) => void) | null = null
 {
   const calls = (mockElectronAPI.onTaskCreated as unknown as Mock).mock.calls
   if (calls.length > 0) createdCallback = calls[0][0]
+}
+{
+  const calls = (mockElectronAPI.onTasksRefresh as unknown as Mock).mock.calls
+  if (calls.length > 0) refreshCallback = calls[0][0]
+}
+{
+  const calls = (mockElectronAPI.onTaskUpdated as unknown as Mock).mock.calls
+  if (calls.length > 0) updatedCallback = calls[0][0]
 }
 
 beforeEach(() => {
@@ -31,8 +43,114 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
+afterEach(() => { cleanup(); vi.useRealTimers() })
+
 describe('useTaskStore', () => {
   describe('fetchTasks', () => {
+    it('uses one database read for simultaneous panel refreshes', async () => {
+      let release!: (tasks: WorkfloTask[]) => void
+      const pending = new Promise<WorkfloTask[]>((resolve) => { release = resolve })
+      ;(mockElectronAPI.db.getOpenTasks as unknown as Mock).mockReturnValue(pending)
+
+      const first = useTaskStore.getState().fetchTasks()
+      const second = useTaskStore.getState().fetchTasks()
+      expect(mockElectronAPI.db.getOpenTasks).toHaveBeenCalledTimes(1)
+      release([{ id: 't1', title: 'Task' } as WorkfloTask])
+      await Promise.all([first, second])
+    })
+
+    it('keeps two mounted panels stable during an unchanged background refresh', async () => {
+      const records = [{ id: 't1', title: 'First' }, { id: 't2', title: 'Second' }]
+      ;(mockElectronAPI.db.getOpenTasks as unknown as Mock).mockResolvedValue(records)
+      await useTaskStore.getState().fetchTasks()
+
+      const renders: Record<string, number> = { t1: 0, t2: 0 }
+      const mounts: Record<string, number> = { t1: 0, t2: 0 }
+      function Panel({ taskId }: { taskId: string }) {
+        const task = useTaskStore((state) => state.tasks.find((item) => item.id === taskId))
+        renders[taskId]++
+        useEffect(() => { mounts[taskId]++ }, [taskId])
+        return createElement('div', null, task?.title)
+      }
+      render(createElement(Fragment, null,
+        createElement(Panel, { taskId: 't1' }),
+        createElement(Panel, { taskId: 't2' })
+      ))
+      const before = { ...renders }
+      const tasksBefore = useTaskStore.getState().tasks
+      await act(async () => { await useTaskStore.getState().fetchTasks() })
+
+      console.log(`[task-refresh] unchanged fetch: renders ${renders.t1 - before.t1}/${renders.t2 - before.t2}, remounts ${mounts.t1 - 1}/${mounts.t2 - 1}`)
+      expect(useTaskStore.getState().isLoading).toBe(false)
+      expect(useTaskStore.getState().tasks).toBe(tasksBefore)
+      expect(renders).toEqual(before)
+      expect(mounts).toEqual({ t1: 1, t2: 1 })
+    })
+
+    it('updates only the panel whose task status changed', async () => {
+      ;(mockElectronAPI.db.getOpenTasks as unknown as Mock).mockResolvedValue([
+        { id: 't1', title: 'First', status: 'not_started' },
+        { id: 't2', title: 'Second', status: 'not_started' }
+      ])
+      await useTaskStore.getState().fetchTasks()
+      const renders: Record<string, number> = { t1: 0, t2: 0 }
+      function Panel({ taskId }: { taskId: string }) {
+        const task = useTaskStore((state) => state.tasks.find((item) => item.id === taskId))
+        renders[taskId]++
+        return createElement('div', null, task?.status)
+      }
+      render(createElement(Fragment, null,
+        createElement(Panel, { taskId: 't1' }),
+        createElement(Panel, { taskId: 't2' })
+      ))
+      const before = { ...renders }
+      act(() => { updatedCallback?.({ taskId: 't1', updates: { status: 'ready_for_review' } as Partial<WorkfloTask> }) })
+      expect(renders).toEqual({ t1: before.t1 + 1, t2: before.t2 })
+    })
+
+    it('combines panel status changes and tasks:refresh into one read after 500 ms', async () => {
+      vi.useFakeTimers()
+      useTaskStore.setState({ tasks: [{ id: 't1', title: 'Task' } as WorkfloTask] })
+      ;(mockElectronAPI.db.getOpenTasks as unknown as Mock).mockResolvedValue([{ id: 't1', title: 'Task' }])
+
+      useTaskStore.getState().requestTasksRefresh()
+      useTaskStore.getState().requestTasksRefresh()
+      refreshCallback?.()
+      await vi.advanceTimersByTimeAsync(499)
+      expect(mockElectronAPI.db.getOpenTasks).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mockElectronAPI.db.getOpenTasks).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps a newer task update when a database read returns an older snapshot', async () => {
+      let release!: (tasks: WorkfloTask[]) => void
+      ;(mockElectronAPI.db.getOpenTasks as unknown as Mock).mockReturnValue(new Promise<WorkfloTask[]>((resolve) => { release = resolve }))
+      useTaskStore.setState({ tasks: [{ id: 't1', title: 'Before', status: 'not_started' } as WorkfloTask] })
+
+      const pending = useTaskStore.getState().fetchTasks()
+      updatedCallback?.({ taskId: 't1', updates: { title: 'Latest', status: 'ready_for_review' } as Partial<WorkfloTask> })
+      release([{ id: 't1', title: 'Before', status: 'not_started' } as WorkfloTask])
+      await pending
+      expect(useTaskStore.getState().tasks[0]).toMatchObject({ title: 'Latest', status: 'ready_for_review' })
+    })
+
+    it('runs a later refresh when a signal arrives during a database read', async () => {
+      vi.useFakeTimers()
+      let release!: (tasks: WorkfloTask[]) => void
+      const read = mockElectronAPI.db.getOpenTasks as unknown as Mock
+      read.mockReturnValueOnce(new Promise<WorkfloTask[]>((resolve) => { release = resolve }))
+      read.mockResolvedValueOnce([{ id: 't1', title: 'New status', status: 'ready_for_review' }])
+      useTaskStore.setState({ tasks: [{ id: 't1', title: 'Old status', status: 'not_started' } as WorkfloTask] })
+
+      const first = useTaskStore.getState().fetchTasks()
+      refreshCallback?.()
+      release([{ id: 't1', title: 'Old status', status: 'not_started' } as WorkfloTask])
+      await first
+      await vi.advanceTimersByTimeAsync(500)
+
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(useTaskStore.getState().tasks[0].status).toBe('ready_for_review')
+    })
     it('fetches and sets tasks', async () => {
       const mockTasks = [
         { id: 't1', title: 'Task 1' },
