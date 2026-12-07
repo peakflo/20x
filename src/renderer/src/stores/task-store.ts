@@ -5,6 +5,7 @@ import { captureAnalyticsEvent, getTaskAnalyticsProperties, getTaskMutationPrope
 import { TaskStatus } from '@/types'
 import { isTaskClosed } from '@shared/constants'
 import { isReviewUnseen } from '@shared/review-seen'
+import { useCanvasStore } from './canvas-store'
 
 /** Completed top-level tasks fetched per "Show more" page. */
 export const COMPLETED_PAGE_SIZE = 50
@@ -185,6 +186,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         }
         const open = openRaw.map(normalizeTask)
         const changedIds = changedDuringFetch!
+        // The open-task query can omit a review subtask of a completed parent.
+        // A canvas panel can still show that task. Dropping it here makes the
+        // panel show its missing state, then remount after ensureTask loads it.
+        const canvasTaskIds = new Set(useCanvasStore.getState().panels
+          .filter((panel) => panel.type === 'task' && panel.refId)
+          .map((panel) => panel.refId))
         set((state) => {
           const currentById = new Map(state.tasks.map((task) => [task.id, task]))
           const openIds = new Set(open.map((task) => task.id))
@@ -195,8 +202,13 @@ export const useTaskStore = create<TaskState>((set, get) => ({
             if (changedIds.has(task.id)) return current ? [current] : []
             return [current && sameTaskValues(current, task) && sameTaskValues(task, current) ? current : task]
           })
-          // Keep completed tasks already loaded or completed during this read.
-          next.push(...state.tasks.filter((task) => !openIds.has(task.id) && (isTaskClosed(task.status) || changedIds.has(task.id))))
+          // Keep completed history and tasks still shown in a task view. A
+          // deletion event removes a task from the store even when its panel
+          // remains open.
+          next.push(...state.tasks.filter((task) => !openIds.has(task.id) && (
+            isTaskClosed(task.status) || changedIds.has(task.id) ||
+            canvasTaskIds.has(task.id) || task.id === state.selectedTaskId
+          )))
           const sameList = next.length === state.tasks.length && next.every((task, index) => task === state.tasks[index])
           if (sameList && !state.isLoading && !state.error) return state
           return { tasks: sameList ? state.tasks : next, isLoading: false, error: null }

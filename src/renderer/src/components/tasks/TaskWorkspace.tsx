@@ -168,7 +168,6 @@ function TaskWorkspaceComponent({
   const upsertArtifact = useArtifactStore((s) => s.upsertArtifact)
 
   const fetchTasks = useTaskStore((s) => s.fetchTasks)
-  const requestTasksRefresh = useTaskStore((s) => s.requestTasksRefresh)
   const updateTaskInStore = useTaskStore((s) => s.updateTask)
   const showProgressToast = useProgressToastStore((s) => s.show)
   const failProgressToast = useProgressToastStore((s) => s.fail)
@@ -316,15 +315,6 @@ function TaskWorkspaceComponent({
       }
     )
   }, [task?.id])
-
-  // Agent status can change the task record in main. All panels share one
-  // scheduled refresh, so a simultaneous transition makes one database read.
-  const prevStatusRef = useRef(session.status)
-  useEffect(() => {
-    const prev = prevStatusRef.current
-    prevStatusRef.current = session.status
-    if (prev !== session.status) requestTasksRefresh()
-  }, [session.status, requestTasksRefresh])
 
   // Stop the session when a task completes. Its workspace holds the artifact
   // registry and files, so completion must not clean up worktrees or task files.

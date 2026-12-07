@@ -3,6 +3,7 @@ import type { Mock } from 'vitest'
 import { createElement, Fragment, useEffect } from 'react'
 import { act, cleanup, render } from '@testing-library/react'
 import { useTaskStore } from './task-store'
+import { useCanvasStore } from './canvas-store'
 import type { WorkfloTask, CreateTaskDTO, UpdateTaskDTO } from '@/types'
 
 const mockElectronAPI = window.electronAPI
@@ -40,6 +41,7 @@ beforeEach(() => {
     completedLoaded: 0,
     completedLoading: false
   })
+  useCanvasStore.setState({ panels: [] })
   vi.clearAllMocks()
 })
 
@@ -85,6 +87,43 @@ describe('useTaskStore', () => {
       expect(useTaskStore.getState().tasks).toBe(tasksBefore)
       expect(renders).toEqual(before)
       expect(mounts).toEqual({ t1: 1, t2: 1 })
+    })
+
+    it('keeps a canvas task mounted when the open-task query excludes it', async () => {
+      vi.useFakeTimers()
+      const reviewTask = { id: 't1', title: 'Review child', status: 'ready_for_review', parent_task_id: 'completed-parent' } as WorkfloTask
+      useTaskStore.setState({ tasks: [reviewTask] })
+      useCanvasStore.setState({ panels: [{
+        id: 'panel-1', type: 'task', refId: 't1', title: reviewTask.title,
+        x: 0, y: 0, width: 900, height: 600, zIndex: 1
+      }] })
+      ;(mockElectronAPI.db.getOpenTasks as unknown as Mock).mockResolvedValue([])
+      let mounts = 0
+      let renders = 0
+      function Workspace({ title }: { title: string }) {
+        useEffect(() => { mounts++ }, [])
+        return createElement('div', null, title)
+      }
+      function Panel() {
+        const task = useTaskStore((state) => state.tasks.find((item) => item.id === 't1'))
+        renders++
+        return task ? createElement(Workspace, { title: task.title }) : createElement('div', null, 'Task not found or deleted')
+      }
+      render(createElement(Panel))
+      const beforeRenders = renders
+
+      await act(async () => {
+        refreshCallback?.()
+        await vi.advanceTimersByTimeAsync(500)
+      })
+
+      expect(mockElectronAPI.db.getOpenTasks).toHaveBeenCalledTimes(1)
+      expect(useTaskStore.getState().tasks[0]).toBe(reviewTask)
+      expect(renders).toBe(beforeRenders)
+      expect(mounts).toBe(1)
+
+      act(() => { deletedCallback?.({ taskId: 't1' }) })
+      expect(useTaskStore.getState().tasks).toEqual([])
     })
 
     it('updates only the panel whose task status changed', async () => {
