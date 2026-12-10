@@ -43,6 +43,9 @@ import {
 import { VoiceSpeechService, type VoiceAnswerPart } from './voice-speech-service'
 import { VOICE_TTS_SETTING_KEYS, type VoiceTtsEngineId, type VoiceTtsSnapshot } from '../../shared/voice-tts'
 import type { ToolCallResult } from '../mcp-servers/task-management-core'
+import { VoiceStandaloneToolLoop, type StandaloneGenerate, type StandaloneOutcome } from './voice-standalone-loop'
+import { createLfm3TextGenerator } from './voice-lfm3-text'
+import { findStandaloneTool } from './voice-standalone-tools'
 
 export interface VoiceSessionManagerOptions {
   db: VoiceActionDb & { setSetting: (key: string, value: string) => void }
@@ -65,6 +68,11 @@ export interface VoiceSessionManagerOptions {
   /** Injected in tests so no synthesis worker starts. */
   speech?: VoiceSpeechService
   taskMcpCall?: (name: string, args: Record<string, unknown>) => Promise<ToolCallResult>
+  /**
+   * Text generation for standalone LFM3 tool calling. Injected in tests; the
+   * app uses the local LFM3 model through MLX-VLM.
+   */
+  standaloneGenerate?: StandaloneGenerate
 }
 
 /** The runtime install is the first part of the combined setup progress. */
@@ -114,6 +122,8 @@ export class VoiceSessionManager {
   private setupPhase: 'model' | null = null
   private readonly runtimeRootDir: string
   private readonly lfm3PythonPath: string | null
+  /** Directory of the LFM3 checkpoint once it is the active speech model. */
+  private lfm3ModelDir: string | null = null
 
   private readonly models: VoiceModelManager
   private readonly worker: VoiceWorkerClient
@@ -224,6 +234,7 @@ export class VoiceSessionManager {
   async prepareEngine(): Promise<void> {
     const resolved = await this.resolveModel()
     if (resolved?.family === 'lfm3-audio-mlx') {
+      this.lfm3ModelDir = resolved.dir
       if (!this.lfm3PythonPath) {
         this.engine = { state: 'engine_missing', message: 'LFM3 needs the MLX Python runtime on Apple Silicon.' }
         this.setState('model_needed')
@@ -440,6 +451,15 @@ export class VoiceSessionManager {
         reason: 'unrecognized',
         message: 'Nothing was heard.',
       } satisfies VoiceActionOutcome)
+      return
+    }
+
+    // Standalone LFM3 mode: a spoken command goes to the local model and the
+    // allow-listed task-management tools only. The deterministic parser and the
+    // agent-backed action service are not used, so nothing here can start or
+    // message a coding agent.
+    if (mode === 'command' && this.isStandaloneMode()) {
+      await this.runStandalone(turnId, text, context)
       return
     }
 
@@ -671,6 +691,10 @@ export class VoiceSessionManager {
       return
     }
     this.pending.delete(turnId)
+    if (entry.proposal.intent.type === 'lfm3_tool') {
+      await this.runStandaloneConfirmed(turnId, entry.proposal, entry.context)
+      return
+    }
     const proposal = choice ? applyChoice(entry.proposal, choice) : entry.proposal
     await this.runProposal(turnId, proposal, entry.context, true)
   }
@@ -680,6 +704,86 @@ export class VoiceSessionManager {
     this.pending.delete(turnId)
     this.setState('idle')
     this.options.notify(VOICE_EVENTS.outcome, { status: 'cancelled', turnId } satisfies VoiceActionOutcome)
+  }
+
+  // ── Standalone LFM3 tool calling ──────────────────────────
+
+  isStandaloneMode(): boolean {
+    return this.options.db.getSetting(VOICE_SETTING_KEYS.standaloneTools) === 'true'
+  }
+
+  /**
+   * The loop for one request. Its only side effect is the guarded MCP caller
+   * below; it has no reference to the agent manager.
+   */
+  private standaloneLoop(): VoiceStandaloneToolLoop | { error: string } {
+    const mcp = this.options.taskMcpCall
+    if (!mcp) return { error: 'Task tools are not available to voice commands in this build.' }
+    let generate = this.options.standaloneGenerate
+    if (!generate) {
+      if (!this.lfm3PythonPath || !this.lfm3ModelDir) {
+        return { error: 'Standalone tool calling needs the LFM3 Audio model. Select it in Voice settings.' }
+      }
+      generate = createLfm3TextGenerator({ pythonPath: this.lfm3PythonPath, modelDir: this.lfm3ModelDir })
+    }
+    return new VoiceStandaloneToolLoop({
+      generate,
+      // Defence in depth: the loop validates every call already, and this
+      // caller refuses anything outside the allow-list a second time.
+      callTool: async (name, args) => {
+        if (!findStandaloneTool(name)) throw new Error(`The tool ${name} is not allowed in standalone voice mode.`)
+        return mcp(name, args)
+      },
+      quickCreate: () => this.options.db.getSetting(VOICE_SETTING_KEYS.quickCreate) === 'true',
+    })
+  }
+
+  private async runStandalone(turnId: string, transcript: string, context: VoiceUiContext): Promise<void> {
+    // Stays in `transcribing` while the model decides, exactly like an
+    // unconfirmed proposal, so a confirmation card can still follow.
+    this.setState('transcribing')
+    const loop = this.standaloneLoop()
+    const outcome: StandaloneOutcome =
+      'error' in loop
+        ? { status: 'rejected', turnId, reason: 'failed', message: loop.error }
+        : await loop.run(turnId, transcript)
+    await this.finishStandalone(turnId, outcome, context)
+  }
+
+  private async runStandaloneConfirmed(
+    turnId: string,
+    proposal: VoiceIntentProposal,
+    context: VoiceUiContext
+  ): Promise<void> {
+    this.setState('executing')
+    const loop = this.standaloneLoop()
+    const outcome: StandaloneOutcome =
+      'error' in loop
+        ? { status: 'rejected', turnId, reason: 'failed', message: loop.error }
+        : await loop.runConfirmed(turnId, proposal)
+    await this.finishStandalone(turnId, outcome, context)
+  }
+
+  private async finishStandalone(turnId: string, outcome: StandaloneOutcome, context: VoiceUiContext): Promise<void> {
+    if (outcome.status === 'needs_confirmation') {
+      this.pending.set(turnId, { proposal: outcome.proposal, context })
+      this.setState('awaiting_confirmation')
+      this.options.notify(VOICE_EVENTS.outcome, outcome)
+      return
+    }
+    this.options.notify(VOICE_EVENTS.outcome, outcome)
+    // In standalone mode a refusal is spoken too, so an error is never silent.
+    if (outcome.status !== 'executed' && outcome.status !== 'rejected') {
+      this.setState('idle')
+      return
+    }
+    const spoken = await this.speech.speak({
+      text: outcome.message,
+      source: 'action_result',
+      voiceTurnId: turnId,
+      ...(outcome.status === 'executed' && outcome.taskId ? { taskId: outcome.taskId } : {}),
+    })
+    if (!spoken) this.setState('idle')
   }
 
   // ── Optional runtime ──────────────────────────────────────

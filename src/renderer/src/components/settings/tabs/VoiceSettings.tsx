@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, Download, FolderOpen, Loader2, Mic, Square, Trash2 } from 'lucide-react'
+import { Check, Download, FolderOpen, Loader2, Mic, Sparkles, Square, Trash2 } from 'lucide-react'
 import { SettingsSection } from '../SettingsSection'
 import { Label } from '@/components/ui/Label'
 import { Switch } from '@/components/ui/Switch'
@@ -65,6 +65,7 @@ export function VoiceSettings() {
   const setConversation = useVoiceStore((s) => s.setConversation)
   const [endpointSilence, setEndpointSilence] = useState(VOICE_DEFAULT_ENDPOINT_SILENCE)
   const [quickCreate, setQuickCreate] = useState(false)
+  const [standaloneTools, setStandaloneTools] = useState(false)
   const [customDir, setCustomDir] = useState('')
   const [shortcutDraft, setShortcutDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -74,6 +75,7 @@ export function VoiceSettings() {
   useEffect(() => {
     void initialize()
     void settingsApi.get(VOICE_SETTING_KEYS.quickCreate).then((v) => setQuickCreate(v === 'true'))
+    void settingsApi.get(VOICE_SETTING_KEYS.standaloneTools).then((v) => setStandaloneTools(v === 'true'))
     void settingsApi.get(VOICE_SETTING_KEYS.customModelDir).then((v) => setCustomDir(v ?? ''))
     void settingsApi.get(VOICE_SETTING_KEYS.advancedStt).then((v) => {
       setAdvanced(v === 'true')
@@ -108,6 +110,8 @@ export function VoiceSettings() {
     void settingsApi.set(VOICE_SETTING_KEYS.advancedStt, next ? 'true' : 'false')
   }
 
+  const lfm3Active = models.some((m) => m.active && m.installed && m.id.startsWith('lfm3'))
+
   // Say what is wrong, and nothing when nothing is wrong.
   const listeningProblem =
     permission === 'denied'
@@ -138,6 +142,36 @@ export function VoiceSettings() {
             </p>
           </div>
           <Switch checked={enabled} disabled={!setupComplete} onCheckedChange={(next) => void setEnabled(next)} />
+        </div>
+
+        <div
+          className="flex items-center justify-between gap-3 rounded-lg border border-border p-3"
+          data-testid="voice-standalone-tools"
+        >
+          <div className="space-y-0.5">
+            <Label className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4" />
+              Standalone LFM3 tool calling (no coding agent)
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              Spoken commands go to the local LFM3 model, which lists, reads, searches, creates and updates tasks
+              through the task-management tools directly and answers out loud. It never starts or messages a coding
+              agent. Changes still ask for a confirmation.
+            </p>
+            {standaloneTools && !lfm3Active && (
+              <p className="text-xs text-yellow-500" data-testid="voice-standalone-needs-lfm3">
+                Select and download LFM3 Audio below to use this mode.
+              </p>
+            )}
+          </div>
+          <Switch
+            checked={standaloneTools}
+            onCheckedChange={(next) => {
+              setStandaloneTools(next)
+              void settingsApi.set(VOICE_SETTING_KEYS.standaloneTools, next ? 'true' : 'false')
+            }}
+            data-testid="voice-standalone-tools-switch"
+          />
         </div>
 
         {listeningProblem && (

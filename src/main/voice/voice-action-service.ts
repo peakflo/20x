@@ -367,6 +367,11 @@ export class VoiceActionService {
 
       case 'cancel':
         return { status: 'cancelled', turnId }
+
+      // Standalone LFM3 tool calls never run here: `isVoiceIntent` already
+      // refuses them, and this case keeps the switch exhaustive.
+      case 'lfm3_tool':
+        return { status: 'rejected', turnId, reason: 'unrecognized', message: 'That command is not supported.' }
     }
   }
 

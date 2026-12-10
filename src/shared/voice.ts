@@ -117,6 +117,14 @@ export type VoiceIntent =
   | { type: 'navigate'; destination: VoiceViewName; taskRef?: VoiceTargetRef }
   | { type: 'read_last_answer'; taskRef: VoiceTargetRef }
   | { type: 'cancel' }
+  /**
+   * A task-management MCP tool call chosen by the local LFM3 model in
+   * standalone mode. It is never produced by the deterministic parser, and
+   * `isVoiceIntent` refuses it, so the agent-backed action service can never
+   * run it. Only `VoiceStandaloneToolLoop` executes it, after re-validating the
+   * tool name against its allow-list and the arguments against the schema.
+   */
+  | { type: 'lfm3_tool'; tool: string; arguments: Record<string, unknown> }
 
 export type VoiceIntentType = VoiceIntent['type']
 
@@ -152,7 +160,7 @@ export interface VoiceIntentProposal {
   /** 0..1. Below `VOICE_CONFIRM_CONFIDENCE` the action always asks first. */
   confidence: number
   transcript: string
-  source: 'deterministic' | 'classifier'
+  source: 'deterministic' | 'classifier' | 'lfm3'
   /** One short line shown on the confirmation card. */
   summary: string
 }
@@ -316,6 +324,12 @@ export const VOICE_SETTING_KEYS = {
   conversation: 'voice_conversation',
   /** Seconds of silence that end a sentence. */
   endpointSilence: 'voice_endpoint_silence',
+  /**
+   * Push-to-talk commands are handled by the local LFM3 model, which calls the
+   * allow-listed task-management MCP tools directly. No coding-agent session is
+   * started, messaged or required.
+   */
+  standaloneTools: 'voice_lfm3_standalone_tools',
   /** Whether each half of the voice settings page shows its extra controls. */
   advancedStt: 'voice_advanced_stt',
   advancedTts: 'voice_advanced_tts',

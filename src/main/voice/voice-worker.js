@@ -153,7 +153,7 @@ const handlers = {
     segmentIndex = 0
     turnStartedAt = Date.now()
     lfm3AudioFrames = []
-    if (!recognizer.mock) {
+    if (!recognizer.mock && !recognizer.lfm3) {
       stream = recognizer.createStream()
     }
     armTurnTimer()
