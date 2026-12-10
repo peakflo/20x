@@ -157,24 +157,37 @@ describe('PiAdapter next-prompt suggestions', () => {
 describe('Pi next-prompt extension', () => {
   const assistantReply = (text: string, stopReason = 'stop') => ({ role: 'assistant', content: [{ type: 'text', text }], stopReason })
 
-  function harness(opts: { reply?: unknown; entries?: any[]; complete?: (m: any, c: any, o: any) => Promise<any> } = {}) {
+  function harness(opts: { reply?: unknown; messages?: any[]; complete?: (m: any, c: any, o: any) => Promise<any> } = {}) {
     const handlers: Record<string, (e: any, c: any) => unknown> = {}
-    const pi = { on: (name: string, fn: (e: any, c: any) => unknown) => { handlers[name] = fn } }
+    const pi = {
+      on: (name: string, fn: (e: any, c: any) => unknown) => { handlers[name] = fn },
+      getActiveTools: () => ['read', 'edit'],
+      getAllTools: () => [
+        { name: 'read', description: 'Read', parameters: { type: 'object' } },
+        { name: 'edit', description: 'Edit', parameters: { type: 'object' } },
+        { name: 'inactive', description: 'No', parameters: {} },
+      ],
+    }
     loadNextPromptExtension()(pi as any)
     const setWidget = vi.fn()
     const setEditorText = vi.fn()
     const complete = vi.fn(opts.complete ?? (async () => opts.reply ?? assistantReply('commit the changes')))
-    const entries = opts.entries ?? [
-      { type: 'message', message: { role: 'user', content: 'fix the bug' } },
-      { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Fixed.' }, { type: 'toolCall', name: 'edit' }] } },
+    const messages = opts.messages ?? [
+      { role: 'user', content: 'fix the bug', timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: 'Fixed.' }, { type: 'toolCall', id: 'c1', name: 'edit', arguments: {} }], stopReason: 'toolUse', timestamp: 2 },
+      { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }], timestamp: 3 },
+      { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], stopReason: 'stop', timestamp: 4 },
+      { role: 'bashExecution', command: 'ls' },
     ]
     const ctx = {
       model: { api: 'x', provider: 'p', id: 'm' },
       modelRegistry: { complete },
-      sessionManager: { getBranch: () => entries },
+      sessionManager: { buildSessionProjection: () => ({ messages }), getSessionId: () => 'sess-9' },
+      getSystemPrompt: () => 'SYSTEM PROMPT',
+      thinkingLevel: 'medium',
       ui: { setWidget, setEditorText, setStatus: vi.fn() },
     }
-    return { handlers, ctx, setWidget, setEditorText, complete }
+    return { handlers, ctx, messages, setWidget, setEditorText, complete }
   }
 
   const settle = async (h: ReturnType<typeof harness>, event: unknown = { aborted: false }) => {
@@ -209,11 +222,26 @@ describe('Pi next-prompt extension', () => {
     }
   })
 
-  it('sends only the last user and assistant turn', async () => {
-    const entries = Array.from({ length: 10 }, (_, i) => ({ type: 'message', message: { role: i % 2 === 0 ? 'user' : 'assistant', content: `m${i}` } }))
-    const h = harness({ entries })
+  it('reuses the session prompt prefix: same system prompt, tools, session id and untouched history', async () => {
+    const h = harness()
     await settle(h)
-    expect(h.complete.mock.calls[0][1].messages).toHaveLength(3) // user, assistant, question
+    const [model, context, options] = h.complete.mock.calls[0]
+    expect(model).toBe(h.ctx.model)
+    expect(context.systemPrompt).toBe('SYSTEM PROMPT')
+    expect(context.tools.map((t: any) => t.name)).toEqual(['read', 'edit'])
+    // History is passed through by reference-equal objects, in order, with only the question appended.
+    const history = h.messages.filter((m: any) => ['user', 'assistant', 'toolResult'].includes(m.role))
+    expect(context.messages.slice(0, -1)).toEqual(history)
+    context.messages.slice(0, -1).forEach((m: any, i: number) => expect(m).toBe(history[i]))
+    expect(context.messages.at(-1).role).toBe('user')
+    expect(options.sessionId).toBe('sess-9')
+    expect(options.reasoning).toBe('medium')
+  })
+
+  it('does nothing for a session with no assistant reply yet', async () => {
+    const h = harness({ messages: [{ role: 'user', content: 'hi' }] })
+    await settle(h)
+    expect(h.complete).not.toHaveBeenCalled()
   })
 
   it('stops when the live flag file is gone', async () => {
@@ -246,10 +274,8 @@ describe('Pi next-prompt extension', () => {
     await settle(h)
     expect(h.setWidget).toHaveBeenCalledWith('20x-next-prompt', ['commit the changes'])
     expect(h.setEditorText).not.toHaveBeenCalled()
-    const [, context, options] = h.complete.mock.calls[0]
-    expect(options.reasoning).toBe('low')
+    const [, context] = h.complete.mock.calls[0]
     expect(context.messages.at(-1).content[0].text).toContain('Predict the next message')
-    expect(context.messages[0].role).toBe('user')
   })
 
   it('does nothing for aborted runs', async () => {
@@ -257,15 +283,6 @@ describe('Pi next-prompt extension', () => {
     await settle(h, { aborted: true })
     expect(h.complete).not.toHaveBeenCalled()
     expect(h.setWidget).not.toHaveBeenCalled()
-  })
-
-  it('keeps only the last few turns', async () => {
-    const entries = Array.from({ length: 30 }, (_, i) => ({
-      type: 'message', message: { role: i % 2 === 0 ? 'user' : 'assistant', content: `m${i}` },
-    }))
-    const h = harness({ entries })
-    await settle(h)
-    expect(h.complete.mock.calls[0][1].messages.length).toBeLessThanOrEqual(3)
   })
 
   it('stays silent on failures, errors and empty replies', async () => {

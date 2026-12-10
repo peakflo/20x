@@ -37,8 +37,6 @@ export const PI_MIN_SUGGESTION_VERSION = [1, 1, 0] as const
 export const PI_NEXT_PROMPT_EXTENSION_SOURCE = `\
 const KEY = ${JSON.stringify(PI_NEXT_PROMPT_KEY)};
 const PROMPT = ${JSON.stringify(PI_NEXT_PROMPT_TEXT)};
-const MAX_MESSAGES = 2;
-const MAX_CHARS_PER_MESSAGE = 1500;
 const TIMEOUT_MS = 15000;
 const MAX_SUGGESTION_CHARS = 300;
 
@@ -70,53 +68,36 @@ export default function nextPrompt(pi) {
 
   async function predict(ctx, seq, signal) {
     if (!(await isEnabled())) return;
-    const history = [];
-    for (const entry of ctx.sessionManager.getBranch()) {
-      const message = entry && entry.type === "message" ? entry.message : null;
-      if (!message || (message.role !== "user" && message.role !== "assistant")) continue;
-      const text = textOf(message.content).trim().slice(0, MAX_CHARS_PER_MESSAGE);
-      if (!text) continue;
-      const last = history[history.length - 1];
-      if (last && last.role === message.role) last.text += "\\n" + text;
-      else history.push({ role: message.role, text });
-    }
-    // Only the last user and assistant turn: enough to guess a next step, cheap to send.
-    let recent = history.slice(-MAX_MESSAGES);
-    while (recent.length > 0 && recent[0].role !== "user") recent = recent.slice(1);
-    if (recent.length === 0) return;
-
-    const now = Date.now();
-    const messages = recent.map((item, index) =>
-      item.role === "user"
-        ? { role: "user", content: [{ type: "text", text: item.text }], timestamp: now + index }
-        : {
-            role: "assistant",
-            content: [{ type: "text", text: item.text }],
-            api: ctx.model.api,
-            provider: ctx.model.provider,
-            model: ctx.model.id,
-            usage: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
-            stopReason: "stop",
-            timestamp: now + index,
-          },
+    // Reuse the session's own prompt prefix so the provider's prompt cache hits:
+    // same tools, same system prompt, the same messages untouched, and the
+    // question appended last. Rewriting or trimming the history would make the
+    // prediction a full-price request.
+    const projection = ctx.sessionManager.buildSessionProjection();
+    const messages = (projection && Array.isArray(projection.messages) ? projection.messages : []).filter(
+      (message) => message && (message.role === "user" || message.role === "assistant" || message.role === "toolResult"),
     );
-    const tail = messages[messages.length - 1];
-    if (tail.role === "user") {
-      // The conversation ends on a user turn: fold the question into it.
-      tail.content[0].text += "\\n\\n" + PROMPT;
-    } else {
-      messages.push({ role: "user", content: [{ type: "text", text: PROMPT }], timestamp: now + messages.length });
-    }
+    if (!messages.some((message) => message.role === "assistant")) return;
+    messages.push({ role: "user", content: [{ type: "text", text: PROMPT }], timestamp: Date.now() });
 
-    const options = { reasoning: "low", maxTokens: 200, signal };
-    const context = { messages };
+    let tools;
+    try {
+      const active = new Set(pi.getActiveTools());
+      tools = pi
+        .getAllTools()
+        .filter((tool) => active.has(tool.name))
+        .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+    } catch {
+      tools = undefined;
+    }
+    const systemPrompt = typeof ctx.getSystemPrompt === "function" ? ctx.getSystemPrompt() : undefined;
+    // Keep the session's own reasoning level: changing it can invalidate cached messages.
+    const options = {
+      reasoning: ctx.thinkingLevel && ctx.thinkingLevel !== "off" ? ctx.thinkingLevel : undefined,
+      maxTokens: 1024,
+      sessionId: ctx.sessionManager.getSessionId(),
+      signal,
+    };
+    const context = { systemPrompt, messages, tools };
     const registry = ctx.modelRegistry;
     const reply =
       typeof registry.complete === "function"
