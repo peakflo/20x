@@ -30,8 +30,11 @@ function SuggestNextPromptSetting() {
           request on your plan.
         </p>
         <p className="text-xs text-muted-foreground">
-          Applies to new or resumed Claude Code sessions. Needs Codex 0.165 or newer and Pi 1.1 or newer.
-          For Pi every suggestion is an extra full model request, cached only if your provider caches the prompt prefix.
+          Turning it on applies to new or resumed sessions of all three. Turning it off hides suggestions at once
+          and stops Pi's extra requests on its next turn; Claude Code and Codex sessions already running keep
+          making their requests until they restart. Needs Codex 0.164 or newer and Pi 1.1 or newer. For Pi every
+          suggestion is an extra full model request on the session's current model, cached only if your provider
+          caches the prompt prefix.
         </p>
       </div>
       <Switch

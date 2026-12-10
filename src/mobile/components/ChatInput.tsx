@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useId, useState, useRef } from 'react'
 import { api } from '../api/client'
 import { PromptSuggestionGhost } from '../../renderer/src/components/agents/PromptSuggestionGhost'
 import { canAcceptSuggestion } from '@shared/prompt-suggestion'
@@ -70,6 +70,7 @@ export function ChatInput({
     }
   }
 
+  const ghostDescriptionId = useId()
   const ghostText = suggestion && !disabled && !value.trim() ? suggestion : null
 
   /** Fills an empty draft only; a late accept never prepends to typed text. */
@@ -166,10 +167,11 @@ export function ChatInput({
           onKeyDown={handleKeyDown}
           placeholder={ghostText ? '' : placeholder}
           disabled={disabled}
+          aria-describedby={ghostText ? ghostDescriptionId : undefined}
           rows={1}
           className={`w-full bg-transparent pl-4 ${voiceReason ? 'pr-12' : 'pr-4'} py-[13px] leading-[22px] text-sm text-foreground placeholder:text-[var(--glass-placeholder)] resize-none overflow-hidden max-h-32 focus:outline-none min-h-[48px] disabled:opacity-40`}
         />
-        {ghostText && <PromptSuggestionGhost text={ghostText} onAccept={acceptSuggestion} touch className={voiceReason ? "pl-4 pr-12" : "pl-4 pr-2"} />}
+        {ghostText && <PromptSuggestionGhost text={ghostText} onAccept={acceptSuggestion} touch descriptionId={ghostDescriptionId} className={voiceReason ? "pl-4 pr-12" : "pl-4 pr-2"} />}
         {voiceReason && (
           <button
             type="button"

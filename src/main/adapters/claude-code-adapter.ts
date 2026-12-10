@@ -153,6 +153,8 @@ interface ClaudeSession {
   turnSeq: number
   /** `turnSeq` of the turn that last emitted a non-error `result`, or -1. */
   resultTurnSeq: number
+  /** True when the current turn was started by a background-task wake-up, not by a prompt. */
+  wakeupTurn?: boolean
   /**
    * Adds a new user turn to the live Claude Code input stream. Keeping one
    * stream for the full adapter-session lifetime preserves harness events while
@@ -920,6 +922,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     if (!isFirstPrompt && session.enqueuePrompt) {
       session.sawResult = false
       session.turnSeq++
+      session.wakeupTurn = false
       session.status = 'busy'
       session.lastError = null
       session.usageLimit = null
@@ -1039,6 +1042,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     session.backgroundTasks.clear()
     session.sawResult = false
     session.turnSeq++
+    session.wakeupTurn = false
 
     const promptStream = (async function* () {
       while (!promptStreamClosed) {
@@ -1427,6 +1431,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       const text = suggestion.trim()
       if (!text) return
       if (!session.sawResult || session.resultTurnSeq !== session.turnSeq) return
+      // Nobody typed the prompt of a wake-up turn.
+      if (session.wakeupTurn) return
       this.onPromptSuggestion?.({ sessionId, text })
     } catch {
       // A suggestion must never affect the session.
@@ -1663,7 +1669,10 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
           session.resultTurnSeq = session.turnSeq
         } else if (msg.type === 'assistant' || msg.type === 'user') {
           // A new turn started (e.g. a background task woke the session back up)
-          if (session.sawResult) session.turnSeq++
+          if (session.sawResult) {
+            session.turnSeq++
+            session.wakeupTurn = true
+          }
           session.sawResult = false
         }
 

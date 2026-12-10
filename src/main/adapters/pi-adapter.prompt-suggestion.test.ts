@@ -3,8 +3,8 @@ import { EventEmitter } from 'events'
 import { StringDecoder } from 'string_decoder'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
-vi.mock('child_process', () => ({ spawn: spawnMock, execFile: vi.fn() }))
+const { spawnMock, execFileMock } = vi.hoisted(() => ({ spawnMock: vi.fn(), execFileMock: vi.fn() }))
+vi.mock('child_process', () => ({ spawn: spawnMock, execFile: execFileMock }))
 vi.mock('../enterprise-ai-gateway', () => ({
   ENTERPRISE_AI_GATEWAY_PROVIDER_ID: 'peakflo',
   ENTERPRISE_AI_GATEWAY_PROVIDER_NAME: 'Peakflo',
@@ -49,36 +49,81 @@ const widget = (lines: unknown, key = PI_NEXT_PROMPT_KEY) => ({
 })
 
 describe('PiAdapter next-prompt suggestions', () => {
-  it('maps the extension widget request to a suggestion and keeps it out of the transcript', () => {
+  const settled = (aborted = false) => ({ type: 'agent_settled', aborted })
+  const adapterWithSink = () => {
     const adapter = new PiAdapter({ getSetting: vi.fn() } as any)
     const got: any[] = []
     adapter.onPromptSuggestion = (s) => got.push(s)
-    const session = fakeSession()
-    ;(adapter as any).handleEvent(session, widget(['  run the tests  ']))
+    return { adapter: adapter as any, got }
+  }
+
+  it('maps a widget that arrives after agent_settled, keeping it out of the transcript', () => {
+    const { adapter, got } = adapterWithSink()
+    const session = fakeSession({ status: 'busy' })
+    adapter.handleEvent(session, settled())
+    adapter.handleEvent(session, widget(['  run the tests  ']))
     expect(got).toEqual([{ sessionId: 'session-1', text: 'run the tests' }])
     expect(session.parts).toEqual([])
     expect(session.pendingUiRequests.size).toBe(0)
   })
 
+  it("handles Pi's real ordering: setWidget before agent_settled", () => {
+    const { adapter, got } = adapterWithSink()
+    const session = fakeSession({ status: 'busy' })
+    adapter.handleEvent(session, { type: 'agent_start' })
+    adapter.handleEvent(session, widget(['commit it']))
+    expect(got).toEqual([])
+    adapter.handleEvent(session, settled())
+    expect(got).toEqual([{ sessionId: 'session-1', text: 'commit it' }])
+  })
+
+  it('produces nothing for aborted runs or when a new run starts before settling', () => {
+    const { adapter, got } = adapterWithSink()
+    const session = fakeSession({ status: 'busy' })
+    adapter.handleEvent(session, { type: 'agent_start' })
+    adapter.handleEvent(session, widget(['x']))
+    adapter.handleEvent(session, settled(true))
+    expect(got).toEqual([])
+
+    adapter.handleEvent(session, { type: 'agent_start' })
+    adapter.handleEvent(session, widget(['old']))
+    adapter.handleEvent(session, { type: 'agent_start' })
+    adapter.handleEvent(session, settled())
+    expect(got).toEqual([])
+    // A late widget from the aborted/old run's turn is not shown for the new settled turn
+    adapter.handleEvent(session, { type: 'agent_start' })
+    adapter.handleEvent(session, settled(true))
+    adapter.handleEvent(session, widget(['late']))
+    expect(got).toEqual([])
+  })
+
   it('maps setStatus too, and ignores other keys', () => {
-    const adapter = new PiAdapter({ getSetting: vi.fn() } as any)
-    const got: any[] = []
-    adapter.onPromptSuggestion = (s) => got.push(s)
-    const session = fakeSession()
-    ;(adapter as any).handleEvent(session, { type: 'extension_ui_request', id: 'u', method: 'setStatus', statusKey: PI_NEXT_PROMPT_KEY, statusText: 'next' })
-    ;(adapter as any).handleEvent(session, widget(['other'], 'someone-else'))
+    const { adapter, got } = adapterWithSink()
+    const session = fakeSession({ status: 'busy' })
+    adapter.handleEvent(session, settled())
+    adapter.handleEvent(session, { type: 'extension_ui_request', id: 'u', method: 'setStatus', statusKey: PI_NEXT_PROMPT_KEY, statusText: 'next' })
+    adapter.handleEvent(session, widget(['other'], 'someone-else'))
     expect(got).toEqual([{ sessionId: 'session-1', text: 'next' }])
   })
 
-  it('drops empty text, a busy session, and a disabled setting', () => {
-    const adapter = new PiAdapter({ getSetting: vi.fn() } as any)
-    const got: any[] = []
-    adapter.onPromptSuggestion = (s) => got.push(s)
-    ;(adapter as any).handleEvent(fakeSession(), widget([]))
-    ;(adapter as any).handleEvent(fakeSession(), widget(['   ']))
-    ;(adapter as any).handleEvent(fakeSession({ status: 'busy' }), widget(['late']))
-    ;(adapter as any).handleEvent(fakeSession({}, { suggestNextPrompt: false }), widget(['off']))
+  it('drops empty text and a disabled setting', () => {
+    const { adapter, got } = adapterWithSink()
+    const a = fakeSession({ status: 'busy' }); adapter.handleEvent(a, settled()); adapter.handleEvent(a, widget([])); adapter.handleEvent(a, widget(['   ']))
+    const b = fakeSession({ status: 'busy' }, { suggestNextPrompt: false }); adapter.handleEvent(b, settled()); adapter.handleEvent(b, widget(['off']))
     expect(got).toEqual([])
+  })
+
+  it('does not cache a failed version check forever', async () => {
+    const adapter = new PiAdapter({ getSetting: vi.fn() } as any) as any
+    vi.spyOn(adapter, 'piInvocation').mockReturnValue({ command: 'x', args: [], env: {}, shell: false })
+    const calls: string[] = []
+    execFileMock.mockImplementation((_c: unknown, _a: unknown, _o: unknown, cb: any) => {
+      calls.push('x')
+      if (calls.length === 1) cb(new Error('boom'))
+      else cb(null, { stdout: '1.9.0', stderr: '' })
+    })
+    expect(await adapter.supportsSuggestions('/pi')).toBe(false)
+    expect(await adapter.supportsSuggestions('/pi')).toBe(true)
   })
 
   describe.skipIf(isWindows)('extension loading', () => {
@@ -132,9 +177,73 @@ describe('Pi next-prompt extension', () => {
     return { handlers, ctx, setWidget, setEditorText, complete }
   }
 
+  const settle = async (h: ReturnType<typeof harness>, event: unknown = { aborted: false }) => {
+    const out = h.handlers.agent_settled(event, h.ctx)
+    expect(out).toBeUndefined() // returns at once: Pi waits for settled handlers
+    await new Promise((r) => setTimeout(r, 20))
+  }
+
+  it('returns immediately and does not block the end of the turn', () => {
+    const h = harness({ complete: () => new Promise(() => {}) })
+    expect(h.handlers.agent_settled({ aborted: false }, h.ctx)).toBeUndefined()
+  })
+
+  it('aborts the model call after a timeout and when a new run starts', async () => {
+    vi.useFakeTimers()
+    try {
+      let signal: AbortSignal | undefined
+      const h = harness({ complete: async (_m, _c, o) => { signal = o.signal; return new Promise(() => {}) } })
+      h.handlers.agent_settled({ aborted: false }, h.ctx)
+      await vi.advanceTimersByTimeAsync(5)
+      expect(signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(signal?.aborted).toBe(true)
+
+      const h2 = harness({ complete: async (_m, _c, o) => { signal = o.signal; return new Promise(() => {}) } })
+      h2.handlers.agent_settled({ aborted: false }, h2.ctx)
+      await vi.advanceTimersByTimeAsync(5)
+      h2.handlers.agent_start({}, h2.ctx)
+      expect(signal?.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sends only the last user and assistant turn', async () => {
+    const entries = Array.from({ length: 10 }, (_, i) => ({ type: 'message', message: { role: i % 2 === 0 ? 'user' : 'assistant', content: `m${i}` } }))
+    const h = harness({ entries })
+    await settle(h)
+    expect(h.complete.mock.calls[0][1].messages).toHaveLength(3) // user, assistant, question
+  })
+
+  it('stops when the live flag file is gone', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('fs')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const dir = mkdtempSync(join(tmpdir(), 'flag-'))
+    const flag = join(dir, 'on.flag')
+    process.env.TWENTYX_NEXT_PROMPT_FLAG = flag
+    try {
+      const off = harness()
+      await settle(off)
+      expect(off.complete).not.toHaveBeenCalled()
+      writeFileSync(flag, '1')
+      const on = harness()
+      await settle(on)
+      expect(on.complete).toHaveBeenCalledOnce()
+      rmSync(flag)
+      const off2 = harness()
+      await settle(off2)
+      expect(off2.complete).not.toHaveBeenCalled()
+    } finally {
+      delete process.env.TWENTYX_NEXT_PROMPT_FLAG
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('reports the prediction as a widget, never touching the editor', async () => {
     const h = harness()
-    await h.handlers.agent_settled({ aborted: false }, h.ctx)
+    await settle(h)
     expect(h.setWidget).toHaveBeenCalledWith('20x-next-prompt', ['commit the changes'])
     expect(h.setEditorText).not.toHaveBeenCalled()
     const [, context, options] = h.complete.mock.calls[0]
@@ -145,7 +254,7 @@ describe('Pi next-prompt extension', () => {
 
   it('does nothing for aborted runs', async () => {
     const h = harness()
-    await h.handlers.agent_settled({ aborted: true }, h.ctx)
+    await settle(h, { aborted: true })
     expect(h.complete).not.toHaveBeenCalled()
     expect(h.setWidget).not.toHaveBeenCalled()
   })
@@ -155,34 +264,34 @@ describe('Pi next-prompt extension', () => {
       type: 'message', message: { role: i % 2 === 0 ? 'user' : 'assistant', content: `m${i}` },
     }))
     const h = harness({ entries })
-    await h.handlers.agent_settled({ aborted: false }, h.ctx)
-    const messages = h.complete.mock.calls[0][1].messages
-    expect(messages.length).toBeLessThanOrEqual(7)
+    await settle(h)
+    expect(h.complete.mock.calls[0][1].messages.length).toBeLessThanOrEqual(3)
   })
 
   it('stays silent on failures, errors and empty replies', async () => {
     const boom = harness({ complete: async () => { throw new Error('no auth') } })
-    await expect(boom.handlers.agent_settled({ aborted: false }, boom.ctx)).resolves.toBeUndefined()
+    await settle(boom)
     expect(boom.setWidget).not.toHaveBeenCalled()
 
     const errored = harness({ reply: assistantReply('x', 'error') })
-    await errored.handlers.agent_settled({ aborted: false }, errored.ctx)
+    await settle(errored)
     const empty = harness({ reply: assistantReply('  ') })
-    await empty.handlers.agent_settled({ aborted: false }, empty.ctx)
+    await settle(empty)
     expect(errored.setWidget).not.toHaveBeenCalled()
     expect(empty.setWidget).not.toHaveBeenCalled()
 
     const broken = harness()
-    await expect(broken.handlers.agent_settled({ aborted: false }, { ...broken.ctx, sessionManager: undefined })).resolves.toBeUndefined()
+    expect(broken.handlers.agent_settled({ aborted: false }, { ...broken.ctx, sessionManager: undefined })).toBeUndefined()
   })
 
   it('drops a prediction when a new run started meanwhile', async () => {
     let release: (v: unknown) => void = () => {}
     const h = harness({ complete: () => new Promise((r) => { release = r }) })
-    const pending = h.handlers.agent_settled({ aborted: false }, h.ctx) as Promise<void>
+    h.handlers.agent_settled({ aborted: false }, h.ctx)
+    await new Promise((r) => setTimeout(r, 10))
     h.handlers.agent_start({}, h.ctx)
     release(assistantReply('stale'))
-    await pending
+    await new Promise((r) => setTimeout(r, 10))
     expect(h.setWidget).not.toHaveBeenCalled()
   })
 

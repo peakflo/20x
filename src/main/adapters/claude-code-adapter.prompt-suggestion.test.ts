@@ -80,6 +80,14 @@ describe('ClaudeCodeAdapter prompt suggestions', () => {
     expect(got).toEqual([])
   })
 
+  it('drops a suggestion for a background wake-up turn', async () => {
+    const { got } = await run(
+      [result, { type: 'assistant', message: { content: [] } }, { ...result, uuid: 'r2' }, suggestion('wake')],
+      makeSession()
+    )
+    expect(got).toEqual([])
+  })
+
   it('drops a suggestion when the setting is off', async () => {
     const s = makeSession({ config: { taskId: 't1', agentId: 'a1', workspaceDir: '/tmp' } })
     const { got } = await run([result, suggestion('x')], s)

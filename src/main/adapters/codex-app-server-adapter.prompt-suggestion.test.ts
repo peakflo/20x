@@ -82,14 +82,14 @@ describe('Codex next-prompt suggestion', () => {
     expect(samples()).toHaveLength(0)
   })
 
-  it('does nothing on Codex older than 0.165 or with an unknown version', async () => {
-    for (const version of ['0.164.9', '0.100.0', null]) {
+  it('does nothing on Codex older than 0.164 or with an unknown version', async () => {
+    for (const version of ['0.163.9', '0.100.0', null]) {
       const { complete, samples, flush } = setup({ version })
       complete()
       await flush()
       expect(samples()).toHaveLength(0)
     }
-    const ok = setup({ version: '0.166.2' })
+    const ok = setup({ version: '0.164.0' })
     ok.complete()
     await ok.flush()
     expect(ok.samples()).toHaveLength(1)
@@ -136,7 +136,7 @@ describe('Codex version helpers', () => {
     expect(parseCodexVersion('nothing')).toBeNull()
     expect(isCodexVersionAtLeast('0.165.0', '0.165.0')).toBe(true)
     expect(isCodexVersionAtLeast('1.0.0', '0.165.0')).toBe(true)
-    expect(isCodexVersionAtLeast('0.9.99', '0.165.0')).toBe(false)
+    expect(isCodexVersionAtLeast('0.9.99', '0.164.0')).toBe(false)
   })
   it('cleans suggestions', () => {
     expect(cleanCodexSuggestion('  hi  ')).toBe('hi')

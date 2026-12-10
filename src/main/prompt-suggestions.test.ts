@@ -21,10 +21,11 @@ describe('isAttendedTask', () => {
     ['delegated child', 't', { parent_task_id: 'p' }],
     ['auto-start', 't', { auto_start_agent: true }],
     ['heartbeat', 'heartbeat-1', {}],
-    ['mastermind', 'mastermind-session', {}],
+    ['triage', 't', { status: 'triaging' }],
+    ['learning', 't', { status: 'agent_learning' }],
     ['no task row', 't', null]
   ])('rejects %s', (_n, id, task) => expect(isAttendedTask(id as string, task as never)).toBe(false))
-  it('rejects runner sessions', () => expect(isAttendedTask('t', {}, () => true)).toBe(false))
+  it('allows the Mastermind chat itself (no task row)', () => expect(isAttendedTask('mastermind-session', null)).toBe(true))
 })
 
 describe('PromptSuggestionService', () => {
@@ -32,15 +33,62 @@ describe('PromptSuggestionService', () => {
     const { service, emitted, finishRun } = setup()
     finishRun()
     expect(service.offer({ sessionId: 's1', text: '  run the tests ' })).toBe(true)
-    expect(emitted).toEqual([{ taskId: 't1', sessionId: 's1', runId: 's1:1', text: 'run the tests' }])
+    expect(emitted).toEqual([{ taskId: 't1', sessionId: 's1', runId: service.currentRunId('s1'), text: 'run the tests' }])
+    expect(emitted[0].runId).toMatch(/^s1:\d+$/)
     expect(service.getForTask('t1')?.text).toBe('run the tests')
   })
 
-  it('drops suggestions while a run is working, before any run, or after an error', () => {
+  it('holds a suggestion that arrives before idle and publishes it when that run goes idle', () => {
+    const { service, emitted } = setup()
+    service.noteStatus('s1', 't1', 'working')
+    expect(service.offer({ sessionId: 's1', text: 'later' })).toBe(true)
+    expect(emitted).toEqual([])
+    service.noteStatus('s1', 't1', 'idle')
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0]).toMatchObject({ text: 'later', sessionId: 's1' })
+  })
+
+  it('discards a held suggestion when a newer run starts before idle', () => {
+    const { service, emitted } = setup()
+    service.noteStatus('s1', 't1', 'working')
+    service.offer({ sessionId: 's1', text: 'old' })
+    service.noteStatus('s1', 't1', 'idle')
+    emitted.length = 0
+    service.noteStatus('s1', 't1', 'working')
+    service.offer({ sessionId: 's1', text: 'held' })
+    service.noteStatus('s1', 't1', 'working') // no-op: same run
+    service.clearTask('t1')
+    service.noteStatus('s1', 't1', 'idle')
+    expect(emitted.filter((e) => e.text)).toEqual([])
+  })
+
+  it('does not publish a held suggestion after an error or session end', () => {
+    const { service, emitted } = setup()
+    service.noteStatus('s1', 't1', 'working')
+    service.offer({ sessionId: 's1', text: 'x' })
+    service.noteStatus('s1', 't1', 'error')
+    service.noteStatus('s1', 't1', 'idle')
+    expect(emitted).toEqual([])
+    service.noteStatus('s2', 't2', 'working')
+    service.offer({ sessionId: 's2', text: 'y' })
+    service.endSession('s2')
+    service.noteStatus('s2', 't2', 'idle')
+    expect(emitted).toEqual([])
+  })
+
+  it('never reuses a run id after the session restarts', () => {
+    const { service, finishRun } = setup()
+    finishRun()
+    const first = service.currentRunId('s1')
+    service.endSession('s1')
+    finishRun()
+    expect(service.currentRunId('s1')).not.toBe(first)
+  })
+
+  it('drops suggestions before any run, while no run exists, or after an error', () => {
     const { service, finishRun } = setup()
     expect(service.offer({ sessionId: 's1', text: 'x' })).toBe(false)
     service.noteStatus('s1', 't1', 'working')
-    expect(service.offer({ sessionId: 's1', text: 'x' })).toBe(false)
     service.noteStatus('s1', 't1', 'error')
     expect(service.offer({ sessionId: 's1', text: 'x' })).toBe(false)
     finishRun()
@@ -54,7 +102,6 @@ describe('PromptSuggestionService', () => {
     service.noteStatus('s1', 't1', 'working')
     expect(emitted.at(-1)).toMatchObject({ text: null })
     expect(service.getForTask('t1')).toBeNull()
-    expect(service.offer({ sessionId: 's1', text: 'stale' })).toBe(false)
   })
 
   it('clears on send, session end and agent switch', () => {
@@ -92,7 +139,7 @@ describe('PromptSuggestionService', () => {
     service.renameSession('s1', 's2')
     expect(service.getForTask('t1')).toBeNull()
     expect(service.offer({ sessionId: 's2', text: 'b' })).toBe(true)
-    expect(service.getForTask('t1')?.runId).toBe('s2:1')
+    expect(service.getForTask('t1')?.runId).toMatch(/^s2:\d+$/)
   })
 
   it('keeps one suggestion per session and caps at 256 sessions', () => {
@@ -108,6 +155,11 @@ describe('PromptSuggestionService', () => {
     expect(service.getForTask('t299')?.text).toBe('newer')
   })
 
+  it('scrubs hyphenated words but not key-like tokens', () => {
+    expect(scrubSuggestionText('rename rk-add-retry-to-backoff-helper please')).toBe('rename rk-add-retry-to-backoff-helper please')
+    expect(scrubSuggestionText('use sk-proj9aB3xZ7qLm2Kp8Rt5Vw1')).toBe('use [redacted]')
+  })
+
   it('scrubs text before emitting', () => {
     const emitted: any[] = []
     const service = new PromptSuggestionService((_c, e) => emitted.push(e), (t) => scrubSuggestionText(t, ['hunter2-secret']))
@@ -120,7 +172,7 @@ describe('PromptSuggestionService', () => {
 
 describe('scrubSuggestionText', () => {
   it('redacts common token shapes and ignores short secret values', () => {
-    expect(scrubSuggestionText('key sk-abcdefghijklmnopqrstu')).toBe('key [redacted]')
+    expect(scrubSuggestionText('key sk-abcdefghijklmnopqrstu9')).toBe('key [redacted]')
     expect(scrubSuggestionText('Authorization: Bearer abcdefghijklmnopqrstuvwxyz')).toContain('Bearer [redacted]')
     expect(scrubSuggestionText('a b a', ['a'])).toBe('a b a')
   })

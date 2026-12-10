@@ -1302,11 +1302,15 @@ export class AgentManager extends EventEmitter {
 
   private scrubSuggestion(text: string, sessionId: string): string {
     const agentId = this.sessions.get(sessionId)?.agentId
-    const secretIds = agentId ? this.db.getAgent(agentId)?.config?.secret_ids : undefined
+    const agentConfig = agentId ? this.db.getAgent(agentId)?.config : undefined
+    const secretIds = agentConfig?.secret_ids
     let values: string[] = []
     try {
       values = Array.isArray(secretIds) && secretIds.length > 0 ? this.db.getSecretsWithValues(secretIds).map((s) => s.value) : []
     } catch { /* scrub token shapes only */ }
+    for (const key of Object.values(agentConfig?.api_keys ?? {})) {
+      if (typeof key === 'string' && key) values.push(key)
+    }
     return scrubSuggestionText(text, values)
   }
 
@@ -4286,7 +4290,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     console.log(`[AgentManager] Heartbeat: forwarding action to task session ${sessionId} for task ${taskId}`)
 
     // sendMessage handles everything: resume if dead, send the prompt, start polling
-    const result = await this.sendMessage(sessionId, heartbeatPrompt, taskId, agentId)
+    const result = await this.sendMessage(sessionId, heartbeatPrompt, taskId, agentId, undefined, { automatic: true })
     const activeSessionId = result.newSessionId || sessionId
 
     return activeSessionId
@@ -5308,7 +5312,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     message: string,
     taskId?: string,
     agentId?: string,
-    attachments?: MessageAttachmentRef[]
+    attachments?: MessageAttachmentRef[],
+    opts: { automatic?: boolean } = {}
   ): Promise<{ newSessionId?: string }> {
     let session = this.sessions.get(sessionId)
 
@@ -5371,7 +5376,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         }
 
         // Send the user's message (fire-and-forget to avoid blocking IPC response)
-        this.doSendAdapterMessage(session, sessionId, message, attachments).catch((err) => {
+        this.doSendAdapterMessage(session, sessionId, message, attachments, opts.automatic ? { automatic: true } : {}).catch((err) => {
           console.error(`[AgentManager] doSendAdapterMessage failed for session ${sessionId}:`, err)
           this.handleSessionError(sessionId, session!, err)
         })
@@ -5382,7 +5387,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     if (!session) throw new Error(`Session not found: ${sessionId}`)
 
     // Fire-and-forget to avoid blocking IPC response and freezing the renderer
-    this.doSendAdapterMessage(session, sessionId, message, attachments).catch((err) => {
+    this.doSendAdapterMessage(session, sessionId, message, attachments, opts.automatic ? { automatic: true } : {}).catch((err) => {
       console.error(`[AgentManager] doSendAdapterMessage failed for session ${sessionId}:`, err)
       this.handleSessionError(sessionId, session!, err)
     })

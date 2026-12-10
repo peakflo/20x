@@ -134,7 +134,7 @@ interface AppServerSession {
 }
 
 /** First Codex release with the `thread/sample` RPC used for next-prompt suggestions. */
-export const CODEX_MIN_SAMPLE_VERSION = '0.165.0'
+export const CODEX_MIN_SAMPLE_VERSION = '0.164.0'
 
 export const NEXT_PROMPT_SAMPLE_PROMPT =
   'Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.'

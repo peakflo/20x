@@ -50,6 +50,18 @@ describe('AgentTranscriptPanel next-prompt ghost text', () => {
     expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
   })
 
+  it('announces the suggestion and the Tab shortcut to screen readers; Shift+Tab still moves focus', () => {
+    renderPanel()
+    push()
+    const id = textarea().getAttribute('aria-describedby')
+    expect(id).toBeTruthy()
+    expect(document.getElementById(id as string)?.textContent).toBe('Suggested message: run the tests. Press Tab to use it, Escape to dismiss.')
+    expect(fireEvent.keyDown(textarea(), { key: 'Tab', shiftKey: true })).toBe(true)
+    expect(textarea().value).toBe('')
+    fireEvent.keyDown(textarea(), { key: 'Escape' })
+    expect(textarea().getAttribute('aria-describedby')).toBeNull()
+  })
+
   it('is hidden while the agent is working', () => {
     renderPanel(SessionStatus.WORKING)
     push()

@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useLayoutEffect, useState, useMemo, useCallback } from 'react'
+import React, { useId, useRef, useEffect, useLayoutEffect, useState, useMemo, useCallback } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { StopCircle, Loader2, Terminal, Send, ChevronRight, ChevronDown, Wrench, AlertTriangle, CheckCircle2, Circle, Clock, RotateCcw, ListTodo, FileText, ArrowDown, ArrowUp, Paperclip, Pencil, Search, X, Image as ImageIcon, GitPullRequest, MonitorPlay } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -1285,6 +1285,7 @@ export function AgentTranscriptPanel({
     }
   }
 
+  const ghostDescriptionId = useId()
   const ghostText = suggestion && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
     ? suggestion.text
     : null
@@ -1736,6 +1737,7 @@ export function AgentTranscriptPanel({
                   ref={inputRef}
                   rows={1}
                   disabled={isStarting}
+                  aria-describedby={ghostText ? ghostDescriptionId : undefined}
                   placeholder={isStarting ? 'Starting agent…' : ghostText ? '' : 'Write a message...'}
                   className="w-full min-h-[32px] bg-transparent px-5 py-[5px] leading-[22px] text-sm text-foreground placeholder:text-[var(--glass-placeholder)] focus:outline-none resize-none overflow-hidden max-h-32 disabled:opacity-60"
                   onKeyDown={(e) => {
@@ -1768,7 +1770,7 @@ export function AgentTranscriptPanel({
                   onInput={(event) => { autoResize(); setInputHasValue(!!event.currentTarget.value.trim()) }}
                   onChange={(event) => setInputHasValue(!!event.currentTarget.value.trim())}
                 />
-                {ghostText && <PromptSuggestionGhost text={ghostText} onAccept={acceptSuggestion} touch={isTouchDevice()} />}
+                {ghostText && <PromptSuggestionGhost text={ghostText} onAccept={acceptSuggestion} touch={isTouchDevice()} descriptionId={ghostDescriptionId} />}
               </div>
               <VoiceMicButton mode="dictation" onSubmit={handleSend} className="glass-action !h-[32px] !w-[32px] !rounded-full" />
               <Button variant="default" size="icon" onClick={handleSend} disabled={isStarting || !inputHasValue} className="glass-action glass-send !h-[32px] !w-[32px] disabled:!text-muted-foreground" aria-label="Send message">

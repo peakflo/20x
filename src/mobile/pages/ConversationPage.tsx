@@ -6,6 +6,7 @@ import { useTaskStore } from '../stores/task-store'
 import { useAgentStore, SessionStatus, type AgentMessage } from '../stores/agent-store'
 import { api } from '../api/client'
 import { onEvent } from '../api/websocket'
+import { useConnectionStore } from '../stores/connection-store'
 import { PROMPT_SUGGESTION_CHANNEL, type PromptSuggestionEvent } from '@shared/prompt-suggestion'
 import { useSessionControls } from '../hooks/useSessionControls'
 import { ActivityBlockView, MessageBubble } from '../components/MessageBubble'
@@ -172,14 +173,21 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const [messageAttachments, setMessageAttachments] = useState<ChatInputAttachment[]>([])
   // Labs "Suggest next prompt": the latest suggestion pushed for this task.
   const [suggestion, setSuggestion] = useState<string | null>(null)
+  const connected = useConnectionStore((s) => s.connected)
   useEffect(() => {
     setSuggestion(null)
+    // The event may have fired before this page opened or while offline.
+    if (connected) {
+      void Promise.resolve(api.promptSuggestion?.get(taskId))
+        .then((current) => { if (current?.text?.trim()) setSuggestion((existing) => existing ?? current.text) })
+        .catch(() => undefined)
+    }
     return onEvent(PROMPT_SUGGESTION_CHANNEL, (payload) => {
       const event = payload as PromptSuggestionEvent
       if (event?.taskId !== taskId) return
       setSuggestion(event.text && event.text.trim() ? event.text : null)
     })
-  }, [taskId])
+  }, [taskId, connected])
 
   // Stable empty list — a fresh `[]` per render would invalidate every memo and
   // effect keyed on `messages` while no session exists.

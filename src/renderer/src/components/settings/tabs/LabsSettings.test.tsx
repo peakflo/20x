@@ -18,7 +18,7 @@ describe('LabsSettings', () => {
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText(/Each is an extra request on your plan/)).toBeInTheDocument()
-    expect(screen.getByText(/Applies to new or resumed Claude Code sessions/)).toBeInTheDocument()
+    expect(screen.getByText(/Turning it on applies to new or resumed sessions/)).toBeInTheDocument()
   })
 
   it('persists the toggle', async () => {

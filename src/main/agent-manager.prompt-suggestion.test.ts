@@ -60,7 +60,7 @@ describe('AgentManager next-prompt suggestions', () => {
   it('emits a suggestion for an attended task through the adapter callback', () => {
     const { adapter, sessionId, task } = liveSession()
     adapter.onPromptSuggestion?.({ sessionId, text: 'run the tests' })
-    expect(suggestionsSent()).toEqual([{ taskId: task.id, sessionId, runId: `${sessionId}:1`, text: 'run the tests' }])
+    expect(suggestionsSent()).toEqual([{ taskId: task.id, sessionId, runId: expect.stringMatching(new RegExp(`^${sessionId}:\\d+$`)), text: 'run the tests' }])
     expect(manager.getPromptSuggestion(task.id)?.text).toBe('run the tests')
   })
 
@@ -119,10 +119,40 @@ describe('AgentManager next-prompt suggestions', () => {
     expect(manager.getPromptSuggestion(task.id)).toBeNull()
   })
 
-  it('drops a late suggestion once a newer turn is running', () => {
-    const { adapter, sessionId, status } = liveSession()
+  it('holds a suggestion that arrives before the run is idle and publishes it at idle', () => {
+    const { adapter, sessionId, status, task } = liveSession()
     status('working')
-    adapter.onPromptSuggestion?.({ sessionId, text: 'late' })
+    adapter.onPromptSuggestion?.({ sessionId, text: 'early' })
     expect(suggestionsSent().filter((e) => e.text)).toEqual([])
+    status('idle')
+    expect(manager.getPromptSuggestion(task.id)?.text).toBe('early')
+  })
+
+  it('drops a held suggestion when a newer run starts first', () => {
+    const { adapter, sessionId, status, task } = liveSession()
+    status('working')
+    adapter.onPromptSuggestion?.({ sessionId, text: 'old' })
+    status('idle')
+    status('working')
+    status('idle')
+    adapter.onPromptSuggestion?.({ sessionId, text: 'new' })
+    expect(manager.getPromptSuggestion(task.id)?.text).toBe('new')
+  })
+
+  it('suggests in the Mastermind chat but never for triage or learning sessions', () => {
+    expect(m().shouldSuggestNextPrompt('mastermind-session', undefined)).toBe(true)
+    const triage = db.createTask(makeTask({ status: 'triaging' } as any))!
+    expect(m().shouldSuggestNextPrompt(triage.id, db.getTask(triage.id))).toBe(false)
+    const learning = db.createTask(makeTask({ status: 'agent_learning', agent_id: db.createAgent(makeAgent())!.id } as any))!
+    expect(m().shouldSuggestNextPrompt(learning.id, db.getTask(learning.id))).toBe(false)
+  })
+
+  it('marks heartbeat prompts forwarded into the task session as automatic', async () => {
+    const { sessionId, task, agent } = liveSession()
+    db.updateTask(task.id, { session_id: sessionId } as any)
+    vi.spyOn(m(), 'canRunHeartbeatForTask').mockReturnValue(true)
+    const send = vi.spyOn(m(), 'doSendAdapterMessage').mockResolvedValue(undefined)
+    await manager.startHeartbeatSession(agent.id, task.id, 'check the PR')
+    expect(send).toHaveBeenCalledWith(expect.anything(), sessionId, 'check the PR', undefined, { automatic: true })
   })
 })
