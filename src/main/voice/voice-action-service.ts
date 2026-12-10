@@ -28,6 +28,7 @@ import {
   type VoiceUiContext,
 } from '../../shared/voice'
 import { isVoiceIntent } from '../../shared/voice-intent-parser'
+import type { ToolCallResult } from '../mcp-servers/task-management-core'
 
 /** The narrow slices of the managers this service is allowed to touch. */
 export type VoiceActionDb = Pick<
@@ -54,7 +55,7 @@ export interface VoiceActionDeps {
   /** Broadcasts one canonical event to the desktop renderer and mobile clients. */
   notify: (channel: string, data: unknown) => void
   /** Optional MCP-backed execution for the unified LFM3 voice mode. */
-  taskMcpCall?: (name: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }>
+  taskMcpCall?: (name: string, args: Record<string, unknown>) => Promise<ToolCallResult>
 }
 
 /**
@@ -71,8 +72,8 @@ type Resolution<T> =
 
 const ACTIVE_STATUSES = new Set(['triaging', 'agent_working', 'ready_for_review', 'agent_learning'])
 
-function readMcpRecord(result: { content: Array<{ text?: string }> }): Record<string, unknown> | null {
-  const text = result.content.find((item) => item.text)?.text
+function readMcpRecord(result: ToolCallResult): Record<string, unknown> | null {
+  const text = result.content.find((item) => item.type === 'text')?.text
   if (!text) return null
   try {
     const value: unknown = JSON.parse(text)

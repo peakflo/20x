@@ -30,7 +30,7 @@ import {
 export interface ResolvedModel {
   id: string
   dir: string
-  family: 'sherpa-onnx' | 'lfm3-audio-mlx'
+  family?: 'sherpa-onnx' | 'lfm3-audio-mlx'
   encoder: string
   decoder: string
   joiner: string
@@ -105,14 +105,15 @@ export class VoiceModelManager {
     if (!entry) return null
     if (!(await this.isInstalled(entry))) return null
     const dir = this.modelDir(entry.id)
+    const roles = entry.roles
     return {
       id: entry.id,
       dir,
       family: entry.family ?? 'sherpa-onnx',
-      encoder: join(dir, entry.roles.encoder),
-      decoder: join(dir, entry.roles.decoder),
-      joiner: join(dir, entry.roles.joiner),
-      tokens: join(dir, entry.roles.tokens),
+      encoder: roles ? join(dir, roles.encoder) : '',
+      decoder: roles ? join(dir, roles.decoder) : '',
+      joiner: roles ? join(dir, roles.joiner) : '',
+      tokens: roles ? join(dir, roles.tokens) : '',
     }
   }
 

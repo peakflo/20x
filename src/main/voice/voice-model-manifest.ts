@@ -9,9 +9,9 @@
  * is refused. `VoiceModelManager` will not download an entry whose checksum is
  * empty, so an unverified model can never reach a user.
  *
- * Every entry is a streaming transducer with the same four roles, so the worker
- * loads them all through one code path. The files are stored under fixed local
- * names, whatever they are called upstream.
+ * Sherpa entries are streaming transducers with the same four roles. Unified
+ * audio entries provide their own model files to a separate inference worker.
+ * The Sherpa files are stored under fixed local names, whatever they are called upstream.
  */
 
 import type { VoiceModelManifestEntry } from '../../shared/voice'
@@ -162,7 +162,6 @@ export const VOICE_MODEL_MANIFEST: VoiceModelManifestEntry[] = [
     license: 'LFM Open License v1.0',
     licenseUrl: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/blob/main/LICENSE',
     minMemoryBytes: 8 * GB,
-    roles: { encoder: '', decoder: '', joiner: '', tokens: '' },
     files: [
       { name: 'model.safetensors', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/model.safetensors', sha256: 'ac01db0824e35fcfa15373ea2702ae383450b60c1e8c887f8f528766d21486f7', sizeBytes: 1_584_638_733 },
       { name: 'audio_tokenizer/model.safetensors', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/audio_tokenizer/model.safetensors', sha256: '45984a872fdcf0b94cd0ec68822bbf26f0c6fcb580cfaba0f7fa3ee60355137f', sizeBytes: 147_143_540 },

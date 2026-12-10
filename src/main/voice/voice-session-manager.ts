@@ -130,10 +130,13 @@ export class VoiceSessionManager {
         onProgress: (state) => this.onModelProgress(state),
       })
     this.runtimeRootDir = options.runtimeRootDir ?? join(app.getPath('userData'), 'voice-runtime')
-    const devPython = join(dirname(app.getAppPath()), 'lfm3-audio', '.venv312', 'bin', 'python')
-    this.lfm3PythonPath = process.env.VOICE_LFM3_PYTHON || (existsSync(devPython) ? devPython : null)
+    const appPath = typeof app.getAppPath === 'function' ? app.getAppPath() : null
+    const devPython = appPath ? join(dirname(appPath), 'lfm3-audio', '.venv312', 'bin', 'python') : null
+    this.lfm3PythonPath =
+      process.env.VOICE_LFM3_PYTHON || (devPython && existsSync(devPython) ? devPython : null)
     this.worker = options.worker ?? new VoiceWorkerClient()
-    this.worker.setLfm3PythonPath(this.lfm3PythonPath)
+    // Injected workers in tests and embedders may not expose the optional MLX path setter.
+    this.worker.setLfm3PythonPath?.(this.lfm3PythonPath)
     this.actions = new VoiceActionService({
       db: options.db,
       agents: options.agents,
@@ -688,9 +691,6 @@ export class VoiceSessionManager {
   /** Reads what is installed and points the worker at it. */
   async refreshRuntime(): Promise<VoiceRuntimeStatus> {
     this.runtime = await detectVoiceRuntime(this.runtimeRootDir)
-    if (!this.runtime.installed && this.lfm3PythonPath) {
-      this.runtime = { ...this.runtime, installed: true, version: 'MLX-VLM', modulePath: null }
-    }
     this.worker.setRuntimeModulePath(this.runtime.modulePath)
     // The neural voice uses the same runtime. The system voice does not, so it
     // keeps working whatever this reports.

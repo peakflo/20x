@@ -192,13 +192,18 @@ describe('the shipped catalogue', () => {
     }
   })
 
-  it('gives every model the same four roles, so one code path loads them all', () => {
+  it('gives Sherpa models the four streaming roles and leaves unified audio roles separate', () => {
     for (const entry of VOICE_MODEL_MANIFEST) {
+      if (entry.family === 'lfm3-audio-mlx') {
+        expect(entry.roles).toBeUndefined()
+        continue
+      }
+      expect(entry.roles).toBeDefined()
       const names = entry.files.map((f) => f.name)
-      expect(names).toContain(entry.roles.encoder)
-      expect(names).toContain(entry.roles.decoder)
-      expect(names).toContain(entry.roles.joiner)
-      expect(names).toContain(entry.roles.tokens)
+      expect(names).toContain(entry.roles!.encoder)
+      expect(names).toContain(entry.roles!.decoder)
+      expect(names).toContain(entry.roles!.joiner)
+      expect(names).toContain(entry.roles!.tokens)
     }
   })
 

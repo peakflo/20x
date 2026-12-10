@@ -279,8 +279,8 @@ export interface VoiceModelManifestEntry {
    * with an empty checksum, so an unverified model can never reach a user.
    */
   files: VoiceModelFile[]
-  /** Role of each file for the worker. Values are `files[].name` entries. */
-  roles: { encoder: string; decoder: string; joiner: string; tokens: string }
+  /** File roles for the streaming Sherpa models. Unified audio models do not use these. */
+  roles?: { encoder: string; decoder: string; joiner: string; tokens: string }
 }
 
 export interface VoiceModelState {
