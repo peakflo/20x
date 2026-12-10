@@ -162,11 +162,11 @@ export interface UninstallPlan {
 
 /**
  * First harness version whose `service uninstall --runner <runnerId>` picks the
- * service by the runner's credential.
- * TODO(harness): set this once the server subtask reports the version. Until
- * then (null) the per-instance `--vendor` form is used.
+ * service by the runner's credential. 0.2.49 has no `--runner` option; 0.2.50
+ * added it (checked in the published packages). Older harnesses use the
+ * per-instance `--vendor` form.
  */
-export const RUNNER_SCOPED_UNINSTALL_MIN_VERSION: string | null = null
+export const RUNNER_SCOPED_UNINSTALL_MIN_VERSION: string | null = '0.2.50'
 
 export function supportsRunnerScopedUninstall(version: string | null, min: string | null = RUNNER_SCOPED_UNINSTALL_MIN_VERSION): boolean {
   if (!min) return false

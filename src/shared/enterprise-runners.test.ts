@@ -4,6 +4,7 @@ import {
   buildUninstallCommand,
   buildRunnerUninstallCommand,
   buildUninstallPlan,
+  RUNNER_SCOPED_UNINSTALL_MIN_VERSION,
   serviceLogPath,
   compareHarnessVersions,
   deriveVersionState,
@@ -101,32 +102,42 @@ describe('uninstall commands', () => {
 
   const RUNNER = '5b1f3c2a-9d4e-4f6a-8c7b-0a1b2c3d4e5f'
   const plan = (patch: Partial<Parameters<typeof buildUninstallPlan>[0]> = {}) =>
-    buildUninstallPlan({ version: '1.8.2', runnerId: RUNNER, instances: [], ...patch })
+    buildUninstallPlan({ version: '0.2.49', runnerId: RUNNER, instances: [], ...patch })
 
-  it('plans one --vendor command per recorded instance, deduplicated', () => {
-    const p = plan({ instances: ['codex', 'codex', 'claude-code', 'junk'] })
-    expect(p.commands.map((c) => c.split('--vendor ')[1])).toEqual(['codex', 'claude-code'])
-    expect(p.note).toBeNull()
+  it('requires harness 0.2.50 for the scoped uninstall', () => {
+    expect(RUNNER_SCOPED_UNINSTALL_MIN_VERSION).toBe('0.2.50')
   })
 
-  it('uses the scoped --runner command when the pinned harness supports it', () => {
-    const p = plan({ version: '1.9.0', instances: ['codex'], minRunnerScopedVersion: '1.9.0' })
-    expect(p).toEqual({ commands: [`npx --yes @peakflo/agent-harness@1.9.0 service uninstall --runner ${RUNNER}`], note: null })
-    expect(plan({ version: '1.10.0', minRunnerScopedVersion: '1.9.0' }).commands[0]).toContain('--runner')
-    expect(plan({ version: '1.9.0-rc.1', minRunnerScopedVersion: '1.9.0' }).commands).toEqual([])
+  it('plans a single `service uninstall --runner <id>` on 0.2.50 or newer', () => {
+    for (const version of ['0.2.50', '0.2.51', '0.3.0', '1.0.0']) {
+      expect(plan({ version, instances: ['codex'] })).toEqual({
+        commands: [`npx --yes @peakflo/agent-harness@${version} service uninstall --runner ${RUNNER}`],
+        note: null
+      })
+    }
+    expect(plan({ version: '0.2.51', instances: ['codex', 'cursor'] }).commands).toHaveLength(1)
   })
 
-  it('falls back to --vendor when the pinned harness is older or the minimum is not known yet', () => {
-    expect(plan({ version: '1.8.2', instances: ['cursor'], minRunnerScopedVersion: '1.9.0' }).commands[0]).toContain('--vendor cursor')
-    expect(plan({ version: '1.9.0', instances: ['cursor'], minRunnerScopedVersion: null }).commands[0]).toContain('--vendor cursor')
-    expect(plan({ version: null, instances: ['cursor'], minRunnerScopedVersion: '1.9.0' }).commands[0]).toContain('--vendor cursor')
+  it('falls back to one --vendor command per recorded instance, deduplicated, below 0.2.50', () => {
+    for (const version of ['0.2.49', '0.1.9', '0.2.50-rc.1']) {
+      const p = plan({ version, instances: ['codex', 'codex', 'claude-code', 'junk'] })
+      expect(p.commands.map((c) => c.split('--vendor ')[1])).toEqual(['codex', 'claude-code'])
+      expect(p.commands.join(' ')).not.toContain('--runner')
+      expect(p.note).toBeNull()
+    }
+  })
+
+  it('uses --vendor when the version is unknown, and the minimum can be overridden for tests', () => {
+    expect(plan({ version: null, instances: ['cursor'] }).commands[0]).toContain('--vendor cursor')
+    expect(plan({ version: '0.2.51', instances: ['cursor'], minRunnerScopedVersion: '0.3.0' }).commands[0]).toContain('--vendor cursor')
+    expect(plan({ version: '1.9.0', minRunnerScopedVersion: '1.9.0' }).commands[0]).toContain('--runner')
   })
 
   it('never shows --all, and the scoped form needs a uuid', () => {
-    for (const p of [plan({ instances: ['codex'] }), plan({ version: '1.9.0', minRunnerScopedVersion: '1.9.0' }), plan()]) {
+    for (const p of [plan({ instances: ['codex'] }), plan({ version: '0.2.51' }), plan()]) {
       expect(JSON.stringify(p)).not.toMatch(/--all/)
     }
-    expect(() => buildRunnerUninstallCommand('1.9.0', 'not-a-uuid')).toThrow()
+    expect(() => buildRunnerUninstallCommand('0.2.51', 'not-a-uuid')).toThrow()
   })
 
   it('for a machine connected elsewhere, shows service status guidance instead of a guessed name', () => {
