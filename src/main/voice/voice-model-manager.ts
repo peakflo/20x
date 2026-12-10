@@ -30,6 +30,7 @@ import {
 export interface ResolvedModel {
   id: string
   dir: string
+  family: 'sherpa-onnx' | 'lfm3-audio-mlx'
   encoder: string
   decoder: string
   joiner: string
@@ -107,6 +108,7 @@ export class VoiceModelManager {
     return {
       id: entry.id,
       dir,
+      family: entry.family ?? 'sherpa-onnx',
       encoder: join(dir, entry.roles.encoder),
       decoder: join(dir, entry.roles.decoder),
       joiner: join(dir, entry.roles.joiner),
@@ -132,6 +134,7 @@ export class VoiceModelManager {
     return {
       id: 'custom',
       dir,
+      family: 'sherpa-onnx',
       encoder: join(dir, encoder),
       decoder: join(dir, decoder),
       joiner: join(dir, joiner),
@@ -166,6 +169,7 @@ export class VoiceModelManager {
     try {
       for (const file of entry.files) {
         const target = join(dir, file.name)
+        await mkdir(join(target, '..'), { recursive: true })
         const existing = await stat(target).catch(() => null)
         if (existing?.isFile() && (await sha256OfFile(target)) === file.sha256) {
           done += file.sizeBytes

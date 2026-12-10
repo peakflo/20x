@@ -53,6 +53,8 @@ export interface VoiceActionDeps {
   agents: VoiceActionAgents
   /** Broadcasts one canonical event to the desktop renderer and mobile clients. */
   notify: (channel: string, data: unknown) => void
+  /** Optional MCP-backed execution for the unified LFM3 voice mode. */
+  taskMcpCall?: (name: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }>
 }
 
 /**
@@ -68,6 +70,18 @@ type Resolution<T> =
   | { ok: false; reason: 'ambiguous'; candidates: VoiceCandidate[] }
 
 const ACTIVE_STATUSES = new Set(['triaging', 'agent_working', 'ready_for_review', 'agent_learning'])
+
+function readMcpRecord(result: { content: Array<{ text?: string }> }): Record<string, unknown> | null {
+  const text = result.content.find((item) => item.text)?.text
+  if (!text) return null
+  try {
+    const value: unknown = JSON.parse(text)
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
+  } catch {
+    return null
+  }
+  return null
+}
 
 export class VoiceActionService {
   constructor(private deps: VoiceActionDeps) {}
@@ -187,6 +201,19 @@ export class VoiceActionService {
   ): Promise<VoiceActionOutcome> {
     switch (intent.type) {
       case 'create_task': {
+        if (this.deps.taskMcpCall) {
+          const result = await this.deps.taskMcpCall('create_task', {
+            title: intent.title,
+            description: intent.description ?? '',
+            ...(intent.priority ? { priority: intent.priority } : {}),
+          })
+          const response = readMcpRecord(result)
+          const created = response?.task && typeof response.task === 'object' ? response.task as Record<string, unknown> : response
+          if (result.isError || response?.success === false || !created || typeof created.id !== 'string') {
+            return { status: 'rejected', turnId, reason: 'failed', message: 'The task was not created.' }
+          }
+          return { status: 'executed', turnId, intent: intent.type, message: `Created “${String(created.title ?? intent.title)}”.`, taskId: created.id }
+        }
         const created = this.deps.db.createTask({
           title: intent.title,
           description: intent.description ?? '',
@@ -226,6 +253,11 @@ export class VoiceActionService {
               }
             : { status: 'rejected', turnId, reason: 'not_found', message: 'No agent with that name was found.' }
         }
+        if (this.deps.taskMcpCall) {
+          const result = await this.deps.taskMcpCall('update_task', { task_id: task.id, agent_id: agent.value.id })
+          if (result.isError) return { status: 'rejected', turnId, reason: 'failed', message: 'The task was not updated.' }
+          return { status: 'executed', turnId, intent: intent.type, message: `Assigned “${task.title}” to ${agent.value.name}.`, taskId: task.id }
+        }
         const updated = this.deps.db.updateTask(task.id, { agent_id: agent.value.id })
         if (!updated) {
           return { status: 'rejected', turnId, reason: 'failed', message: 'The task was not updated.' }
@@ -242,6 +274,11 @@ export class VoiceActionService {
 
       case 'start_task': {
         if (!task) return this.noTarget(turnId)
+        if (this.deps.taskMcpCall) {
+          const result = await this.deps.taskMcpCall('start_task', { task_id: task.id, prefer_subtasks: false })
+          if (result.isError || readMcpRecord(result)?.success === false) return { status: 'rejected', turnId, reason: 'failed', message: 'The task could not be started.' }
+          return { status: 'executed', turnId, intent: intent.type, message: `Started “${task.title}”.`, taskId: task.id }
+        }
         const result = await this.deps.agents.startTask(task.id)
         const message =
           result.action === 'already_running'
@@ -254,6 +291,11 @@ export class VoiceActionService {
 
       case 'reply_to_agent': {
         if (!task) return this.noTarget(turnId)
+        if (this.deps.taskMcpCall) {
+          const result = await this.deps.taskMcpCall('send_message', { task_id: task.id, text: intent.message })
+          if (result.isError) return { status: 'rejected', turnId, reason: 'failed', message: 'The message could not be sent.' }
+          return { status: 'executed', turnId, intent: intent.type, message: `Sent to the agent on “${task.title}”.`, taskId: task.id }
+        }
         // A spoken reply is the user acting on the task (cancels any scheduled limit continuation).
         this.deps.agents.noteUserTaskActivity?.(task.id)
         await this.deps.agents.sendByTaskId(task.id, intent.message)
@@ -277,6 +319,15 @@ export class VoiceActionService {
             reason: 'no_pending_approval',
             message: 'There is no checkpoint waiting for an answer.',
           }
+        }
+        if (this.deps.taskMcpCall) {
+          const result = await this.deps.taskMcpCall('respond_to_checkpoint', {
+            task_id: pending.taskId,
+            approved,
+            ...(intent.message ? { message: intent.message } : {}),
+          })
+          if (result.isError) return { status: 'rejected', turnId, reason: 'failed', message: 'The checkpoint response failed.' }
+          return { status: 'executed', turnId, intent: intent.type, message: approved ? 'Checkpoint approved.' : 'Checkpoint rejected.', taskId: pending.taskId }
         }
         await this.deps.agents.respondToPermission(pending.sessionId, approved, intent.message)
         return {

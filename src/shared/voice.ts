@@ -258,6 +258,8 @@ export interface VoiceModelFile {
 
 export interface VoiceModelManifestEntry {
   id: string
+  /** Inference runtime for this checkpoint. */
+  family?: 'sherpa-onnx' | 'lfm3-audio-mlx'
   label: string
   /** One line telling the user what this model is good for. */
   description: string
