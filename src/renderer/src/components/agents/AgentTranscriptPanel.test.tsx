@@ -7,23 +7,39 @@ import { useArtifactStore } from '@/stores/artifact-store'
 import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifacts'
 
 const virtualizerOptions = vi.hoisted(() => vi.fn())
+const scrollToIndex = vi.hoisted(() => vi.fn())
 
-vi.mock('@tanstack/react-virtual', () => ({
-  useVirtualizer: (options: { count: number; paddingStart?: number; paddingEnd?: number }) => {
-    virtualizerOptions(options)
-    const { count } = options
-    return ({
-    getTotalSize: () => count * 120,
-    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({
+/** Tool rows live inside collapsed activity blocks; open them all. */
+function openActivityBlocks() {
+  for (const block of screen.queryAllByTestId('activity-block')) {
+    const header = block.querySelector('button[aria-expanded="false"]')
+    if (header) fireEvent.click(header)
+  }
+}
+
+vi.mock('@tanstack/react-virtual', () => {
+  // One stable instance, like the real hook, so effects keyed on the
+  // virtualizer do not re-run on every render.
+  let latest: { count: number; paddingEnd?: number } = { count: 0 }
+  const virtualizer = {
+    getTotalSize: () => latest.count * 120 + (latest.paddingEnd ?? 0),
+    getVirtualItems: () => Array.from({ length: latest.count }, (_, index) => ({
       index,
       key: index,
       start: index * 120,
       size: 120
     })),
-    scrollToIndex: vi.fn(),
+    scrollToIndex,
     measureElement: vi.fn()
-  })}
-}))
+  }
+  return {
+    useVirtualizer: (options: { count: number; paddingStart?: number; paddingEnd?: number }) => {
+      virtualizerOptions(options)
+      latest = options
+      return virtualizer
+    }
+  }
+})
 
 describe('AgentTranscriptPanel drag and drop attachments', () => {
   afterEach(() => {
@@ -31,7 +47,7 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
     vi.clearAllMocks()
   })
 
-  it('includes header and composer clearance in the virtualized scroll height', () => {
+  it('includes header and working indicator clearance in the virtualized scroll height', () => {
     render(
       <AgentTranscriptPanel
         messages={[{ id: 'latest', role: 'assistant', content: 'Newest answer', timestamp: new Date(), partType: 'text' }]}
@@ -41,9 +57,9 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
       />
     )
 
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 64, scrollPaddingEnd: 64 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 80, scrollPaddingEnd: 80 })
     fireEvent.click(screen.getByRole('button', { name: 'Search transcript' }))
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 64 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 80 })
   })
 
   it('uses the task header without duplicating the transcript title, and opens search from it', async () => {
@@ -53,13 +69,13 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
     expect(screen.queryByText('Agent transcript')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Search transcript' })).not.toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 64 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 80 })
 
     rerender(
       <AgentTranscriptPanel embeddedHeader searchRequest={1} messages={[]} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />
     )
     expect(await screen.findByPlaceholderText('Search transcript...')).toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 64 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 80 })
   })
 
   it('keeps the floating task header and pinned todos in the virtualized scroll clearance', () => {
@@ -84,7 +100,7 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
       expect(container.querySelector('.glass-todo-summary')).toHaveTextContent('Tasks')
       expect(container.querySelector('.glass-todo-summary')?.closest('.glass-bar')).toBeTruthy()
-      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 64 })
+      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 80 })
     } finally {
       rect.mockRestore()
     }
@@ -365,16 +381,14 @@ describe('AgentTranscriptPanel message layout', () => {
     const virtualWindow = screen.getByTestId('transcript-virtual-window')
     const composer = screen.getByTestId('transcript-composer')
 
-    // The indicator must live inside the virtualized message list (as the last
-    // row, after the last transcript message), not as a sibling rendered after
-    // it — otherwise it falls into the virtualizer's end-padding gap reserved
-    // for the floating composer and ends up hidden underneath it.
+    // The indicator stays after the final transcript message.
     expect(virtualWindow.contains(indicator)).toBe(true)
     expect(composer.contains(indicator)).toBe(false)
 
-    // Growing the gap by the indicator's own height keeps real composer
-    // clearance after it (instead of the indicator eating into that gap).
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 64 + 28, scrollPaddingEnd: 64 + 28 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 64 + 16 + 28, scrollPaddingEnd: 64 + 16 + 28 })
+
+    // The scroll area stays behind the glass controls, with a gap at the end.
+    expect(composer.parentElement?.className).toContain('-mt-[64px]')
 
     // The scroll container renders the virtual-size wrapper, then the virtual
     // window (which now contains the indicator) — never the indicator as a
@@ -383,6 +397,55 @@ describe('AgentTranscriptPanel message layout', () => {
     const directChildren = Array.from(scrollContainer.children)
     expect(directChildren).toHaveLength(1)
     expect(directChildren[0].contains(indicator)).toBe(true)
+  })
+
+  it('scrolls the working indicator into view when the agent starts working', async () => {
+    const messages = [{ id: 'latest', role: 'assistant' as const, content: 'Done for now', timestamp: new Date(), partType: 'text' as const }]
+    const { rerender } = render(
+      <AgentTranscriptPanel messages={messages} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalled())
+    scrollToIndex.mockClear()
+
+    // Same messages, only the status changes: the indicator row appears and
+    // the list grows, so the view must follow it to the bottom.
+    rerender(
+      <AgentTranscriptPanel messages={messages} status={SessionStatus.WORKING} onStop={() => undefined} onSend={() => undefined} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'end' }))
+  })
+
+  it('keeps following streamed text when content growth fires a scroll event', async () => {
+    const message = { id: 'latest', role: 'assistant' as const, content: 'First line', timestamp: new Date(), partType: 'text' as const }
+    const onSend = () => undefined
+    const { rerender } = render(
+      <AgentTranscriptPanel messages={[message]} status={SessionStatus.WORKING} onStop={() => undefined} onSend={onSend} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalled())
+
+    const scrollElement = screen.getByTestId('transcript-virtual-window').closest('.overflow-y-auto') as HTMLElement
+    Object.defineProperties(scrollElement, {
+      scrollTop: { configurable: true, writable: true, value: 400 },
+      scrollHeight: { configurable: true, writable: true, value: 600 },
+      clientHeight: { configurable: true, value: 200 }
+    })
+    await act(async () => {
+      fireEvent.scroll(scrollElement)
+      await new Promise(requestAnimationFrame)
+    })
+
+    // The viewport has not moved upward; only the content below it grew.
+    Object.defineProperty(scrollElement, 'scrollHeight', { configurable: true, value: 800 })
+    await act(async () => {
+      fireEvent.scroll(scrollElement)
+      await new Promise(requestAnimationFrame)
+    })
+    scrollToIndex.mockClear()
+
+    rerender(
+      <AgentTranscriptPanel messages={[{ ...message, content: 'First line\nSecond line' }]} status={SessionStatus.WORKING} onStop={() => undefined} onSend={onSend} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'end' }))
   })
 
   it('renders tool calls as compact expandable rows without a card bubble', () => {
@@ -409,6 +472,7 @@ describe('AgentTranscriptPanel message layout', () => {
       />
     )
 
+    openActivityBlocks()
     const toolButton = screen.getByRole('button', { name: /Bash pnpm test/i })
     const toolContainer = toolButton.parentElement
 
@@ -525,6 +589,7 @@ git push 2>&1 | tail -2`
       />
     )
 
+    openActivityBlocks()
     const toolButton = screen.getByRole('button', { name: /Bash Commit and push placement fix/i })
     expect(screen.queryByRole('button', { name: /workflow-builder/i })).toBeNull()
     expect(screen.queryByText('Command:')).toBeNull()
@@ -565,6 +630,7 @@ git push 2>&1 | tail -2`
       />
     )
 
+    openActivityBlocks()
     expect(screen.getByRole('button', { name: /Edit page\.tsx/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /workflow-builder/i })).toBeNull()
   })
@@ -703,7 +769,83 @@ git push 2>&1 | tail -2`
       />
     )
 
+    openActivityBlocks()
     expect(screen.getByRole('button', { name: /Read custom-dimensions\.js/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /workflow-builder/i })).toBeNull()
+  })
+
+  it('folds a turn of tool calls into one collapsed block, keeping questions and the answer outside', () => {
+    const t0 = new Date('2026-03-10T00:00:00.000Z').getTime()
+    render(
+      <AgentTranscriptPanel
+        messages={[
+          { id: 'u1', role: 'user', content: 'Fix the build', timestamp: new Date(t0), partType: 'text' },
+          { id: 'r1', role: 'assistant', content: 'Look at the error', timestamp: new Date(t0 + 1000), partType: 'reasoning' },
+          { id: 't1', role: 'assistant', content: 'Read', timestamp: new Date(t0 + 2000), partType: 'tool', tool: { name: 'Read', status: 'completed', title: 'src/app.ts' } },
+          { id: 'n1', role: 'assistant', content: 'Now running the tests', timestamp: new Date(t0 + 3000), partType: 'text' },
+          { id: 't2', role: 'assistant', content: 'Bash', timestamp: new Date(t0 + 45000), partType: 'tool', tool: { name: 'Bash', status: 'completed', title: 'pnpm test' } },
+          {
+            id: 'q1',
+            role: 'assistant',
+            content: 'Question',
+            timestamp: new Date(t0 + 46000),
+            partType: 'question',
+            tool: { name: 'AskUserQuestion', status: 'pending', questions: [{ header: 'Deploy', question: 'Ship it?', options: [] }] }
+          },
+          { id: 'a1', role: 'assistant', content: 'The build is fixed.', timestamp: new Date(t0 + 47000), partType: 'text' }
+        ]}
+        status={SessionStatus.IDLE}
+        onStop={() => undefined}
+      />
+    )
+
+    const header = screen.getByRole('button', { name: /Worked for 46s · 2 steps · 1 file read · 1 command/ })
+    expect(header).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getAllByTestId('activity-block')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /Bash pnpm test/ })).toBeNull()
+    expect(screen.queryByText('Now running the tests')).toBeNull()
+    expect(screen.getByText('Ship it?')).toBeInTheDocument()
+    expect(screen.getByText('The build is fixed.')).toBeInTheDocument()
+
+    fireEvent.click(header)
+    expect(header).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: /Bash pnpm test/ })).toBeInTheDocument()
+    expect(screen.getByTestId('activity-note')).toHaveTextContent('Now running the tests')
+  })
+
+  it('marks the latest block as running while the agent works', () => {
+    render(
+      <AgentTranscriptPanel
+        messages={[
+          { id: 'u1', role: 'user', content: 'Go', timestamp: new Date(), partType: 'text' },
+          { id: 't1', role: 'assistant', content: 'Bash', timestamp: new Date(), partType: 'tool', tool: { name: 'Bash', status: 'running' } }
+        ]}
+        status={SessionStatus.WORKING}
+        onStop={() => undefined}
+      />
+    )
+
+    const block = screen.getByTestId('activity-block')
+    expect(block).toHaveAttribute('data-running', 'true')
+    expect(screen.getByRole('button', { name: /Working… · 1 command so far|Working… · 1 step so far/ })).toBeInTheDocument()
+  })
+
+  it('shows child agent tools in the running step count', () => {
+    const now = new Date()
+    render(
+      <AgentTranscriptPanel
+        messages={[
+          { id: 'u1', role: 'user', content: 'Fix it', timestamp: now, partType: 'text' },
+          { id: 'agent', role: 'assistant', content: 'Agent', timestamp: now, partType: 'tool', tool: { name: 'Agent', status: 'running' } },
+          {
+            id: 'child', role: 'assistant', content: '', timestamp: now, partType: 'task_progress',
+            taskProgress: { taskId: 'child-1', status: 'running', description: 'Fix bug', usage: { total_tokens: 5000, tool_uses: 86, duration_ms: 720000 } }
+          }
+        ]}
+        status={SessionStatus.WORKING}
+        onStop={() => undefined}
+      />
+    )
+    expect(screen.getByRole('button', { name: /Working… · 87 steps so far/ })).toBeInTheDocument()
   })
 })

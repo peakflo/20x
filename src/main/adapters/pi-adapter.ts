@@ -277,14 +277,30 @@ type PiMessage = {
   errorMessage?: string
 }
 
+/**
+ * Pi's chat template wraps every assistant turn in `\n\n ... \n\n` separators,
+ * and oMLX hands that separator over as ordinary content. Neither a
+ * whitespace-only block (it renders as an empty assistant message) nor a
+ * leading run of newlines (it shows up as a visible gap in front of a real
+ * reply, and makes that reply look like a duplicate of the marker) is content.
+ * Same rule as the Claude Code adapter, which drops blank text blocks before
+ * they reach the transcript.
+ */
+function cleanAssistantText(text: string): string {
+  if (!text || !text.trim()) return ''
+  // Drop the leaked ChatML/Alpaca role separator so "\n\nHey" shows as "Hey".
+  return text.replace(/^\n+/, '')
+}
+
 function textFromContent(content: unknown): string {
-  if (typeof content === 'string') return content
+  if (typeof content === 'string') return cleanAssistantText(content)
   if (!Array.isArray(content)) return ''
-  return content
+  return cleanAssistantText(content
     .filter((block): block is Record<string, unknown> => !!block && typeof block === 'object')
     .filter((block) => block.type === 'text')
     .map((block) => String(block.text ?? ''))
     .join('')
+  )
 }
 
 function resultText(result: unknown): string {
@@ -838,11 +854,16 @@ export class PiAdapter implements CodingAgentAdapter {
     const index = String(update.contentIndex ?? 0)
     const key = `${session.turn}:${session.assistantMessageOrdinal}:${index}`
     if (update.type === 'text_delta') {
-      const text = (session.textByBlock.get(key) || '') + String(update.delta || '')
-      session.textByBlock.set(key, text)
+      // Accumulate the raw block text (the separator often arrives as its own
+      // delta) but only publish the cleaned version, and never a blank block.
+      const raw = (session.textByBlock.get(key) || '') + String(update.delta || '')
+      session.textByBlock.set(key, raw)
+      const text = cleanAssistantText(raw)
+      if (!text) return
       session.parts.push({ id: `pi-text-${key}`, type: MessagePartType.TEXT, text, update: true })
     } else if (update.type === 'text_end') {
-      const text = String(update.content ?? session.textByBlock.get(key) ?? '')
+      const text = cleanAssistantText(String(update.content ?? session.textByBlock.get(key) ?? ''))
+      if (!text) return
       session.textByBlock.set(key, text)
       session.parts.push({ id: `pi-text-${key}`, type: MessagePartType.TEXT, text, update: true })
     } else if (update.type === 'thinking_delta') {
@@ -864,7 +885,8 @@ export class PiAdapter implements CodingAgentAdapter {
     blocks.forEach((block, index) => {
       const key = `${session.turn}:${session.assistantMessageOrdinal}:${index}`
       if (block.type === 'text') {
-        const text = String(block.text ?? '')
+        const text = cleanAssistantText(String(block.text ?? ''))
+        if (!text) return
         session.textByBlock.set(key, text)
         session.parts.push({ id: `pi-text-${key}`, type: MessagePartType.TEXT, text, update: true })
       } else if (block.type === 'thinking') {

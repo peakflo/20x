@@ -148,6 +148,35 @@ describe('clampTranscriptWidth', () => {
   })
 })
 
+describe('TaskWorkspace background updates', () => {
+  it('does not read the task list when the agent session status changes', () => {
+    const task = makeRendererTask({ session_id: 'session-1' })
+    useAgentStore.getState().initSession(task.id, 'session-1', 'agent-1')
+    useAgentStore.setState((state) => {
+      const sessions = new Map(state.sessions)
+      sessions.set(task.id, { ...sessions.get(task.id)!, status: SessionStatus.IDLE })
+      return { sessions }
+    })
+    const originalRefresh = useTaskStore.getState().requestTasksRefresh
+    const refresh = vi.fn()
+    useTaskStore.setState({ requestTasksRefresh: refresh })
+    try {
+      renderWorkspace(task)
+      act(() => {
+        useAgentStore.setState((state) => {
+          const sessions = new Map(state.sessions)
+          sessions.set(task.id, { ...sessions.get(task.id)!, status: SessionStatus.WORKING })
+          return { sessions }
+        })
+      })
+      expect(refresh).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      useTaskStore.setState({ requestTasksRefresh: originalRefresh })
+    }
+  })
+})
+
 describe('TaskWorkspace completed artifacts', () => {
   it('stops a completed task session without deleting its workspace and hydrates artifacts on reopen', async () => {
     const task = makeRendererTask({

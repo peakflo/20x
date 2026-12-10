@@ -6,7 +6,9 @@ import { useTaskStore } from '../stores/task-store'
 import { useAgentStore, SessionStatus, type AgentMessage } from '../stores/agent-store'
 import { api } from '../api/client'
 import { useSessionControls } from '../hooks/useSessionControls'
-import { MessageActivityGroup, MessageBubble, isCompactActivityMessage } from '../components/MessageBubble'
+import { ActivityBlockView, MessageBubble } from '../components/MessageBubble'
+import { groupActivity, lastActivityBlockId, type ActivityTranscriptItem } from '@shared/transcript-activity'
+import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ArtifactCard } from '../components/ArtifactCard'
 import { ChatInput, type ChatInputAttachment } from '../components/ChatInput'
 import { useArtifactStore } from '../stores/artifact-store'
@@ -36,9 +38,10 @@ const EMPTY_MESSAGES: AgentMessage[] = []
 const EMPTY_ARTIFACTS: Artifact[] = []
 
 // Approximate rendered height (px) of the "Agent is working..." row (dots +
-// label, with its vertical padding). Used to grow the virtualizer's end
-// padding so the row still clears the floating composer overlap below it.
+// label, with its vertical padding).
 const WORKING_INDICATOR_HEIGHT = 36
+const COMPOSER_OVERLAP = 80
+const COMPOSER_GAP = 16
 
 // Cache per message object: search runs over the whole transcript on every
 // keystroke AND every streamed delta. Message objects are identity-stable per
@@ -59,13 +62,11 @@ function getMessageSearchText(message: AgentMessage): string {
   return text
 }
 
-type TranscriptItem =
-  | { type: 'message'; key: string; message: AgentMessage }
-  | { type: 'activity'; key: string; messages: AgentMessage[] }
+type TranscriptItem = ActivityTranscriptItem<AgentMessage>
 
 function getTranscriptItemSearchText(item: TranscriptItem): string {
   if (item.type === 'activity') {
-    return item.messages.map(getMessageSearchText).join('\n')
+    return item.block.messages.map(getMessageSearchText).join('\n')
   }
   return getMessageSearchText(item.message)
 }
@@ -77,7 +78,7 @@ function getMessageContentLength(message: AgentMessage): number {
 function getTranscriptItemContentLength(item: TranscriptItem | undefined): number {
   if (!item) return 0
   if (item.type === 'activity') {
-    return item.messages.reduce((total, message) => total + getMessageContentLength(message), 0)
+    return item.block.messages.reduce((total, message) => total + getMessageContentLength(message), 0)
   }
   return getMessageContentLength(item.message)
 }
@@ -88,7 +89,10 @@ const TranscriptRow = memo(function TranscriptRow({
   normalizedSearchQuery,
   onAnswer,
   artifacts,
-  onOpenArtifact
+  onOpenArtifact,
+  blockOpen,
+  blockRunning,
+  onBlockOpenChange
 }: {
   item: TranscriptItem
   activeQuestionId: string | null
@@ -96,9 +100,22 @@ const TranscriptRow = memo(function TranscriptRow({
   onAnswer: (answer: string) => void
   artifacts: Artifact[]
   onOpenArtifact: (artifact: Artifact) => void
+  blockOpen: boolean
+  blockRunning: boolean
+  onBlockOpenChange: (blockId: string, open: boolean) => void
 }) {
   if (item.type === 'activity') {
-    return <MessageActivityGroup messages={item.messages} searchQuery={normalizedSearchQuery} artifacts={artifacts} onOpenArtifact={onOpenArtifact} />
+    return (
+      <ActivityBlockView
+        block={item.block}
+        open={blockOpen}
+        onOpenChange={onBlockOpenChange}
+        running={blockRunning}
+        searchQuery={normalizedSearchQuery}
+        artifacts={artifacts}
+        onOpenArtifact={onOpenArtifact}
+      />
+    )
   }
 
   return (
@@ -140,6 +157,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const [topOverlayHeight, setTopOverlayHeight] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const isAtBottomRef = useRef(true)
+  const previousScrollTopRef = useRef(0)
   const scrollRafRef = useRef<number | null>(null)
   const autoScrollRafRef = useRef<number | null>(null)
   const [todosExpanded, setTodosExpanded] = useState(false)
@@ -156,24 +174,14 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const messages = session?.messages || EMPTY_MESSAGES
   const normalizedSearchQuery = searchQuery.trim().toLowerCase()
 
-  const transcriptItems = useMemo<TranscriptItem[]>(() => {
-    const items: TranscriptItem[] = []
-    for (let index = 0; index < messages.length; index += 1) {
-      const message = messages[index]
-      if (!isCompactActivityMessage(message)) {
-        items.push({ type: 'message', key: message.id, message })
-        continue
-      }
-
-      const group: AgentMessage[] = [message]
-      while (index + 1 < messages.length && isCompactActivityMessage(messages[index + 1])) {
-        index += 1
-        group.push(messages[index])
-      }
-      items.push({ type: 'activity', key: group[0].id, messages: group })
-    }
-    return items
-  }, [messages])
+  // One collapsible activity block per agent turn — same rules as desktop
+  // (see @shared/transcript-activity). Blocks start collapsed; a block the user
+  // opened or closed keeps that choice.
+  const transcriptItems = useMemo<TranscriptItem[]>(() => groupActivity(messages), [messages])
+  const [blockOpenState, setBlockOpenState] = useState<Record<string, boolean>>({})
+  const handleBlockOpenChange = useCallback((blockId: string, open: boolean) => {
+    setBlockOpenState((current) => ({ ...current, [blockId]: open }))
+  }, [])
 
   const searchResultIndexes = useMemo(() => {
     if (!normalizedSearchQuery) return []
@@ -192,6 +200,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
 
   // Determine if the agent is actively working
   const isWorking = session?.status === SessionStatus.WORKING
+  const liveBlockId = isWorking ? lastActivityBlockId(transcriptItems) : null
   const isWaitingApproval = session?.status === SessionStatus.WAITING_APPROVAL
   const hasSession = !!session?.sessionId
   // The user sent a message and the backend is still resuming the session.
@@ -387,14 +396,18 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
     paddingStart: hasLeadingContent ? 0 : headerClearance,
-    // Reserve extra room for the "Agent is working" row rendered as the last
-    // transcript item below, so it still clears the floating composer instead
-    // of landing inside its own clearance gap.
-    paddingEnd: isWorking ? 80 + WORKING_INDICATOR_HEIGHT : 80,
-    scrollPaddingEnd: isWorking ? 80 + WORKING_INDICATOR_HEIGHT : 80,
+    // Rows can pass behind the glass composer during scrolling. At the end,
+    // leave room for its overlap, a visible gap, and the working indicator.
+    paddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
+    scrollPaddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
     estimateSize: () => 120,
     overscan: 8
   })
+  // Follow every change to the list's height while pinned to the bottom, not
+  // just new or streamed messages. The "Agent is working" row, a late image
+  // load or an expanding activity block all grow the list without changing
+  // message content; without this, the indicator lands behind the composer.
+  const virtualTotalSize = virtualizer.getTotalSize()
 
   useEffect(() => {
     if (activeSearchItemIndex < 0) return
@@ -422,7 +435,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
         autoScrollRafRef.current = null
       }
     }
-  }, [activeSearchItemIndex, lastTranscriptItemContentLength, transcriptItems.length, virtualizer])
+  }, [activeSearchItemIndex, lastTranscriptItemContentLength, transcriptItems.length, virtualTotalSize, virtualizer])
 
   // Track scroll position
   const handleScroll = useCallback(() => {
@@ -431,7 +444,10 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
       scrollRafRef.current = null
       if (!scrollRef.current) return
       const { scrollTop, scrollHeight, clientHeight } = scrollRef.current
-      const isAtBottom = scrollHeight - scrollTop - clientHeight < 80
+      const isAtBottom = shouldFollowTranscriptScroll(
+        isAtBottomRef.current, previousScrollTopRef.current, scrollTop, scrollHeight - scrollTop - clientHeight, 80
+      )
+      previousScrollTopRef.current = scrollTop
       isAtBottomRef.current = isAtBottom
       setShowScrollToBottom(!isAtBottom)
     })
@@ -761,23 +777,23 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                         onAnswer={handleAnswer}
                         artifacts={artifacts}
                         onOpenArtifact={openArtifact}
+                        // The active search hit opens its block so the match is visible.
+                        blockOpen={blockOpenState[item.key] ?? virtualRow.index === activeSearchItemIndex}
+                        blockRunning={item.key === liveBlockId}
+                        onBlockOpenChange={handleBlockOpenChange}
                       />
                     </div>
                   </div>
                 )
               })}
-              {/* Working indicator — positioned as the last row inside this
-                  sized/relative wrapper (right after the last message, at
-                  totalSize - paddingEnd) rather than as a sibling rendered
-                  after it, which would fall inside the virtualizer's
-                  end-padding gap and end up hidden underneath the floating
-                  composer below. */}
+              {/* Working indicator — directly after the last message and before
+                  the virtualizer's bottom clearance. */}
               {isWorking && (
                 <div
                   className="flex items-center gap-2 px-3 py-2"
                   style={{
                     position: 'absolute',
-                    top: virtualizer.getTotalSize() - 80 - WORKING_INDICATOR_HEIGHT,
+                    top: virtualizer.getTotalSize() - COMPOSER_OVERLAP - COMPOSER_GAP - WORKING_INDICATOR_HEIGHT,
                     left: 0,
                     right: 0
                   }}

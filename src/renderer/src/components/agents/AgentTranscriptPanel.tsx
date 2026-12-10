@@ -21,13 +21,17 @@ import { dispatchShortcutFeedback } from '@/lib/keyboard-shortcuts'
 import { useClipboardAttachmentPaste } from '@/hooks/use-clipboard-attachment-paste'
 import { InlineHtmlRender } from '@/components/artifacts/InlineHtmlRender'
 import { findMessageArtifact } from '@/components/artifacts/find-message-artifact'
+import { groupActivity, lastActivityBlockId, type ActivityBlock as ActivityBlockModel, type ActivityTranscriptItem } from '@shared/transcript-activity'
+import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
+import { ActivityBlock } from './ActivityBlock'
 
 const EMPTY_ARTIFACTS: Artifact[] = []
 
 // Approximate rendered height (px) of the "Agent is working..." row — a single
-// text-xs line with a small icon, plus its bottom padding. Used to grow the
-// virtualizer's end padding so that row still clears the floating composer.
+// text-xs line with a small icon, plus its bottom padding.
 const WORKING_INDICATOR_HEIGHT = 28
+const COMPOSER_OVERLAP = 64
+const COMPOSER_GAP = 16
 
 function formatStepMeta(meta: NonNullable<AgentMessage['stepMeta']>): string {
   const parts: string[] = []
@@ -164,9 +168,7 @@ function isCompactActivityMessage(message: AgentMessage): boolean {
   return (message.partType === 'tool' && !!message.tool) || message.partType === 'reasoning'
 }
 
-type TranscriptItem =
-  | { type: 'message'; key: string; message: AgentMessage }
-  | { type: 'activity'; key: string; messages: AgentMessage[] }
+type TranscriptItem = ActivityTranscriptItem<AgentMessage>
 
 function collectSearchableText(value: unknown, output: string[]): void {
   if (value == null) return
@@ -205,7 +207,7 @@ function getMessageSearchText(message: AgentMessage): string {
 
 function getTranscriptItemSearchText(item: TranscriptItem): string {
   if (item.type === 'activity') {
-    return item.messages.map(getMessageSearchText).join('\n')
+    return item.block.messages.map(getMessageSearchText).join('\n')
   }
   return getMessageSearchText(item.message)
 }
@@ -217,7 +219,7 @@ function getMessageContentLength(message: AgentMessage): number {
 function getTranscriptItemContentLength(item: TranscriptItem | undefined): number {
   if (!item) return 0
   if (item.type === 'activity') {
-    return item.messages.reduce((total, message) => total + getMessageContentLength(message), 0)
+    return item.block.messages.reduce((total, message) => total + getMessageContentLength(message), 0)
   }
   return getMessageContentLength(item.message)
 }
@@ -536,7 +538,7 @@ const ToolCallMessage = React.memo(function ToolCallMessage({ message, searchQue
     <div className="group/tool w-full min-w-0 overflow-hidden">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="flex h-6 w-full items-center gap-2 rounded-sm px-1 text-xs font-mono text-muted-foreground hover:bg-white/5 hover:text-foreground transition-colors"
+        className="flex h-6 w-full items-center gap-2 rounded-sm px-1 text-left text-xs font-mono text-muted-foreground hover:bg-white/5 hover:text-foreground transition-colors"
       >
         <ChevronRight className={`h-3 w-3 text-muted-foreground shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
         <Wrench className="h-3 w-3 text-muted-foreground shrink-0" />
@@ -589,7 +591,7 @@ const ReasoningMessage = React.memo(function ReasoningMessage({ message, searchQ
     <div className="group/tool w-full min-w-0 overflow-hidden">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="flex h-6 w-full items-center gap-2 rounded-sm px-1 text-xs font-mono text-teal-700/90 dark:text-teal-300/80 hover:bg-accent hover:text-teal-700 dark:hover:text-teal-200 transition-colors"
+        className="flex h-6 w-full items-center gap-2 rounded-sm px-1 text-left text-xs font-mono text-teal-700/90 dark:text-teal-300/80 hover:bg-accent hover:text-teal-700 dark:hover:text-teal-200 transition-colors"
       >
         <ChevronRight className={`h-3 w-3 shrink-0 text-teal-600/70 dark:text-teal-300/60 transition-transform ${expanded ? 'rotate-90' : ''}`} />
         <span className="shrink-0 text-teal-700 dark:text-teal-300">Thinking</span>
@@ -770,19 +772,79 @@ const MemoizedMessageBubble = React.memo(MessageBubble)
 
 const EDITED_MESSAGE_PREFIX = '(Edited version of my previous message — please use this instead.)\n\n'
 
-// Activity groups are the majority of rows while an agent runs. Their
-// `messages` array is rebuilt (new identity) whenever the transcript changes,
-// so compare element identity instead — message objects are stable per part
-// thanks to the store's projection cache, letting untouched groups skip
-// re-rendering entirely during streaming.
-const MemoizedActivityGroup = React.memo(
-  ActivityMessageGroup,
+function ActivityStep({ message, searchQuery }: { message: AgentMessage; searchQuery?: string }) {
+  if (message.partType === 'reasoning') return <ReasoningMessage message={message} searchQuery={searchQuery} />
+  if (message.tool?.todos && message.tool.todos.length > 0) return <TodoWriteMessage message={message} searchQuery={searchQuery} />
+  if (message.partType === 'task_progress' && message.taskProgress) return <TaskProgressMessage message={message} searchQuery={searchQuery} />
+  if (message.tool) return <ToolCallMessage message={message} searchQuery={searchQuery} />
+  return null
+}
+
+interface ActivityBlockRowProps {
+  block: ActivityBlockModel<AgentMessage>
+  open: boolean
+  onOpenChange: (blockId: string, open: boolean) => void
+  running: boolean
+  searchQuery?: string
+  artifacts?: Artifact[]
+  onOpenArtifact?: (artifact: Artifact) => void
+}
+
+/**
+ * A turn's activity block. Files the agent made stay visible below the header
+ * even while the block is collapsed: an artifact card, a SCAD preview, or an
+ * inline HTML render (the agent's visual reply, shown at message level).
+ */
+function ActivityBlockRow({ block, open, onOpenChange, running, searchQuery, artifacts = EMPTY_ARTIFACTS, onOpenArtifact }: ActivityBlockRowProps) {
+  const renderStep = useCallback(
+    (message: AgentMessage) => <ActivityStep message={message} searchQuery={searchQuery} />,
+    [searchQuery]
+  )
+  return (
+    <ActivityBlock block={block} open={open} onOpenChange={onOpenChange} running={running} renderStep={renderStep}>
+      {block.messages.map((message) => {
+        if (!message.tool) return null
+        const artifact = findMessageArtifact(message, artifacts) || findChatScadArtifact(message, artifacts)
+        if (!artifact) return null
+        if (artifact.type === ArtifactType.HTML && artifact.inline) {
+          return (
+            <InlineHtmlRender
+              key={message.id}
+              artifact={artifact}
+              artifactApi={artifactApi}
+              onLinkClick={openExternalLink}
+            />
+          )
+        }
+        if (!onOpenArtifact) return null
+        const isScad = !!artifact.path?.toLowerCase().endsWith('.scad') && !!artifactApi.renderScad
+        return isScad
+          ? <InlineScadPreview key={message.id} artifact={artifact} renderModel={artifactApi.renderScad!} onOpen={() => onOpenArtifact(artifact)} />
+          : <ArtifactTranscriptCard key={message.id} artifact={artifact} onOpen={onOpenArtifact} />
+      })}
+    </ActivityBlock>
+  )
+}
+
+// Activity blocks are the majority of rows while an agent runs. The block
+// object is rebuilt (new identity) whenever the transcript changes, so compare
+// member identity instead — message objects are stable per part thanks to the
+// store's projection cache, letting untouched blocks skip re-rendering.
+const MemoizedActivityBlockRow = React.memo(
+  ActivityBlockRow,
   (prev, next) =>
+    prev.open === next.open &&
+    prev.running === next.running &&
+    prev.onOpenChange === next.onOpenChange &&
     prev.searchQuery === next.searchQuery &&
     prev.artifacts === next.artifacts &&
     prev.onOpenArtifact === next.onOpenArtifact &&
-    prev.messages.length === next.messages.length &&
-    prev.messages.every((message, index) => message === next.messages[index])
+    prev.block.id === next.block.id &&
+    prev.block.startedAtMs === next.block.startedAtMs &&
+    prev.block.endedAtMs === next.block.endedAtMs &&
+    prev.block.noteIds.size === next.block.noteIds.size &&
+    prev.block.messages.length === next.block.messages.length &&
+    prev.block.messages.every((message, index) => message === next.block.messages[index])
 )
 
 function TodoSummary({ todos }: { todos: NonNullable<AgentMessage['tool']>['todos'] }) {
@@ -1048,31 +1110,20 @@ export function AgentTranscriptPanel({
   }, [embeddedHeader, externalHeaderHeight, isSearchOpen, latestTodos])
 
   const atBottomRef = useRef(true)
+  const previousScrollTopRef = useRef(0)
   const scrollRafRef = useRef<number | null>(null)
   const autoScrollRafRef = useRef<number | null>(null)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
-  const transcriptItems = useMemo<TranscriptItem[]>(() => {
-    const items: TranscriptItem[] = []
-    for (let index = 0; index < messages.length; index += 1) {
-      const message = messages[index]
-      if (!isCompactActivityMessage(message)) {
-        items.push({ type: 'message', key: message.id, message })
-        continue
-      }
-
-      const group: AgentMessage[] = [message]
-      while (index + 1 < messages.length && isCompactActivityMessage(messages[index + 1])) {
-        index += 1
-        group.push(messages[index])
-      }
-      // Key on the first member only: the trailing group grows as the agent
-      // streams tool calls, and a key built from all member ids would change on
-      // every addition — remounting the whole group (losing expanded state) and
-      // forcing the virtualizer to re-measure the row from scratch.
-      items.push({ type: 'activity', key: group[0].id, messages: group })
-    }
-    return items
-  }, [messages])
+  // One collapsible activity block per agent turn (tool calls, thinking, todo
+  // updates, notes). Blocks are keyed by their turn, so the trailing block keeps
+  // its key, measured height and open state while the agent streams steps.
+  const transcriptItems = useMemo<TranscriptItem[]>(() => groupActivity(messages), [messages])
+  const liveBlockId = status === SessionStatus.WORKING ? lastActivityBlockId(transcriptItems) : null
+  // Blocks start collapsed; a block the user opened or closed keeps that choice.
+  const [blockOpenState, setBlockOpenState] = useState<Record<string, boolean>>({})
+  const handleBlockOpenChange = useCallback((blockId: string, open: boolean) => {
+    setBlockOpenState((current) => ({ ...current, [blockId]: open }))
+  }, [])
 
   const normalizedSearchQuery = searchQuery.trim().toLowerCase()
   const searchResultIndexes = useMemo(() => {
@@ -1106,11 +1157,10 @@ export function AgentTranscriptPanel({
     paddingStart: floatingTop
       ? topOverlayHeight > 0 ? topOverlayHeight + 12 : externalHeaderHeight + (embeddedHeader ? (isSearchOpen ? 80 : 16) : (isSearchOpen ? 96 : 48))
       : 16,
-    // Reserve extra room for the "Agent is working" row rendered as the last
-    // transcript item below, so it still clears the floating composer instead
-    // of landing inside its own clearance gap.
-    paddingEnd: onSend ? (status === SessionStatus.WORKING ? 64 + WORKING_INDICATOR_HEIGHT : 64) : 16,
-    scrollPaddingEnd: onSend ? (status === SessionStatus.WORKING ? 64 + WORKING_INDICATOR_HEIGHT : 64) : 16,
+    // Rows can pass behind the glass composer during scrolling. At the end,
+    // leave room for its overlap, a visible gap, and the working indicator.
+    paddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
+    scrollPaddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
     // Transcript rows can change indexes when adjacent tool/reasoning parts are
     // grouped. Keep measured heights attached to the message/group itself,
     // rather than allowing an index to inherit the previous row's height.
@@ -1121,6 +1171,11 @@ export function AgentTranscriptPanel({
     // Increased overscan to reduce blank flashes during fast scrolling
     overscan: 8,
   })
+  // Follow every change to the list's height while pinned to the bottom, not
+  // just new or streamed messages. The "Agent is working" row, a late image
+  // load or an expanding activity block all grow the list without changing
+  // message content; without this, the indicator lands behind the composer.
+  const virtualTotalSize = virtualizer.getTotalSize()
   const virtualRows = virtualizer.getVirtualItems()
   const virtualWindowOffset = virtualRows[0]?.start ?? 0
 
@@ -1131,7 +1186,10 @@ export function AgentTranscriptPanel({
       const el = scrollRef.current
       if (!el) return
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-      const isAtBottom = distanceFromBottom < 100
+      const isAtBottom = shouldFollowTranscriptScroll(
+        atBottomRef.current, previousScrollTopRef.current, el.scrollTop, distanceFromBottom, 100
+      )
+      previousScrollTopRef.current = el.scrollTop
       atBottomRef.current = isAtBottom
       setShowScrollToBottom(!isAtBottom)
     })
@@ -1163,7 +1221,7 @@ export function AgentTranscriptPanel({
         autoScrollRafRef.current = null
       }
     }
-  }, [activeSearchItemIndex, lastTranscriptItemContentLength, transcriptItems.length, virtualizer])
+  }, [activeSearchItemIndex, lastTranscriptItemContentLength, transcriptItems.length, virtualTotalSize, virtualizer])
 
   useEffect(() => {
     return () => {
@@ -1535,7 +1593,16 @@ export function AgentTranscriptPanel({
                       >
                         <div className="pb-2">
                           {item.type === 'activity' ? (
-                            <MemoizedActivityGroup messages={item.messages} searchQuery={normalizedSearchQuery} artifacts={taskArtifacts} onOpenArtifact={handleOpenArtifact} />
+                            <MemoizedActivityBlockRow
+                              block={item.block}
+                              // The active search hit opens its block so the match is visible.
+                              open={blockOpenState[item.key] ?? virtualRow.index === activeSearchItemIndex}
+                              onOpenChange={handleBlockOpenChange}
+                              running={item.key === liveBlockId}
+                              searchQuery={normalizedSearchQuery}
+                              artifacts={taskArtifacts}
+                              onOpenArtifact={handleOpenArtifact}
+                            />
                           ) : (
                             <MemoizedMessageBubble
                               message={item.message}
@@ -1551,11 +1618,8 @@ export function AgentTranscriptPanel({
                       </div>
                     )
                   })}
-                  {/* Rendered as the last row inside the translated window (not as a
-                      sibling after the fixed-height virtual-size div) so it lands
-                      directly after the last message and before the virtualizer's
-                      paddingEnd clearance — otherwise it falls inside that reserved
-                      gap and ends up hidden behind the floating composer. */}
+                  {/* Keep this after the final message and before the virtualizer's
+                      bottom clearance. */}
                   {status === SessionStatus.WORKING && (
                     <div className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
                       <Loader2 className="h-3 w-3 animate-spin" />

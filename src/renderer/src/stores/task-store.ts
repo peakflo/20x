@@ -5,6 +5,7 @@ import { captureAnalyticsEvent, getTaskAnalyticsProperties, getTaskMutationPrope
 import { TaskStatus } from '@/types'
 import { isTaskClosed } from '@shared/constants'
 import { isReviewUnseen } from '@shared/review-seen'
+import { useCanvasStore } from './canvas-store'
 
 /** Completed top-level tasks fetched per "Show more" page. */
 export const COMPLETED_PAGE_SIZE = 50
@@ -81,16 +82,27 @@ function sameTaskValues(previous: WorkfloTask, next: WorkfloTask): boolean {
 function mergeTasks(current: WorkfloTask[], incoming: WorkfloTask[]): WorkfloTask[] {
   if (incoming.length === 0) return current
   const byId = new Map(incoming.map((task) => [task.id, task]))
+  let changed = false
   const merged = current.map((task) => {
     const next = byId.get(task.id)
     if (!next) return task
     byId.delete(task.id)
+    if (sameTaskValues(task, next) && sameTaskValues(next, task)) return task
+    changed = true
     return next
   })
-  return byId.size > 0 ? [...merged, ...byId.values()] : merged
+  return byId.size > 0 ? [...merged, ...byId.values()] : changed ? merged : current
 }
 
 const pendingTaskLoads = new Map<string, Promise<WorkfloTask | null>>()
+let pendingFetch: Promise<void> | null = null
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
+let refreshAfterFetch = false
+let changedDuringFetch: Set<string> | null = null
+
+function markTaskChanged(id: string): void {
+  changedDuringFetch?.add(id)
+}
 
 interface TaskState {
   /**
@@ -110,6 +122,8 @@ interface TaskState {
   completedLoading: boolean
 
   fetchTasks: () => Promise<void>
+  /** Combine refresh signals from all open panels and main-process events. */
+  requestTasksRefresh: () => void
   loadMoreCompleted: () => Promise<void>
   searchCompleted: (query: string) => Promise<void>
   refreshCompletedTotal: () => Promise<void>
@@ -150,33 +164,79 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   completedLoading: false,
 
   fetchTasks: async () => {
-    set({ isLoading: true, error: null })
-    void get().refreshCompletedTotal()
-    try {
-      let openRaw: WorkfloTask[]
-      try {
-        openRaw = await taskApi.getOpen()
-      } catch (err) {
-        // A main process older than this renderer (e.g. dev hot-reload of the
-        // UI only) has no open-set handler: fall back to loading everything
-        // rather than showing an empty list.
-        console.warn('[task-store] getOpenTasks unavailable, loading all tasks:', err)
-        openRaw = await taskApi.getAll()
-      }
-      const open = openRaw.map(normalizeTask)
-      const openIds = new Set(open.map((task) => task.id))
-      set((state) => ({
-        // Keep completed tasks the user already paged in (or that completed
-        // during this session); everything else comes from the fresh fetch.
-        tasks: [
-          ...open,
-          ...state.tasks.filter((task) => !openIds.has(task.id) && isTaskClosed(task.status))
-        ],
-        isLoading: false
-      }))
-    } catch (err) {
-      set({ error: String(err), isLoading: false })
+    if (pendingFetch) return pendingFetch
+    if (refreshTimer) {
+      clearTimeout(refreshTimer)
+      refreshTimer = null
     }
+    changedDuringFetch = new Set()
+    // A background read must not put the task list back into its loading state.
+    if (get().tasks.length === 0) set({ isLoading: true, error: null })
+    else if (get().error) set({ error: null })
+    void get().refreshCompletedTotal()
+    pendingFetch = (async () => {
+      try {
+        let openRaw: WorkfloTask[]
+        try {
+          openRaw = await taskApi.getOpen()
+        } catch (err) {
+          // An older main process can lack the open-set handler during dev reload.
+          console.warn('[task-store] getOpenTasks unavailable, loading all tasks:', err)
+          openRaw = await taskApi.getAll()
+        }
+        const open = openRaw.map(normalizeTask)
+        const changedIds = changedDuringFetch!
+        // The open-task query can omit a review subtask of a completed parent.
+        // A canvas panel can still show that task. Dropping it here makes the
+        // panel show its missing state, then remount after ensureTask loads it.
+        const canvasTaskIds = new Set(useCanvasStore.getState().panels
+          .filter((panel) => panel.type === 'task' && panel.refId)
+          .map((panel) => panel.refId))
+        set((state) => {
+          const currentById = new Map(state.tasks.map((task) => [task.id, task]))
+          const openIds = new Set(open.map((task) => task.id))
+          // IPC updates made while the read was in flight take precedence over
+          // an older snapshot, including deletions.
+          const next = open.flatMap((task) => {
+            const current = currentById.get(task.id)
+            if (changedIds.has(task.id)) return current ? [current] : []
+            return [current && sameTaskValues(current, task) && sameTaskValues(task, current) ? current : task]
+          })
+          // Keep completed history and tasks still shown in a task view. A
+          // deletion event removes a task from the store even when its panel
+          // remains open.
+          next.push(...state.tasks.filter((task) => !openIds.has(task.id) && (
+            isTaskClosed(task.status) || changedIds.has(task.id) ||
+            canvasTaskIds.has(task.id) || task.id === state.selectedTaskId
+          )))
+          const sameList = next.length === state.tasks.length && next.every((task, index) => task === state.tasks[index])
+          if (sameList && !state.isLoading && !state.error) return state
+          return { tasks: sameList ? state.tasks : next, isLoading: false, error: null }
+        })
+      } catch (err) {
+        set({ error: String(err), isLoading: false })
+      }
+    })().finally(() => {
+      pendingFetch = null
+      changedDuringFetch = null
+      if (refreshAfterFetch) {
+        refreshAfterFetch = false
+        get().requestTasksRefresh()
+      }
+    })
+    return pendingFetch
+  },
+
+  requestTasksRefresh: () => {
+    if (pendingFetch) {
+      refreshAfterFetch = true
+      return
+    }
+    if (refreshTimer) return
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null
+      void get().fetchTasks()
+    }, 500)
   },
 
   loadMoreCompleted: async () => {
@@ -203,7 +263,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     if (!q) return
     try {
       const { tasks } = await taskApi.getCompletedPage({ offset: 0, limit: COMPLETED_PAGE_SIZE, query: q })
-      if (tasks.length > 0) set((state) => ({ tasks: mergeTasks(state.tasks, tasks.map(normalizeTask)) }))
+      if (tasks.length > 0) set((state) => {
+        const merged = mergeTasks(state.tasks, tasks.map(normalizeTask))
+        return merged === state.tasks ? state : { tasks: merged }
+      })
     } catch (err) {
       console.error('[task-store] searchCompleted failed:', err)
     }
@@ -212,7 +275,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   refreshCompletedTotal: async () => {
     try {
       const { total } = await taskApi.getCompletedPage({ offset: 0, limit: 0 })
-      if (typeof total === 'number') set({ completedTotal: total })
+      if (typeof total === 'number' && total !== get().completedTotal) set({ completedTotal: total })
     } catch {
       // Count is informational; keep the previous value.
     }
@@ -228,7 +291,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         .then((raw) => {
           if (!raw) return null
           const task = normalizeTask(raw)
-          set((state) => ({ tasks: mergeTasks(state.tasks, [task]) }))
+          set((state) => {
+            const merged = mergeTasks(state.tasks, [task])
+            return merged === state.tasks ? state : { tasks: merged }
+          })
           return task
         })
         .catch(() => null)
@@ -258,10 +324,13 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       const raw = await taskApi.update(id, data)
       const updated = raw ? normalizeTask(raw) : null
       if (updated) {
-        set((state) => ({
-          tasks: state.tasks.map((t) => (t.id === id ? updated : t)),
-          error: null
-        }))
+        markTaskChanged(id)
+        set((state) => {
+          const tasks = state.tasks.map((task) => task.id === id
+            ? sameTaskValues(task, updated) && sameTaskValues(updated, task) ? task : updated
+            : task)
+          return { tasks: tasks.every((task, index) => task === state.tasks[index]) ? state.tasks : tasks, error: null }
+        })
         if ('status' in (data as Record<string, unknown>)) void get().refreshCompletedTotal()
         captureAnalyticsEvent('task_updated', {
           ...getTaskAnalyticsProperties(updated),
@@ -284,6 +353,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     try {
       const success = await taskApi.delete(id)
       if (success) {
+        markTaskChanged(id)
         const deletedTask = useTaskStore.getState().tasks.find((t) => t.id === id)
         set((state) => ({
           tasks: state.tasks.filter((t) => t.id !== id),
@@ -380,6 +450,7 @@ onTaskUpdated((event) => {
   // repeated status pushes). Keep the array identity then, so nothing that
   // subscribes to `tasks` re-renders or re-sorts.
   if (sameTaskValues(previousTask, nextTask)) return
+  markTaskChanged(event.taskId)
   useTaskStore.setState((state) => ({
     tasks: state.tasks.map((t) =>
       t.id === event.taskId ? normalizeTask({ ...t, ...event.updates }) : t
@@ -401,6 +472,7 @@ onTaskUpdated((event) => {
 
 // Listen for tasks created externally (e.g., via task-management MCP server)
 onTaskCreated((event) => {
+  markTaskChanged(event.task.id)
   useTaskStore.setState((state) => {
     // Avoid duplicates
     if (state.tasks.some((t) => t.id === event.task.id)) return state
@@ -415,6 +487,7 @@ onTaskCreated((event) => {
 // Listen for task deletions from backend (UI-initiated or external MCP)
 onTaskDeleted((event) => {
   const taskId = event.taskId
+  markTaskChanged(taskId)
   const deletedTask = useTaskStore.getState().tasks.find((t) => t.id === taskId)
   const wasCompletedTopLevel = deletedTask?.status === TaskStatus.Completed && !deletedTask.parent_task_id
   useTaskStore.setState((state) => ({
@@ -438,5 +511,5 @@ onTaskDeleted((event) => {
 
 // Listen for tasks:refresh from main process (recurrence scheduler, heartbeat, etc.)
 onTasksRefresh(() => {
-  useTaskStore.getState().fetchTasks()
+  useTaskStore.getState().requestTasksRefresh()
 })

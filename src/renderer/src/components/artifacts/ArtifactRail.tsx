@@ -21,14 +21,14 @@ export interface ArtifactRailProps {
 
 export function ArtifactRail({ artifacts, expanded, activeTabId, agentActive, hasChanges, hasSubtasks, hasOutput, changesCount, onSelectTab, onToggleExpanded, className }: ArtifactRailProps) {
   return (
-    <aside className={cn('flex h-full shrink-0 flex-col glass-panel border-l transition-[width] duration-200', expanded ? 'w-[220px]' : 'w-12', className)}>
+    <aside data-artifact-rail className={cn('flex h-full shrink-0 flex-col glass-panel border-l transition-[width] duration-200', expanded ? 'w-[220px]' : 'w-12', className)}>
       <div className="flex h-10 items-center border-b border-border/50 px-1.5">
         {expanded && <span className="min-w-0 flex-1 truncate px-1.5 text-xs font-medium text-muted-foreground">Artifacts</span>}
         <button type="button" aria-label={expanded ? 'Collapse artifacts rail' : 'Expand artifacts rail'} onClick={onToggleExpanded} className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
           {expanded ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
         </button>
       </div>
-      <div className="flex-1 space-y-1 overflow-y-auto p-1.5">
+      <div data-artifact-rail-scroll className="flex-1 space-y-1 overflow-y-auto p-1.5">
         <RailItem icon={List} label="Details" expanded={expanded} active={activeTabId === PinnedArtifactTabId.DETAILS} onClick={() => onSelectTab(PinnedArtifactTabId.DETAILS)} />
         {hasSubtasks && <RailItem icon={ListTree} label="Subtasks" expanded={expanded} active={activeTabId === PinnedArtifactTabId.SUBTASKS} onClick={() => onSelectTab(PinnedArtifactTabId.SUBTASKS)} />}
         {hasChanges && <RailItem icon={GitCompareArrows} label={`Changes${changesCount ? ` · ${changesCount}` : ''}`} expanded={expanded} active={activeTabId === PinnedArtifactTabId.CHANGES} onClick={() => onSelectTab(PinnedArtifactTabId.CHANGES)} />}

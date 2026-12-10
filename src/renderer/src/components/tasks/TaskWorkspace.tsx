@@ -325,28 +325,6 @@ function TaskWorkspaceComponent({
     )
   }, [task?.id])
 
-  // Re-fetch tasks when agent status changes (status is updated in DB by agent-manager).
-  // Debounced to 500ms to prevent cascading re-fetches when multiple canvas panels
-  // observe simultaneous status transitions — each would otherwise trigger an
-  // independent fetchTasks() call that replaces the entire tasks array and causes
-  // a cascade of re-renders through AppLayout → all child components.
-  const prevStatusRef = useRef(session.status)
-  const fetchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => {
-    const prev = prevStatusRef.current
-    prevStatusRef.current = session.status
-    if (prev !== session.status) {
-      if (fetchDebounceRef.current) clearTimeout(fetchDebounceRef.current)
-      fetchDebounceRef.current = setTimeout(() => {
-        fetchDebounceRef.current = null
-        fetchTasks()
-      }, 500)
-    }
-    return () => {
-      if (fetchDebounceRef.current) clearTimeout(fetchDebounceRef.current)
-    }
-  }, [session.status, fetchTasks])
-
   // Stop the session when a task completes. Its workspace holds the artifact
   // registry and files, so completion must not clean up worktrees or task files.
   // Uses ref to track previous status — prevents auto-stop on resume of already-completed tasks
