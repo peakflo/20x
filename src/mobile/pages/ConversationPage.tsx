@@ -5,6 +5,8 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { useTaskStore } from '../stores/task-store'
 import { useAgentStore, SessionStatus, type AgentMessage } from '../stores/agent-store'
 import { api } from '../api/client'
+import { onEvent } from '../api/websocket'
+import { PROMPT_SUGGESTION_CHANNEL, type PromptSuggestionEvent } from '@shared/prompt-suggestion'
 import { useSessionControls } from '../hooks/useSessionControls'
 import { ActivityBlockView, MessageBubble } from '../components/MessageBubble'
 import { groupActivity, lastActivityBlockId, type ActivityTranscriptItem } from '@shared/transcript-activity'
@@ -168,6 +170,16 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const [activeSearchResult, setActiveSearchResult] = useState(0)
   const [showAttachmentPicker, setShowAttachmentPicker] = useState(false)
   const [messageAttachments, setMessageAttachments] = useState<ChatInputAttachment[]>([])
+  // Labs "Suggest next prompt": the latest suggestion pushed for this task.
+  const [suggestion, setSuggestion] = useState<string | null>(null)
+  useEffect(() => {
+    setSuggestion(null)
+    return onEvent(PROMPT_SUGGESTION_CHANNEL, (payload) => {
+      const event = payload as PromptSuggestionEvent
+      if (event?.taskId !== taskId) return
+      setSuggestion(event.text && event.text.trim() ? event.text : null)
+    })
+  }, [taskId])
 
   // Stable empty list — a fresh `[]` per render would invalidate every memo and
   // effect keyed on `messages` while no session exists.
@@ -266,6 +278,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   // Smart send handler — mirrors desktop TaskWorkspace.handleSend logic
   const handleSend = useCallback(
     async (message: string, options?: { attachments?: ChatInputAttachment[] }) => {
+      setSuggestion(null)
       // Get latest session from store, not from closure, to avoid stale closure bug
       const currentSession = useAgentStore.getState().sessions.get(taskId)
       if (!currentSession?.sessionId) return
@@ -866,6 +879,8 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
           placeholder={placeholder}
           attachments={messageAttachments}
           onRemoveAttachment={removeAttachment}
+          suggestion={session?.status === SessionStatus.IDLE ? suggestion : null}
+          onDismissSuggestion={() => setSuggestion(null)}
           onOpenAttachmentPicker={taskAttachments.length > 0 ? () => setShowAttachmentPicker((prev) => !prev) : undefined}
         />
       </div>

@@ -8,6 +8,9 @@ import { SessionStatus } from '@/stores/agent-store'
 import { serializeTranscriptForDebug, type RawTranscriptMessage } from '@/lib/serialize-transcript-debug'
 import { agentSessionApi, artifactApi, voiceApi } from '@/lib/ipc-client'
 import { cn } from '@/lib/utils'
+import { PromptSuggestionGhost } from '@/components/agents/PromptSuggestionGhost'
+import { usePromptSuggestionStore, selectPromptSuggestion } from '@/stores/prompt-suggestion-store'
+import { canAcceptSuggestion } from '@shared/prompt-suggestion'
 import { useArtifactStore } from '@/stores/artifact-store'
 import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifacts'
 import { findChatScadArtifact } from '@shared/scad-chat'
@@ -914,6 +917,11 @@ function mergeAttachments(current: ComposerAttachment[], added: ComposerAttachme
   return merged
 }
 
+/** Coarse pointers have no Tab key, so the hint becomes a tap target label. */
+function isTouchDevice(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+}
+
 export function AgentTranscriptPanel({
   title = 'Agent transcript',
   headerLeading,
@@ -944,6 +952,14 @@ export function AgentTranscriptPanel({
   const panelRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [inputHasValue, setInputHasValue] = useState(false)
+  // Labs "Suggest next prompt": ghost text in an empty composer.
+  const suggestion = usePromptSuggestionStore((state) => selectPromptSuggestion(state, taskId))
+  useEffect(() => {
+    if (!taskId) return undefined
+    const unsubscribe = usePromptSuggestionStore.getState().init()
+    void usePromptSuggestionStore.getState().hydrate(taskId)
+    return unsubscribe
+  }, [taskId])
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [isSearchOpen, setIsSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -1267,6 +1283,25 @@ export function AgentTranscriptPanel({
       case SessionStatus.WAITING_APPROVAL: return 'Waiting for approval'
       default: return 'Idle'
     }
+  }
+
+  const ghostText = suggestion && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
+    ? suggestion.text
+    : null
+
+  /** Fills an empty draft only; a late accept never prepends to text being typed. */
+  const acceptSuggestion = () => {
+    const el = inputRef.current
+    if (!el || !suggestion || !canAcceptSuggestion(el.value, suggestion.text)) return
+    el.value = suggestion.text
+    setInputHasValue(true)
+    autoResize()
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  }
+
+  const dismissSuggestion = () => {
+    if (suggestion) usePromptSuggestionStore.getState().dismiss(suggestion.runId)
   }
 
   const handleSend = () => {
@@ -1696,14 +1731,34 @@ export function AgentTranscriptPanel({
                   <Paperclip className="h-4 w-4" />
                 </Button>
               )}
-              <div className="glass-composer flex min-w-0 flex-1 items-center">
+              <div className="glass-composer relative flex min-w-0 flex-1 items-center">
                 <textarea
                   ref={inputRef}
                   rows={1}
                   disabled={isStarting}
-                  placeholder={isStarting ? 'Starting agent…' : 'Write a message...'}
+                  placeholder={isStarting ? 'Starting agent…' : ghostText ? '' : 'Write a message...'}
                   className="w-full min-h-[32px] bg-transparent px-5 py-[5px] leading-[22px] text-sm text-foreground placeholder:text-[var(--glass-placeholder)] focus:outline-none resize-none overflow-hidden max-h-32 disabled:opacity-60"
                   onKeyDown={(e) => {
+                    if (ghostText && !e.nativeEvent.isComposing) {
+                      const draftEmpty = !e.currentTarget.value
+                      if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                        e.preventDefault()
+                        acceptSuggestion()
+                        return
+                      }
+                      // No composer menu exists here, so Right arrow is free while the draft is empty.
+                      if (e.key === 'ArrowRight' && draftEmpty && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                        e.preventDefault()
+                        acceptSuggestion()
+                        return
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        dismissSuggestion()
+                        return
+                      }
+                    }
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault()
                       handleSend()
@@ -1713,6 +1768,7 @@ export function AgentTranscriptPanel({
                   onInput={(event) => { autoResize(); setInputHasValue(!!event.currentTarget.value.trim()) }}
                   onChange={(event) => setInputHasValue(!!event.currentTarget.value.trim())}
                 />
+                {ghostText && <PromptSuggestionGhost text={ghostText} onAccept={acceptSuggestion} touch={isTouchDevice()} />}
               </div>
               <VoiceMicButton mode="dictation" onSubmit={handleSend} className="glass-action !h-[32px] !w-[32px] !rounded-full" />
               <Button variant="default" size="icon" onClick={handleSend} disabled={isStarting || !inputHasValue} className="glass-action glass-send !h-[32px] !w-[32px] disabled:!text-muted-foreground" aria-label="Send message">

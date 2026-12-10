@@ -1,0 +1,128 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+
+vi.mock('child_process', () => ({ spawn: vi.fn(), execFile: vi.fn() }))
+vi.mock('./adapters/opencode-adapter', () => ({ OpencodeAdapter: vi.fn() }))
+vi.mock('./adapters/acp-adapter', () => ({ AcpAdapter: vi.fn() }))
+vi.mock('./adapters/pi-adapter', () => ({ PiAdapter: vi.fn() }))
+vi.mock('./adapters/claude-code-adapter', () => ({ ClaudeCodeAdapter: vi.fn(function () { /* no-op */ }) }))
+vi.mock('./adapters/codex-app-server-adapter', () => ({ CodexAppServerAdapter: vi.fn(function () { /* no-op */ }) }))
+vi.mock('./task-api-server', () => ({ getTaskApiPort: vi.fn(), waitForTaskApiServer: vi.fn() }))
+vi.mock('./secret-broker', () => ({
+  registerSecretSession: vi.fn(),
+  unregisterSecretSession: vi.fn(),
+  getSecretBrokerPort: vi.fn(),
+  writeSecretShellWrapper: vi.fn()
+}))
+
+import { AgentManager } from './agent-manager'
+import { createTestDb } from '../../test/helpers/db-test-helper'
+import { makeAgent, makeTask } from '../../test/helpers/task-fixtures'
+import type { DatabaseManager } from './database'
+import type { CodingAgentAdapter } from './adapters/coding-agent-adapter'
+import { PROMPT_SUGGESTION_CHANNEL, SUGGEST_NEXT_PROMPT_SETTING } from '../shared/prompt-suggestion'
+
+let db: DatabaseManager
+let manager: AgentManager
+let sent: Array<{ channel: string; data: any }>
+
+const m = () => manager as any
+
+function suggestionsSent() {
+  return sent.filter((e) => e.channel === PROMPT_SUGGESTION_CHANNEL).map((e) => e.data)
+}
+
+/** Registers a live session for a task and runs one completed turn through the status hook. */
+function liveSession(taskOverrides: Record<string, unknown> = {}, sessionOverrides: Record<string, unknown> = {}) {
+  const agent = db.createAgent(makeAgent({ config: { coding_agent: 'claude-code' } }))!
+  const task = db.createTask(makeTask({ agent_id: agent.id, ...taskOverrides } as any))!
+  const sessionId = `sess-${task.id}`
+  m().sessions.set(sessionId, {
+    id: sessionId, agentId: agent.id, taskId: task.id, status: 'idle', createdAt: new Date(),
+    seenMessageIds: new Set(), seenPartIds: new Set(), partContentLengths: new Map(), ...sessionOverrides
+  })
+  const status = (s: string) => m().sendToRenderer('agent:status', { sessionId, agentId: agent.id, taskId: task.id, status: s })
+  status('working')
+  status('idle')
+  const adapter = m().getAdapter(agent.id) as CodingAgentAdapter
+  return { agent, task, sessionId, status, adapter }
+}
+
+beforeEach(() => {
+  ;({ db } = createTestDb())
+  manager = new AgentManager(db)
+  sent = []
+  manager.addExternalListener((channel, data) => sent.push({ channel, data }))
+  db.setSetting(SUGGEST_NEXT_PROMPT_SETTING, 'true')
+})
+
+describe('AgentManager next-prompt suggestions', () => {
+  it('emits a suggestion for an attended task through the adapter callback', () => {
+    const { adapter, sessionId, task } = liveSession()
+    adapter.onPromptSuggestion?.({ sessionId, text: 'run the tests' })
+    expect(suggestionsSent()).toEqual([{ taskId: task.id, sessionId, runId: `${sessionId}:1`, text: 'run the tests' }])
+    expect(manager.getPromptSuggestion(task.id)?.text).toBe('run the tests')
+  })
+
+  it('does nothing when the Labs setting is off', () => {
+    db.setSetting(SUGGEST_NEXT_PROMPT_SETTING, 'false')
+    const { adapter, sessionId } = liveSession()
+    adapter.onPromptSuggestion?.({ sessionId, text: 'x' })
+    expect(suggestionsSent()).toEqual([])
+  })
+
+  it('never suggests for delegated children, auto-start tasks or heartbeat sessions', () => {
+    const parent = db.createTask(makeTask())!
+    for (const overrides of [{ parent_task_id: parent.id }, { auto_start_agent: true }]) {
+      const { adapter, sessionId } = liveSession(overrides)
+      adapter.onPromptSuggestion?.({ sessionId, text: 'x' })
+    }
+    expect(suggestionsSent()).toEqual([])
+    expect(m().shouldSuggestNextPrompt('heartbeat-abc', db.getTask(parent.id))).toBe(false)
+  })
+
+  it('only enables the SDK/adapter option for attended tasks', () => {
+    const parent = db.createTask(makeTask())!
+    expect(m().shouldSuggestNextPrompt(parent.id, db.getTask(parent.id))).toBe(true)
+    const child = db.createTask(makeTask({ parent_task_id: parent.id } as any))!
+    expect(m().shouldSuggestNextPrompt(child.id, db.getTask(child.id))).toBe(false)
+    db.setSetting(SUGGEST_NEXT_PROMPT_SETTING, 'false')
+    expect(m().shouldSuggestNextPrompt(parent.id, db.getTask(parent.id))).toBe(false)
+  })
+
+  it('drops a repeat of the previous prompt when that prompt had attachments', () => {
+    const { adapter, sessionId } = liveSession({}, { lastPromptText: 'Review this', lastPromptAttachments: [{ id: 'a1' }] })
+    adapter.onPromptSuggestion?.({ sessionId, text: ' review THIS ' })
+    expect(suggestionsSent()).toEqual([])
+  })
+
+  it('drops a suggestion after an automatic continuation', () => {
+    const { adapter, sessionId } = liveSession({}, { lastTurnAutomatic: true })
+    adapter.onPromptSuggestion?.({ sessionId, text: 'x' })
+    expect(suggestionsSent()).toEqual([])
+  })
+
+  it('clears on a new turn, on send and on an agent switch', async () => {
+    const { adapter, sessionId, status, task } = liveSession()
+    adapter.onPromptSuggestion?.({ sessionId, text: 'one' })
+    status('working')
+    expect(suggestionsSent().at(-1)).toMatchObject({ text: null })
+
+    status('idle')
+    adapter.onPromptSuggestion?.({ sessionId, text: 'two' })
+    expect(manager.getPromptSuggestion(task.id)?.text).toBe('two')
+    m().promptSuggestions.clearTask(task.id)
+    expect(manager.getPromptSuggestion(task.id)).toBeNull()
+
+    adapter.onPromptSuggestion?.({ sessionId, text: 'three' })
+    await manager.handleTaskAgentChanged(task.id)
+    expect(manager.getPromptSuggestion(task.id)).toBeNull()
+  })
+
+  it('drops a late suggestion once a newer turn is running', () => {
+    const { adapter, sessionId, status } = liveSession()
+    status('working')
+    adapter.onPromptSuggestion?.({ sessionId, text: 'late' })
+    expect(suggestionsSent().filter((e) => e.text)).toEqual([])
+  })
+})

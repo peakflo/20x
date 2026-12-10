@@ -48,3 +48,33 @@ describe('ChatInput attachments', () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe(explanation))
   })
 })
+
+describe('ChatInput next-prompt suggestion', () => {
+  afterEach(() => cleanup())
+
+  it('shows ghost text only while the draft is empty and accepts by tapping the hint', () => {
+    render(<ChatInput onSend={vi.fn()} suggestion="run the tests" />)
+    expect(screen.getByTestId('prompt-suggestion-text').textContent).toBe('run the tests')
+    expect(screen.getByTestId('prompt-suggestion-hint').textContent).toBe('Tap')
+    fireEvent.click(screen.getByTestId('prompt-suggestion-hint'))
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('run the tests')
+    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
+  })
+
+  it('Tab accepts, Escape dismisses, and typed text hides it', () => {
+    const onDismiss = vi.fn()
+    const { unmount } = render(<ChatInput onSend={vi.fn()} suggestion="next" onDismissSuggestion={onDismiss} />)
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(onDismiss).toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Tab' })
+    expect(box.value).toBe('next')
+    unmount()
+
+    render(<ChatInput onSend={vi.fn()} suggestion="next" />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'typing' } })
+    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Tab' })
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('typing')
+  })
+})

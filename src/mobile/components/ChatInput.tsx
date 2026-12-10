@@ -1,5 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { api } from '../api/client'
+import { PromptSuggestionGhost } from '../../renderer/src/components/agents/PromptSuggestionGhost'
+import { canAcceptSuggestion } from '@shared/prompt-suggestion'
 
 export interface ChatInputAttachment {
   id: string
@@ -15,6 +17,9 @@ interface ChatInputProps {
   attachments?: ChatInputAttachment[]
   onRemoveAttachment?: (attachmentId: string) => void
   onOpenAttachmentPicker?: () => void
+  /** Labs "Suggest next prompt": shown as ghost text while the draft is empty. */
+  suggestion?: string | null
+  onDismissSuggestion?: () => void
 }
 
 function formatFileSize(bytes: number): string {
@@ -30,7 +35,9 @@ export function ChatInput({
   placeholder = 'Write a message...',
   attachments = [],
   onRemoveAttachment,
-  onOpenAttachmentPicker
+  onOpenAttachmentPicker,
+  suggestion,
+  onDismissSuggestion
 }: ChatInputProps) {
   const [value, setValue] = useState('')
   const [voiceNote, setVoiceNote] = useState<string | null>(null)
@@ -63,7 +70,33 @@ export function ChatInput({
     }
   }
 
+  const ghostText = suggestion && !disabled && !value.trim() ? suggestion : null
+
+  /** Fills an empty draft only; a late accept never prepends to typed text. */
+  const acceptSuggestion = () => {
+    if (!canAcceptSuggestion(value, suggestion)) return
+    setValue(suggestion)
+    requestAnimationFrame(() => {
+      autoResize()
+      const el = textareaRef.current
+      el?.focus()
+      el?.setSelectionRange(suggestion.length, suggestion.length)
+    })
+  }
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (ghostText && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'ArrowRight' && !value && !e.shiftKey)) {
+        e.preventDefault()
+        acceptSuggestion()
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onDismissSuggestion?.()
+        return
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSend()
@@ -125,17 +158,18 @@ export function ChatInput({
             </svg>
           </button>
         )}
-        <div className="glass-composer flex min-w-0 flex-1 items-center">
+        <div className="glass-composer relative flex min-w-0 flex-1 items-center">
         <textarea
           ref={textareaRef}
           value={value}
           onChange={(e) => { setValue(e.target.value); autoResize() }}
           onKeyDown={handleKeyDown}
-          placeholder={placeholder}
+          placeholder={ghostText ? '' : placeholder}
           disabled={disabled}
           rows={1}
           className={`w-full bg-transparent pl-4 ${voiceReason ? 'pr-12' : 'pr-4'} py-[13px] leading-[22px] text-sm text-foreground placeholder:text-[var(--glass-placeholder)] resize-none overflow-hidden max-h-32 focus:outline-none min-h-[48px] disabled:opacity-40`}
         />
+        {ghostText && <PromptSuggestionGhost text={ghostText} onAccept={acceptSuggestion} touch className={voiceReason ? "pl-4 pr-12" : "pl-4 pr-2"} />}
         {voiceReason && (
           <button
             type="button"

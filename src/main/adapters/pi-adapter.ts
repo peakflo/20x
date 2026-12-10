@@ -29,7 +29,8 @@ import type {
   SessionStatus,
 } from './coding-agent-adapter'
 import { MessagePartType, MessageRole, SessionStatusType } from './coding-agent-adapter'
-import type { AdapterUsageReport } from './coding-agent-adapter'
+import type { AdapterPromptSuggestion, AdapterUsageReport } from './coding-agent-adapter'
+import { PI_NEXT_PROMPT_EXTENSION_SOURCE, PI_NEXT_PROMPT_KEY, piSupportsSuggestions } from './pi-next-prompt-extension'
 import { normalizePiSessionStats } from '../usage/usage-normalize'
 
 const execFileAsync = promisify(execFile)
@@ -320,6 +321,11 @@ export class PiAdapter implements CodingAgentAdapter {
   /** Set by agent-manager: receives cumulative session token usage once per turn. */
   onUsage?: (report: AdapterUsageReport) => void
 
+  /** Set by agent-manager: receives the predicted next prompt from the 20x Pi extension. */
+  onPromptSuggestion?: (suggestion: AdapterPromptSuggestion) => void
+
+  private piSuggestionSupport: Promise<boolean> | null = null
+
   constructor(private db: Pick<DatabaseManager, 'getSetting'>) {}
 
   async initialize(): Promise<void> {
@@ -405,6 +411,41 @@ export class PiAdapter implements CodingAgentAdapter {
       console.warn(`[PiAdapter] Renamed MCP server "${name}" to "${slug}" to fit the provider 64-char tool name limit`)
     })
     writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`, { mode: 0o600 })
+    chmodSync(path, 0o600)
+    return path
+  }
+
+  private supportsSuggestions(executable: string): Promise<boolean> {
+    if (!this.piSuggestionSupport) {
+      this.piSuggestionSupport = (async () => {
+        try {
+          const invocation = this.piInvocation(executable, ['--version'], { ...process.env })
+          const { stdout, stderr } = await execFileAsync(invocation.command, invocation.args, {
+            env: invocation.env,
+            timeout: 10_000,
+            shell: invocation.shell,
+            windowsHide: true,
+          })
+          return piSupportsSuggestions(`${stdout}\n${stderr}`)
+        } catch {
+          return false
+        }
+      })()
+    }
+    return this.piSuggestionSupport
+  }
+
+  private installNextPromptExtension(): string {
+    const dir = join(homedir(), '.20x', 'pi')
+    const path = join(dir, 'next-prompt.ts')
+    mkdirSync(dir, { recursive: true })
+    const current = existsSync(path) ? readFileSync(path, 'utf8') : ''
+    if (current !== PI_NEXT_PROMPT_EXTENSION_SOURCE) {
+      const temporaryPath = `${path}.${process.pid}.tmp`
+      writeFileSync(temporaryPath, PI_NEXT_PROMPT_EXTENSION_SOURCE, { mode: 0o600 })
+      chmodSync(temporaryPath, 0o600)
+      renameSync(temporaryPath, path)
+    }
     chmodSync(path, 0o600)
     return path
   }
@@ -526,6 +567,11 @@ export class PiAdapter implements CodingAgentAdapter {
     const permissionExtension = this.installPermissionExtension()
 
     const args = ['--mode', 'rpc', '--approve', '--name', sanitizePiSessionName(config.taskId), '--extension', permissionExtension]
+    // Labs "Suggest next prompt": load the 20x extension only when the setting
+    // is on and this Pi is new enough to support it.
+    if (config.suggestNextPrompt && await this.supportsSuggestions(executable)) {
+      args.push('--extension', this.installNextPromptExtension())
+    }
     if (config.systemPrompt?.trim()) {
       args.push('--append-system-prompt', config.systemPrompt.trim())
     }
@@ -769,6 +815,7 @@ export class PiAdapter implements CodingAgentAdapter {
   private handleExtensionUiRequest(session: PiSession, event: Record<string, unknown>): void {
     const method = event.method
     const id = event.id
+    if (this.handleNextPromptUiRequest(session, event)) return
     if (method === 'notify') {
       const message = String(event.message || event.title || 'Pi notification')
       session.parts.push({
@@ -815,6 +862,33 @@ export class PiAdapter implements CodingAgentAdapter {
         },
       })
     }
+  }
+
+  /**
+   * The 20x next-prompt extension reports its prediction as a fire-and-forget
+   * widget/status. Turn it into a suggestion event; it is never transcript output.
+   */
+  private handleNextPromptUiRequest(session: PiSession, event: Record<string, unknown>): boolean {
+    const method = event.method
+    let text: string | undefined
+    if (method === 'setWidget' && event.widgetKey === PI_NEXT_PROMPT_KEY) {
+      const lines = Array.isArray(event.widgetLines) ? event.widgetLines.filter((line): line is string => typeof line === 'string') : []
+      text = lines.join(' ')
+    } else if (method === 'setStatus' && event.statusKey === PI_NEXT_PROMPT_KEY) {
+      text = typeof event.statusText === 'string' ? event.statusText : ''
+    } else {
+      return false
+    }
+    try {
+      const suggestion = text.trim()
+      // Only a settled session: a new prompt makes the prediction stale.
+      if (suggestion && session.config.suggestNextPrompt && session.status === 'idle' && !session.closing) {
+        this.onPromptSuggestion?.({ sessionId: session.id, text: suggestion })
+      }
+    } catch {
+      // A suggestion must never affect the session.
+    }
+    return true
   }
 
   private uiRequestMessage(method: PiUiRequest['method'], event: Record<string, unknown>): string {

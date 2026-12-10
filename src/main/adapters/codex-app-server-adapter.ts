@@ -20,7 +20,7 @@ import type {
   MessagePart,
   McpServerConfig
 } from './coding-agent-adapter'
-import type { AdapterUsageLimitsEvent, AdapterUsageReport, UsageLimitStop } from './coding-agent-adapter'
+import type { AdapterPromptSuggestion, AdapterUsageLimitsEvent, AdapterUsageReport, UsageLimitStop } from './coding-agent-adapter'
 import { MessagePartType, MessageRole, SessionStatusType } from './coding-agent-adapter'
 import type { ProviderUsageLimits } from '../../shared/usage'
 import { supportsUltrafast } from '../../shared/ultrafast'
@@ -127,6 +127,42 @@ interface AppServerSession {
   pendingUsage: { bucket: UsageBucket; threadId: string } | null
   /** Set when the turn stopped on a usage limit (`usageLimitExceeded` / `rateLimitExceeded`). */
   usageLimit?: UsageLimitStop | null
+  /** Codex version parsed from the `initialize` response user agent, when reported. */
+  codexVersion?: string | null
+  /** Incremented when a turn starts; a next-prompt sample from an older turn is dropped. */
+  turnSeq?: number
+}
+
+/** First Codex release with the `thread/sample` RPC used for next-prompt suggestions. */
+export const CODEX_MIN_SAMPLE_VERSION = '0.165.0'
+
+export const NEXT_PROMPT_SAMPLE_PROMPT =
+  'Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.'
+
+/** Pulls the first `major.minor.patch` out of a version or user-agent string. */
+export function parseCodexVersion(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const match = value.match(/(\d+)\.(\d+)\.(\d+)/)
+  return match ? `${match[1]}.${match[2]}.${match[3]}` : null
+}
+
+export function isCodexVersionAtLeast(version: string | null | undefined, minimum: string): boolean {
+  if (!version) return false
+  const a = version.split('.').map(Number)
+  const b = minimum.split('.').map(Number)
+  for (let i = 0; i < 3; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0)
+    if (diff !== 0) return diff > 0
+  }
+  return true
+}
+
+/** Delegated completions arrive as user input and the model imitates them. */
+export function cleanCodexSuggestion(text: unknown): string | null {
+  if (typeof text !== 'string') return null
+  const trimmed = text.trim()
+  if (!trimmed || /^delegated task/i.test(trimmed)) return null
+  return trimmed
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -396,6 +432,9 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
 
   /** Set by agent-manager: receives ChatGPT-plan rate-limit snapshots/updates. */
   onUsageLimits?: (event: AdapterUsageLimitsEvent) => void
+
+  /** Set by agent-manager: receives a predicted next prompt after a completed turn. */
+  onPromptSuggestion?: (suggestion: AdapterPromptSuggestion) => void
 
   private rateLimitsRead: Promise<ProviderUsageLimits> | null = null
   private lastRateLimitsReadAt = 0
@@ -831,7 +870,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
   }
 
   private async initializeAppServer(session: AppServerSession): Promise<void> {
-    await this.sendRpcRequest(session, 'initialize', {
+    const initResult = await this.sendRpcRequest(session, 'initialize', {
       clientInfo: {
         name: '20x',
         title: '20x',
@@ -843,6 +882,46 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       }
     })
     this.sendRpcNotification(session, 'initialized', {})
+    if (isObject(initResult)) session.codexVersion = parseCodexVersion(initResult.userAgent)
+  }
+
+  /**
+   * Best-effort, background prediction of the user's next message. Codex rejects
+   * the sample by itself once the user sends again, so errors are only logged
+   * at debug level.
+   */
+  private maybeSampleNextPrompt(session: AppServerSession, params: Record<string, unknown>): void {
+    try {
+      if (!this.onPromptSuggestion || !session.config?.suggestNextPrompt || !session.threadId) return
+      if (!isCodexVersionAtLeast(session.codexVersion, CODEX_MIN_SAMPLE_VERSION)) return
+      const turn = isObject(params.turn) ? params.turn : {}
+      // Only a cleanly completed turn: not failed, interrupted or still in progress.
+      if (asString(turn.status) !== 'completed') return
+      const turnId = asString(turn.id) || asString(params.turnId)
+      if (!turnId) return
+      void this.sampleNextPrompt(session, turnId)
+    } catch {
+      // A suggestion must never affect the session.
+    }
+  }
+
+  private async sampleNextPrompt(session: AppServerSession, turnId: string): Promise<void> {
+    const seq = session.turnSeq ?? 0
+    try {
+      const result = await this.sendRpcRequest(session, 'thread/sample', {
+        threadId: session.threadId,
+        expectedTurnId: turnId,
+        prompt: NEXT_PROMPT_SAMPLE_PROMPT,
+        effort: 'low'
+      })
+      const text = cleanCodexSuggestion(isObject(result) ? result.text : null)
+      if (!text) return
+      // A newer turn started while sampling: the text answers a stale conversation.
+      if ((session.turnSeq ?? 0) !== seq || session.activeTurnId) return
+      this.onPromptSuggestion?.({ sessionId: session.sessionId, text })
+    } catch (error) {
+      console.debug('[CodexAppServerAdapter] next-prompt sample failed:', error instanceof Error ? error.message : error)
+    }
   }
 
   private async findCodexExecutable(): Promise<string> {
@@ -1100,6 +1179,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       session.status = SessionStatusType.BUSY
       session.activeTurnId = asString(params.turnId) || session.activeTurnId
       session.pendingThreadIdle = false
+      session.turnSeq = (session.turnSeq ?? 0) + 1
     }
 
     if (notification.method === 'turn/completed') {
@@ -1114,6 +1194,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
         session.lastError = failure.message
         this.markUsageLimitStop(session, failure.code)
       }
+      if (!failure) this.maybeSampleNextPrompt(session, params)
       if (session.threadId) {
         session.pendingCompletionRefreshes += 1
         void this.reconcileCompletedTurn(session)

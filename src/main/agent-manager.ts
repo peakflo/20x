@@ -74,6 +74,8 @@ import {
 import { ArtifactType, pullRequestUrlFromTool, type Artifact } from '../shared/artifacts'
 import { buildSystemMessage, computeDeliveryId, SystemMessageOrigin } from '../shared/system-authority'
 import { sendMobilePush } from './mobile-push'
+import { PromptSuggestionService, isAttendedTask, scrubSuggestionText } from './prompt-suggestions'
+import { SUGGEST_NEXT_PROMPT_SETTING, isSuggestNextPromptEnabled, type PromptSuggestionEvent } from '../shared/prompt-suggestion'
 import { AgentPushEvents, type QuestionPart } from './agent-push-events'
 import { formatRetryDelay, isOverloadError, MAX_OVERLOAD_RETRY_ATTEMPTS, OverloadRetryTracker } from './overload-retry'
 import {
@@ -204,6 +206,8 @@ interface AgentSession {
    *  serverOverloaded retry can nudge the session with the exact same prompt. */
   lastPromptText?: string
   lastPromptAttachments?: MessageAttachmentRef[]
+  /** True when the latest turn was started by the app (nudge, retry), not the user. */
+  lastTurnAutomatic?: boolean
 }
 
 /** The harness instance an agent runs under, as the manager sees it. */
@@ -413,6 +417,11 @@ export class AgentManager extends EventEmitter {
   private oauthManager: import('./oauth/oauth-manager').OAuthManager | null = null
   private enterpriseAuth: import('./enterprise-auth').EnterpriseAuth | null = null
   private externalListeners: Array<(channel: string, data: unknown) => void> = []
+  /** Labs "Suggest next prompt": latest predicted user message per session (in memory only). */
+  private readonly promptSuggestions = new PromptSuggestionService(
+    (channel, event) => this.sendToRenderer(channel, event),
+    (text, sessionId) => this.scrubSuggestion(text, sessionId)
+  )
   private enterpriseStateSync: import('./enterprise-state-sync').EnterpriseStateSync | null = null
 
   // ── Centralized Polling Coordinator ──
@@ -1263,6 +1272,46 @@ export class AgentManager extends EventEmitter {
     adapter.onUsageLimits = (event) => {
       this.getUsageTracker()?.applyLimitsEvent({ ...event, instanceId })
     }
+    adapter.onPromptSuggestion = (suggestion) => this.handlePromptSuggestion(suggestion.sessionId, suggestion.text)
+  }
+
+  // ── Suggest next prompt (Labs) ───────────────────────────
+
+  /** Only attended sessions get suggestions, and only when the Labs setting is on. */
+  private shouldSuggestNextPrompt(taskId: string, task?: TaskRecord | null): boolean {
+    if (!isSuggestNextPromptEnabled(this.db.getSetting(SUGGEST_NEXT_PROMPT_SETTING))) return false
+    return isAttendedTask(taskId, task)
+  }
+
+  private handlePromptSuggestion(sessionId: string, text: string): void {
+    try {
+      const session = this.sessions.get(sessionId)
+      if (!session || !this.shouldSuggestNextPrompt(session.taskId, this.db.getTask(session.taskId))) return
+      this.promptSuggestions.offer({
+        sessionId,
+        text,
+        automatic: session.lastTurnAutomatic,
+        lastPrompt: session.lastPromptText !== undefined
+          ? { text: session.lastPromptText, hasAttachments: !!session.lastPromptAttachments?.length }
+          : null
+      })
+    } catch (err) {
+      console.debug('[AgentManager] prompt suggestion dropped:', err)
+    }
+  }
+
+  private scrubSuggestion(text: string, sessionId: string): string {
+    const agentId = this.sessions.get(sessionId)?.agentId
+    const secretIds = agentId ? this.db.getAgent(agentId)?.config?.secret_ids : undefined
+    let values: string[] = []
+    try {
+      values = Array.isArray(secretIds) && secretIds.length > 0 ? this.db.getSecretsWithValues(secretIds).map((s) => s.value) : []
+    } catch { /* scrub token shapes only */ }
+    return scrubSuggestionText(text, values)
+  }
+
+  getPromptSuggestion(taskId: string): PromptSuggestionEvent | null {
+    return this.promptSuggestions.getForTask(taskId)
   }
 
   /** Lets the user allow (or revoke) reading the Cursor CLI login from the macOS Keychain. */
@@ -1713,7 +1762,8 @@ export class AgentManager extends EventEmitter {
       permissionMode: agent.config?.permission_mode,
       sandboxMode: agent.config?.sandbox_mode,
       apiKeys: agent.config?.api_keys,
-      tillDone: this.shouldEnableTillDone(taskId, task)
+      tillDone: this.shouldEnableTillDone(taskId, task),
+      suggestNextPrompt: this.shouldSuggestNextPrompt(taskId, task)
     }
 
     // Attach secret broker info if agent session has an active secret token
@@ -2386,7 +2436,8 @@ export class AgentManager extends EventEmitter {
       permissionMode: agent.config?.permission_mode,
       sandboxMode: agent.config?.sandbox_mode,
       apiKeys: agent.config?.api_keys,
-      tillDone: this.shouldEnableTillDone(taskId, task)
+      tillDone: this.shouldEnableTillDone(taskId, task),
+      suggestNextPrompt: this.shouldSuggestNextPrompt(taskId, task)
     }
 
     // Setup secret broker session if agent has secrets
@@ -2904,7 +2955,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     setTimeout(() => {
       if (this.sessions.get(sessionId) !== session || session.status === 'working') return
       session.autoContinueSending = true
-      this.doSendAdapterMessage(session, sessionId, AgentManager.AUTO_CONTINUE_MESSAGE)
+      this.doSendAdapterMessage(session, sessionId, AgentManager.AUTO_CONTINUE_MESSAGE, undefined, { automatic: true })
         .catch((err) => console.error(`[AgentManager] Auto-continue failed for ${sessionId}:`, err))
         .finally(() => { session.autoContinueSending = false })
     }, AgentManager.AUTO_CONTINUE_DELAY_MS)
@@ -3106,6 +3157,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           // An open run interval (if any) was opened under the temp id — carry it over,
           // otherwise it would never close (nothing else ever queries the old id again).
           this.renameAgentRunIntervalSession(sessionId, realSessionId)
+          this.promptSuggestions.renameSession(sessionId, realSessionId)
 
           // Record redirect so stale IDs from the renderer still resolve.
           // Cap the redirects map to prevent unbounded growth across many sessions.
@@ -3662,7 +3714,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
             console.log(`[AgentManager] TillDone nudge #${nudgeCount + 1} for ${sessionId}: ${incomplete.length} incomplete todo(s)`)
             // Send nudge via the standard message path which resets status
             // to 'working' and keeps polling alive.
-            this.doSendAdapterMessage(session, sessionId, nudgeText).catch((err) => {
+            this.doSendAdapterMessage(session, sessionId, nudgeText, undefined, { automatic: true }).catch((err) => {
               console.error(`[AgentManager] TillDone nudge failed for ${sessionId}:`, err)
             })
             return
@@ -3786,7 +3838,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       permissionMode: agent.config?.permission_mode,
       sandboxMode: agent.config?.sandbox_mode,
       apiKeys: agent.config?.api_keys,
-      tillDone: this.shouldEnableTillDone(taskId, task)
+      tillDone: this.shouldEnableTillDone(taskId, task),
+      suggestNextPrompt: this.shouldSuggestNextPrompt(taskId, task)
     }
 
     // Setup secret broker session if agent has secrets
@@ -5115,6 +5168,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     // other status broadcast first. No-op if nothing is open (the common
     // case — the session was already idle, or excluded).
     this.closeAgentRunInterval(sessionId, Date.now(), reason)
+    this.promptSuggestions.endSession(sessionId)
 
     this.stopAdapterPolling(sessionId)
     const adapter = session.adapter ?? this.getAdapter(session.agentId)
@@ -5152,6 +5206,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     // then. Close here instead, while `session` is still known. No-op if
     // nothing is open (session was already idle, or excluded).
     this.closeAgentRunInterval(sessionId, Date.now(), 'stopped')
+    this.promptSuggestions.endSession(sessionId)
 
     // Stop polling for this session
     this.stopAdapterPolling(sessionId)
@@ -5452,8 +5507,11 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     sessionId: string,
     message: string,
     attachments?: MessageAttachmentRef[],
-    opts: { redisplay?: boolean } = {}
+    opts: { redisplay?: boolean; automatic?: boolean } = {}
   ): Promise<void> {
+    // A send (including /clear) makes any suggestion stale.
+    this.promptSuggestions.clearTask(session.taskId)
+    session.lastTurnAutomatic = opts.automatic === true
     if (session.status !== 'working') {
       session.heartbeatFilePresentAtTurnStart = this.hasHeartbeatFile(session.taskId)
       session.heartbeatDisableVersionAtTurnStart = this.db.getSetting(`heartbeat-manual-disable:${session.taskId}`)
@@ -5767,7 +5825,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       // AcpAgentAdapter returns void (undefined), which won't match === false.
       if (handled === false && approved) {
         console.log(`[AgentManager] No pending permission found for ${sessionId}, sending continuation message to recover session`)
-        this.doSendAdapterMessage(session, sessionId, 'continue').catch((err) => {
+        this.doSendAdapterMessage(session, sessionId, 'continue', undefined, { automatic: true }).catch((err) => {
           console.error(`[AgentManager] Continuation message failed for session ${sessionId}:`, err)
           this.handleSessionError(sessionId, session!, err)
         })
@@ -7189,6 +7247,7 @@ Important:
    * cleared by the database write, so the next session starts from a handoff.
    */
   async handleTaskAgentChanged(taskId: string): Promise<void> {
+    this.promptSuggestions.clearTask(taskId)
     await this.stopByTaskId(taskId)
   }
 
@@ -7272,6 +7331,7 @@ Important:
       if (sessionId && status) {
         const prevStatus = this.lastSentStatus.get(sessionId)
         this.lastSentStatus.set(sessionId, status)
+        if (taskId) this.promptSuggestions.noteStatus(sessionId, taskId, status)
 
         // agent_run_intervals: open on entering 'working', close on leaving it.
         // Only reachable while the session is still in `this.sessions` — the
