@@ -17,6 +17,7 @@ import {
   VOICE_MIN_SEGMENT_CHARS,
   VOICE_SETTING_KEYS,
   canTransition,
+  isVoiceStandaloneActive,
   type VoiceActionOutcome,
   type VoiceEngineStatus,
   type VoiceIntent,
@@ -708,8 +709,17 @@ export class VoiceSessionManager {
 
   // ── Standalone LFM3 tool calling ──────────────────────────
 
+  /**
+   * On whenever LFM3 Audio is the active speech model, unless the user opted
+   * out. The renderer receives the same answer in the snapshot, so the top-bar
+   * microphone starts a command turn exactly when this loop will take it.
+   */
   isStandaloneMode(): boolean {
-    return this.options.db.getSetting(VOICE_SETTING_KEYS.standaloneTools) === 'true'
+    return isVoiceStandaloneActive({
+      activeModelId: this.activeModelId(),
+      setting: this.options.db.getSetting(VOICE_SETTING_KEYS.standaloneTools),
+      customModelDir: this.options.db.getSetting(VOICE_SETTING_KEYS.customModelDir),
+    })
   }
 
   /**
@@ -1091,6 +1101,7 @@ export class VoiceSessionManager {
       turnId: this.turnId,
       partial: this.partial,
       final: this.final,
+      standalone: this.isStandaloneMode(),
     }
   }
 

@@ -14,7 +14,8 @@ import {
   VOICE_DEFAULT_ENDPOINT_SILENCE,
   VOICE_DEFAULT_SHORTCUT,
   VOICE_ENDPOINT_SILENCE_CHOICES,
-  VOICE_SETTING_KEYS
+  VOICE_SETTING_KEYS,
+  isLfm3VoiceModelId
 } from '@shared/voice'
 
 function formatSize(bytes: number): string {
@@ -60,12 +61,16 @@ export function VoiceSettings() {
   const selectModel = useVoiceStore((s) => s.selectModel)
   const setCustomModelDir = useVoiceStore((s) => s.setCustomModelDir)
   const setShortcut = useVoiceStore((s) => s.setShortcut)
+  const standaloneActive = useVoiceStore((s) => s.standalone)
+  const setStandaloneToolsSetting = useVoiceStore((s) => s.setStandaloneTools)
 
   const conversation = useVoiceStore((s) => s.conversation)
   const setConversation = useVoiceStore((s) => s.setConversation)
   const [endpointSilence, setEndpointSilence] = useState(VOICE_DEFAULT_ENDPOINT_SILENCE)
   const [quickCreate, setQuickCreate] = useState(false)
-  const [standaloneTools, setStandaloneTools] = useState(false)
+  // An opt-out: on unless the user stored 'false'. It only takes effect with
+  // LFM3 Audio as the active model.
+  const [standaloneTools, setStandaloneTools] = useState(true)
   const [customDir, setCustomDir] = useState('')
   const [shortcutDraft, setShortcutDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -75,7 +80,7 @@ export function VoiceSettings() {
   useEffect(() => {
     void initialize()
     void settingsApi.get(VOICE_SETTING_KEYS.quickCreate).then((v) => setQuickCreate(v === 'true'))
-    void settingsApi.get(VOICE_SETTING_KEYS.standaloneTools).then((v) => setStandaloneTools(v === 'true'))
+    void settingsApi.get(VOICE_SETTING_KEYS.standaloneTools).then((v) => setStandaloneTools(v !== 'false'))
     void settingsApi.get(VOICE_SETTING_KEYS.customModelDir).then((v) => setCustomDir(v ?? ''))
     void settingsApi.get(VOICE_SETTING_KEYS.advancedStt).then((v) => {
       setAdvanced(v === 'true')
@@ -110,7 +115,7 @@ export function VoiceSettings() {
     void settingsApi.set(VOICE_SETTING_KEYS.advancedStt, next ? 'true' : 'false')
   }
 
-  const lfm3Active = models.some((m) => m.active && m.installed && m.id.startsWith('lfm3'))
+  const lfm3Active = models.some((m) => m.active && m.installed && isLfm3VoiceModelId(m.id))
 
   // Say what is wrong, and nothing when nothing is wrong.
   const listeningProblem =
@@ -151,24 +156,36 @@ export function VoiceSettings() {
           <div className="space-y-0.5">
             <Label className="flex items-center gap-2">
               <Sparkles className="h-4 w-4" />
-              Standalone LFM3 tool calling (no coding agent)
+              Talk to LFM3 directly (no coding agent)
             </Label>
             <p className="text-xs text-muted-foreground">
-              Spoken commands go to the local LFM3 model, which lists, reads, searches, creates and updates tasks
-              through the task-management tools directly and answers out loud. It never starts or messages a coding
-              agent. Changes still ask for a confirmation.
+              With LFM3 Audio selected as the speech model, the microphone in the top-right corner (and the global
+              shortcut) talks to LFM3 itself instead of dictating to Mastermind. LFM3 lists, reads, searches, creates
+              and updates tasks through the task-management tools and answers out loud. It never starts or messages a
+              coding agent, and changes still ask for a confirmation. Microphones inside message boxes keep dictating.
             </p>
-            {standaloneTools && !lfm3Active && (
+            {lfm3Active && standaloneActive && (
+              <p className="text-xs text-primary" data-testid="voice-standalone-active">
+                On: the top-right microphone talks to LFM3.
+              </p>
+            )}
+            {lfm3Active && !standaloneTools && (
+              <p className="text-xs text-muted-foreground" data-testid="voice-standalone-off">
+                Off: the top-right microphone dictates to Mastermind.
+              </p>
+            )}
+            {!lfm3Active && (
               <p className="text-xs text-yellow-500" data-testid="voice-standalone-needs-lfm3">
                 Select and download LFM3 Audio below to use this mode.
               </p>
             )}
           </div>
           <Switch
-            checked={standaloneTools}
+            checked={lfm3Active && standaloneTools}
+            disabled={!lfm3Active}
             onCheckedChange={(next) => {
               setStandaloneTools(next)
-              void settingsApi.set(VOICE_SETTING_KEYS.standaloneTools, next ? 'true' : 'false')
+              void setStandaloneToolsSetting(next)
             }}
             data-testid="voice-standalone-tools-switch"
           />

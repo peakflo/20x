@@ -24,6 +24,8 @@ export function VoiceOverlay() {
   const ready = useVoiceStore(selectVoiceReady)
   const state = useVoiceStore((s) => s.state)
   const partial = useVoiceStore((s) => s.partial)
+  const final = useVoiceStore((s) => s.final)
+  const mode = useVoiceStore((s) => s.mode)
   const level = useVoiceStore((s) => s.level)
   const confirmation = useVoiceStore((s) => s.confirmation)
   const result = useVoiceStore((s) => s.result)
@@ -60,8 +62,14 @@ export function VoiceOverlay() {
 
   const listening = state === 'listening'
   const transcribing = state === 'transcribing'
+  // A spoken command is being worked on: the words are in and the standalone
+  // LFM3 loop is choosing and running a tool, which takes seconds. Without
+  // this the bubble said "Writing the words" for the whole wait, or vanished
+  // while a confirmed change ran, and the top-bar turn looked stuck.
+  const working =
+    mode === 'command' && (state === 'executing' || (transcribing && Boolean(final)))
   const loudness = Math.min(Math.max(level, 0), 1)
-  const showBubble = listening || transcribing || Boolean(partial)
+  const showBubble = listening || transcribing || working || Boolean(partial)
   if (!showBubble && !confirmation && !result) return null
 
   return (
@@ -93,13 +101,13 @@ export function VoiceOverlay() {
               {/* One word for one state. "Listening — pause to send" read as
                   an instruction to do something, when it only described what
                   happens next by itself. */}
-              {transcribing ? 'Writing the words' : 'Listening'}
+              {working ? 'Working on it' : transcribing ? 'Writing the words' : 'Listening'}
             </p>
             {/* Only the words being spoken now. A sentence that was already
                 sent is in the transcript above, and repeating it here says
                 the same thing twice. */}
             <p className="truncate text-sm text-foreground" data-testid="voice-transcript">
-              {partial || (transcribing ? 'One moment…' : 'Speak now')}
+              {working ? final || 'One moment…' : partial || (transcribing ? 'One moment…' : 'Speak now')}
             </p>
           </div>
           {listening && (

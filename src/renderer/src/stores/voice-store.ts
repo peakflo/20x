@@ -73,6 +73,13 @@ interface VoiceStoreState {
   conversation: boolean
   /** Sentences already sent in the open conversation, newest last. */
   sentSentences: string[]
+  /**
+   * LFM3 Audio is the active model and standalone tool calling is on. The
+   * top-bar microphone and the global shortcut then start a `command` turn that
+   * goes to LFM3 directly instead of dictating into Mastermind. Main decides
+   * this and sends it in every snapshot.
+   */
+  standalone: boolean
   /** Set by the component that should receive dictated text. */
   contextProvider: (() => VoiceUiContext) | null
 
@@ -97,6 +104,8 @@ interface VoiceStoreState {
   startTest: () => Promise<void>
   clearTest: () => void
   setConversation: (on: boolean) => Promise<void>
+  /** Opt in or out of standalone LFM3 tool calling. On by default with LFM3. */
+  setStandaloneTools: (on: boolean) => Promise<void>
   endTurn: () => Promise<void>
   toggleTurn: (mode: VoiceTurnMode) => Promise<void>
   cancel: () => Promise<void>
@@ -265,6 +274,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
   testTranscript: '',
   conversation: true,
   sentSentences: [],
+  standalone: false,
   contextProvider: null,
   tts: null,
   speaking: false,
@@ -290,6 +300,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
       engine: snapshot.engine,
       models: snapshot.models,
       shortcut: snapshot.shortcut,
+      standalone: snapshot.standalone === true,
       permission: permission.status,
     })
   },
@@ -349,6 +360,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
       engine: snapshot.engine,
       models: snapshot.models,
       shortcut: snapshot.shortcut,
+      standalone: snapshot.standalone === true,
     })
   },
 
@@ -401,6 +413,13 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
   setConversation: async (on) => {
     set({ conversation: on })
     await settingsApi.set(VOICE_SETTING_KEYS.conversation, on ? 'true' : 'false')
+  },
+
+  setStandaloneTools: async (on) => {
+    await settingsApi.set(VOICE_SETTING_KEYS.standaloneTools, on ? 'true' : 'false')
+    // Main decides whether the mode is in effect (it also needs LFM3 active),
+    // so the answer comes back from it rather than being guessed here.
+    await get().refresh()
   },
 
   endTurn: async () => {
@@ -457,6 +476,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
       engine: snapshot.engine,
       models: snapshot.models,
       shortcut: snapshot.shortcut,
+      standalone: snapshot.standalone === true,
     })
   },
 
@@ -494,7 +514,12 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
 
   setCustomModelDir: async (dir) => {
     const snapshot = await voiceApi.setCustomModelDir(dir)
-    set({ engine: snapshot.engine, state: snapshot.state, models: snapshot.models })
+    set({
+      engine: snapshot.engine,
+      state: snapshot.state,
+      models: snapshot.models,
+      standalone: snapshot.standalone === true,
+    })
   },
 
   setShortcut: async (accelerator) => {
@@ -643,6 +668,7 @@ if (hasVoiceBridge()) {
       enabled: event.enabled ?? state.enabled,
       shortcut: event.shortcut ?? state.shortcut,
       runtime: event.runtime ?? state.runtime,
+      standalone: event.standalone ?? state.standalone,
     }))
     if (event.model) {
       useVoiceStore.setState((state) => ({

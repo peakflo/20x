@@ -23,7 +23,8 @@ import type { VoiceUiContext } from '@shared/voice'
  *  1. tells the voice session what the user is looking at, so main can
  *     resolve "this task",
  *  2. applies a navigation event that main has already validated,
- *  3. runs the global shortcut as a command turn.
+ *  3. runs the global shortcut: dictation to Mastermind, or a command turn to
+ *     LFM3 when LFM3 Audio is the active speech model.
  *
  * Publishing the screen for agent tools is a separate concern and lives in
  * `useUiRemoteControl`.
@@ -80,6 +81,14 @@ export function useVoiceControl(): void {
 
     const offHotkey = voiceApi.onHotkey(({ action }) => {
       if (action !== 'toggle') return
+      // With LFM3 Audio selected the shortcut does what the top-bar microphone
+      // does: a command turn that LFM3 answers itself, with no Mastermind and
+      // no agent. A turn that is already open is stopped, whatever its mode.
+      if (useVoiceStore.getState().standalone) {
+        if (!useVoiceStore.getState().turnId) clearActiveComposer()
+        void toggleTurn('command')
+        return
+      }
       // The shortcut talks to Mastermind, exactly like the microphone in the
       // top bar. It used to run the built-in command rules instead, which is
       // the only place a spoken sentence could be rejected for not being one

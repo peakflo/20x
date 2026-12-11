@@ -328,6 +328,9 @@ export const VOICE_SETTING_KEYS = {
    * Push-to-talk commands are handled by the local LFM3 model, which calls the
    * allow-listed task-management MCP tools directly. No coding-agent session is
    * started, messaged or required.
+   *
+   * An opt-out: it is on whenever LFM3 Audio is the active speech model, unless
+   * the user stored 'false'. See `isVoiceStandaloneActive`.
    */
   standaloneTools: 'voice_lfm3_standalone_tools',
   /** Whether each half of the voice settings page shows its extra controls. */
@@ -336,6 +339,34 @@ export const VOICE_SETTING_KEYS = {
 } as const
 
 export const VOICE_DEFAULT_SHORTCUT = 'CommandOrControl+Shift+Space'
+
+/** Catalogue ids of the LFM3 Audio (voice-to-voice) models start with this. */
+export const VOICE_LFM3_MODEL_PREFIX = 'lfm3-'
+
+export function isLfm3VoiceModelId(modelId: string | null | undefined): boolean {
+  return typeof modelId === 'string' && modelId.startsWith(VOICE_LFM3_MODEL_PREFIX)
+}
+
+/**
+ * Whether a command turn goes to the standalone LFM3 tool loop.
+ *
+ * Selecting LFM3 Audio is enough: the mode is on by default with LFM3 and the
+ * stored setting is only an opt-out ('false'). With any other model it is off,
+ * whatever the setting says, so the top-bar microphone keeps dictating.
+ *
+ * Main and the renderer must agree on this, or a command turn would fall
+ * through to the agent-backed command path; main computes it and sends it in
+ * the snapshot as `standalone`.
+ */
+export function isVoiceStandaloneActive(options: {
+  activeModelId: string | null | undefined
+  setting: string | null | undefined
+  customModelDir?: string | null
+}): boolean {
+  // A hand-installed directory overrides the catalogue choice and is never LFM3.
+  if (options.customModelDir) return false
+  return isLfm3VoiceModelId(options.activeModelId) && options.setting !== 'false'
+}
 
 /** Seconds of silence that end a sentence in a conversation. */
 export const VOICE_DEFAULT_ENDPOINT_SILENCE = 1.2
@@ -391,6 +422,12 @@ export interface VoiceSnapshot extends VoiceStatusEvent {
   turnId: string | null
   partial: string
   final: string
+  /**
+   * True when command turns go to the standalone LFM3 tool loop. The top-bar
+   * microphone and the global shortcut then start a `command` turn instead of
+   * dictating into Mastermind.
+   */
+  standalone?: boolean
 }
 
 /** Microphone access as the operating system reports it. */

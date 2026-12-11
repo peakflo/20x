@@ -42,6 +42,7 @@ function voiceReady(conversation = true): void {
     conversation,
     turnId: null,
     state: 'idle',
+    standalone: false,
   })
 }
 
@@ -280,5 +281,54 @@ describe('TopBarVoiceButton', () => {
     expect(mic.className).toContain('bg-primary')
     expect(mic.className).toContain('text-[#061b2c]')
     expect(mic.className).not.toContain('bg-primary/10')
+  })
+
+  describe('with LFM3 Audio as the active model (standalone)', () => {
+    it('starts a command turn that goes to LFM3, not dictation into Mastermind', async () => {
+      const startTurn = vi.fn(async () => undefined)
+      useVoiceStore.setState({ standalone: true, startTurn: startTurn as never })
+      mountMastermindComposer()
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      const button = screen.getByTestId('voice-mic-button')
+      expect(button).toHaveAttribute('title', expect.stringContaining('Talk to LFM3'))
+
+      await act(async () => {
+        fireEvent.click(button)
+      })
+
+      expect(startTurn).toHaveBeenCalledTimes(1)
+      expect(startTurn).toHaveBeenLastCalledWith('command')
+      // No Mastermind drawer and no composer claimed: LFM3 answers out loud.
+      expect(useUIStore.getState().showOrchestrator).toBe(false)
+      expect(insertDictation('should go nowhere')).toBe(false)
+    })
+
+    it('dictates again as soon as another model is selected', async () => {
+      const startTurn = vi.fn(async () => undefined)
+      useVoiceStore.setState({ standalone: false, conversation: false, startTurn: startTurn as never })
+      mountMastermindComposer()
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('voice-mic-button'))
+      })
+      expect(startTurn).toHaveBeenLastCalledWith('dictation')
+      expect(useUIStore.getState().showOrchestrator).toBe(true)
+    })
+
+    it('leaves the microphone inside a message box dictating', async () => {
+      const startTurn = vi.fn(async () => undefined)
+      useVoiceStore.setState({ standalone: true, conversation: false, startTurn: startTurn as never })
+      await act(async () => {
+        render(<VoiceMicButton />)
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('voice-mic-button'))
+      })
+      expect(startTurn).toHaveBeenLastCalledWith('dictation')
+    })
   })
 })

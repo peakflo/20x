@@ -181,4 +181,24 @@ describe('VoiceOverlay', () => {
     render(<VoiceOverlay />)
     expect(screen.getByTestId('voice-result')).toHaveTextContent('Created “Fix login”.')
   })
+
+  it('keeps showing a spoken command while LFM3 works on it', () => {
+    reset({ state: 'executing', mode: 'command', final: 'what is ready for review' })
+    render(<VoiceOverlay />)
+    expect(screen.getByText('Working on it')).toBeInTheDocument()
+    expect(screen.getByTestId('voice-transcript')).toHaveTextContent('what is ready for review')
+  })
+
+  it('shows the spoken answer of a command as the result', () => {
+    reset({ result: { kind: 'ok', message: 'Two tasks are ready for review.', at: Date.now() } })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-result')).toHaveTextContent('Two tasks are ready for review.')
+  })
+
+  it('says LFM3 is working once the words are in, not that it is still writing them', () => {
+    reset({ state: 'transcribing', mode: 'command', final: 'create a task' })
+    render(<VoiceOverlay />)
+    expect(screen.getByText('Working on it')).toBeInTheDocument()
+    expect(screen.queryByText('Writing the words')).not.toBeInTheDocument()
+  })
 })

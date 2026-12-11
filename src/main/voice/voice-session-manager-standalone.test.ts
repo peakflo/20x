@@ -158,7 +158,8 @@ function expectNoAgentCalls(ctx: Ctx): void {
   for (const fn of Object.values(ctx.agents)) expect(fn).not.toHaveBeenCalled()
 }
 
-const ON = { voice_lfm3_standalone_tools: 'true' }
+const LFM3 = 'lfm3-audio-2b-mlx-4bit'
+const ON = { voice_lfm3_standalone_tools: 'true', voice_model_id: LFM3 }
 const list = (tasks: unknown[]): ToolCallResult => ({ content: [{ type: 'text', text: JSON.stringify(tasks) }] })
 
 describe('standalone LFM3 tool calling', () => {
@@ -235,5 +236,34 @@ describe('standalone LFM3 tool calling', () => {
     await speak(dictation, 'hello world', 'dictation')
     expect(dictation.generate).not.toHaveBeenCalled()
     expect(outcomes(dictation.notify)[0]).toMatchObject({ status: 'dictation' })
+  })
+
+  it('is on whenever LFM3 is the active model, with no separate opt-in', async () => {
+    const ctx = makeManager({ voice_model_id: LFM3 }, ['Nothing to report.'])
+    expect(ctx.manager.isStandaloneMode()).toBe(true)
+    expect((await ctx.manager.snapshot()).standalone).toBe(true)
+    await speak(ctx, 'anything new?')
+    expect(ctx.generate).toHaveBeenCalled()
+    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'executed', message: 'Nothing to report.' })
+    expectNoAgentCalls(ctx)
+  })
+
+  it('honours an explicit opt-out with LFM3 selected', async () => {
+    const ctx = makeManager({ voice_model_id: LFM3, voice_lfm3_standalone_tools: 'false' }, ['unused'])
+    expect(ctx.manager.isStandaloneMode()).toBe(false)
+    expect((await ctx.manager.snapshot()).standalone).toBe(false)
+  })
+
+  it('stays off with any other model, even when the setting is on', async () => {
+    const ctx = makeManager({ voice_model_id: 'sherpa-onnx-streaming-zipformer-en-2023-06-26', voice_lfm3_standalone_tools: 'true' }, ['unused'])
+    expect(ctx.manager.isStandaloneMode()).toBe(false)
+    expect((await ctx.manager.snapshot()).standalone).toBe(false)
+    await speak(ctx, 'create task buy milk')
+    expect(ctx.generate).not.toHaveBeenCalled()
+  })
+
+  it('stays off when a hand-installed model directory overrides the choice', () => {
+    const ctx = makeManager({ voice_model_id: LFM3, voice_custom_model_dir: '/tmp/custom' }, ['unused'])
+    expect(ctx.manager.isStandaloneMode()).toBe(false)
   })
 })

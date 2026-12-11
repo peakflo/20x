@@ -110,6 +110,7 @@ beforeEach(() => {
     conversation: true,
     tts: TTS,
     speaking: false,
+    standalone: false,
     initialize: vi.fn(async () => undefined),
     initializeTts: vi.fn(async () => undefined),
   })
@@ -200,5 +201,40 @@ describe('Settings → Voice', () => {
     render(<VoiceSettings />)
 
     expect(screen.getByTestId('tts-status')).toHaveTextContent('Download “English — fast”.')
+  })
+
+  it('says the top-right microphone talks to LFM3 once LFM3 Audio is selected', async () => {
+    useVoiceStore.setState({
+      standalone: true,
+      models: [
+        {
+          id: 'lfm3-audio-2b-mlx-4bit',
+          label: 'LFM3 Audio 2B — Apple Silicon',
+          description: 'Unified speech input and speech output.',
+          license: 'LFM Open License v1.0',
+          licenseUrl: 'https://example.invalid',
+          languages: ['en'],
+          installed: true,
+          active: true,
+          installing: false,
+          progress: 0,
+          sizeBytes: 1_000_000_000,
+          downloadable: true,
+        },
+      ],
+    })
+    render(<VoiceSettings />)
+
+    expect(screen.getByTestId('voice-standalone-tools')).toHaveTextContent('microphone in the top-right corner')
+    expect(screen.getByTestId('voice-standalone-active')).toHaveTextContent('top-right microphone talks to LFM3')
+    // On by default with LFM3: nothing to switch on separately.
+    expect(await screen.findByTestId('voice-standalone-tools-switch')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByTestId('voice-standalone-needs-lfm3')).not.toBeInTheDocument()
+  })
+
+  it('keeps the LFM3 switch disabled with another model', () => {
+    render(<VoiceSettings />)
+    expect(screen.getByTestId('voice-standalone-needs-lfm3')).toBeInTheDocument()
+    expect(screen.getByTestId('voice-standalone-tools-switch')).toBeDisabled()
   })
 })

@@ -18,6 +18,7 @@ const onPartial = vi.mocked(voiceBridge.onPartial).mock.calls[0][0]
 const onOutcome = vi.mocked(voiceBridge.onOutcome).mock.calls[0][0]
 const onFinal = vi.mocked(voiceBridge.onFinal).mock.calls[0][0]
 const onState = vi.mocked(voiceBridge.onState).mock.calls[0][0]
+const onStatus = vi.mocked(voiceBridge.onStatus).mock.calls[0][0]
 
 function reset(): void {
   useVoiceStore.setState({
@@ -240,5 +241,42 @@ describe('a turn always closes', () => {
     await useVoiceStore.getState().startTurn('dictation')
     onFinal({ turnId: 'an-older-turn', text: 'stale' })
     expect(useVoiceStore.getState().turnId).toBe('turn-1')
+  })
+})
+
+describe('voice store — standalone LFM3 mode', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    reset()
+    useVoiceStore.setState({ standalone: false })
+  })
+
+  it('follows main: a status broadcast after picking LFM3 switches the top mic to LFM3', () => {
+    onStatus({ standalone: true })
+    expect(useVoiceStore.getState().standalone).toBe(true)
+    // A partial event (one model's download progress) leaves it alone.
+    onStatus({ model: { id: 'x' } as never })
+    expect(useVoiceStore.getState().standalone).toBe(true)
+    onStatus({ standalone: false })
+    expect(useVoiceStore.getState().standalone).toBe(false)
+  })
+
+  it('stores the opt-out and re-reads the effective mode from main', async () => {
+    vi.mocked(window.electronAPI.voice.getSnapshot).mockResolvedValueOnce({
+      enabled: true,
+      engine: { state: 'ready', modelId: 'lfm3-audio-2b-mlx-4bit', engine: 'lfm3' },
+      models: [],
+      shortcut: '',
+      runtime: { installed: true, version: '1', modulePath: '/tmp', sizeBytes: 0 },
+      state: 'idle',
+      turnId: null,
+      partial: '',
+      final: '',
+      standalone: false,
+    } as never)
+    useVoiceStore.setState({ standalone: true })
+    await useVoiceStore.getState().setStandaloneTools(false)
+    expect(window.electronAPI.settings.set).toHaveBeenCalledWith('voice_lfm3_standalone_tools', 'false')
+    expect(useVoiceStore.getState().standalone).toBe(false)
   })
 })

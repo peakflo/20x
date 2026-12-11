@@ -120,6 +120,10 @@ export function VoiceMicButton({
       const key = composerKey ?? findComposerKey(buttonRef.current)
       if (key) setActiveComposer(key)
       else setDictationTarget(findComposerField(buttonRef.current), loop ? onSubmit : undefined)
+    } else {
+      // A command writes into no text box, so no composer may look as if it
+      // were receiving the words.
+      clearActiveComposer()
     }
     void startTurn(loop ? 'conversation' : mode).then(() => {
       if (!useVoiceStore.getState().turnId) owns.current = false
