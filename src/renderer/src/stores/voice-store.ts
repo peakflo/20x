@@ -4,7 +4,7 @@ import { voiceCapture } from '@/lib/voice-capture'
 import { voicePlayback } from '@/lib/voice-playback'
 import { BargeInGate } from '@/lib/voice-barge-in'
 import { clearActiveComposer } from '@/lib/voice-dictation-target'
-import { VOICE_SETTING_KEYS } from '@shared/voice'
+import { VOICE_SETTING_KEYS, isLfm3VoiceModelId } from '@shared/voice'
 import type { VoiceTtsEngineId, VoiceTtsSnapshot } from '@shared/voice-tts'
 import type {
   MicrophonePermission,
@@ -14,8 +14,10 @@ import type {
   VoiceConversationEvent,
   VoiceEngineStatus,
   VoiceIntentProposal,
+  VoiceLfm3RuntimeStatus,
   VoiceModelState,
   VoiceRuntimeStatus,
+  VoiceSnapshot,
   VoiceState,
   VoiceTurnMode,
   VoiceUiContext,
@@ -95,6 +97,11 @@ interface VoiceStoreState {
   chatSession: boolean
   /** Set by the component that should receive dictated text. */
   contextProvider: (() => VoiceUiContext) | null
+  /**
+   * The Python runtime LFM3 Audio runs in. Null until main reports it (and in
+   * builds without voice).
+   */
+  lfm3Runtime: VoiceLfm3RuntimeStatus | null
 
   // ── Spoken answers ──────────────────────────────────────
   /** Null until the first snapshot arrives. */
@@ -108,6 +115,12 @@ interface VoiceStoreState {
 
   initialize: () => Promise<void>
   refreshRuntime: () => Promise<VoiceRuntimeStatus>
+  /** Looks for the LFM3 Python runtime again; with LFM3 selected, loads it. */
+  detectLfm3Runtime: () => Promise<void>
+  /** Uses this Python for LFM3 ('' = find it automatically). */
+  setLfm3Python: (path: string) => Promise<void>
+  /** One-click setup of the LFM3 Python runtime in the app data directory. */
+  installLfm3Runtime: () => Promise<void>
   installRuntime: () => Promise<boolean>
   removeRuntime: () => Promise<void>
   setEnabled: (enabled: boolean) => Promise<void>
@@ -181,6 +194,64 @@ export function selectVoiceReady(state: {
   // Node speech runtime, so a ready LFM3 engine is enough. Requiring the other
   // runtime hid the top-right microphone with LFM3 selected.
   return state.runtime.installed || isLfm3Engine(state.engine)
+}
+
+/**
+ * What the top-bar microphone shows.
+ *
+ * - `ready`: voice works; the normal microphone.
+ * - `setup`: voice is on and LFM3 Audio is the selected model, but LFM3 cannot
+ *   run yet (usually its Python runtime is missing). The microphone stays in
+ *   the bar, marked, and opens Voice settings, instead of disappearing.
+ * - `hidden`: voice is off or unavailable.
+ */
+export type VoiceMicAvailability = 'ready' | 'setup' | 'hidden'
+
+export function selectVoiceMicAvailability(state: {
+  available: boolean
+  enabled: boolean
+  runtime: VoiceRuntimeStatus
+  engine: VoiceEngineStatus
+  models: VoiceModelState[]
+}): VoiceMicAvailability {
+  if (selectVoiceReady(state)) return 'ready'
+  if (!state.available || !state.enabled) return 'hidden'
+  return selectLfm3Selected(state) ? 'setup' : 'hidden'
+}
+
+/** LFM3 Audio is downloaded and chosen as the speech model. */
+export function selectLfm3Selected(state: { models: VoiceModelState[] }): boolean {
+  return state.models.some((m) => m.active && m.installed && isLfm3VoiceModelId(m.id))
+}
+
+/** Why the LFM3 microphone cannot start yet, in one sentence. */
+export function selectLfm3Problem(state: {
+  engine: VoiceEngineStatus
+  lfm3Runtime: VoiceLfm3RuntimeStatus | null
+}): string {
+  if (state.lfm3Runtime?.installing) return 'The LFM3 runtime is being set up.'
+  if (state.engine.state === 'loading') return 'LFM3 is loading.'
+  if (state.lfm3Runtime && !state.lfm3Runtime.ready) {
+    return 'LFM3 needs its Python runtime.'
+  }
+  if (state.engine.state === 'engine_missing' || state.engine.state === 'error' || state.engine.state === 'model_missing') {
+    return state.engine.message
+  }
+  return 'LFM3 is not ready yet.'
+}
+
+/** The fields of a snapshot the store mirrors. */
+function snapshotFields(snapshot: VoiceSnapshot): Partial<VoiceStoreState> {
+  return {
+    enabled: snapshot.enabled,
+    runtime: snapshot.runtime ?? RUNTIME_ABSENT,
+    state: snapshot.state,
+    engine: snapshot.engine,
+    models: snapshot.models,
+    shortcut: snapshot.shortcut,
+    standalone: snapshot.standalone === true,
+    ...(snapshot.lfm3Runtime ? { lfm3Runtime: snapshot.lfm3Runtime } : {}),
+  }
 }
 
 function isLfm3Engine(engine: VoiceEngineStatus): boolean {
@@ -332,6 +403,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
   chatUpdatedAt: 0,
   chatSession: false,
   contextProvider: null,
+  lfm3Runtime: null,
   tts: null,
   speaking: false,
   speechText: '',
@@ -350,15 +422,31 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
       // Conversational is the default; only an explicit 'false' turns it off.
       conversation: conversation !== 'false',
       available: true,
-      enabled: snapshot.enabled,
-      runtime: snapshot.runtime ?? RUNTIME_ABSENT,
-      state: snapshot.state,
-      engine: snapshot.engine,
-      models: snapshot.models,
-      shortcut: snapshot.shortcut,
-      standalone: snapshot.standalone === true,
+      ...snapshotFields(snapshot),
       permission: permission.status,
     })
+  },
+
+  detectLfm3Runtime: async () => {
+    if (!hasVoiceBridge()) return
+    set({ lfm3Runtime: await voiceApi.detectLfm3Runtime() })
+    await get().refresh()
+  },
+
+  setLfm3Python: async (path) => {
+    if (!hasVoiceBridge()) return
+    set({ lfm3Runtime: await voiceApi.setLfm3Python(path) })
+    await get().refresh()
+  },
+
+  installLfm3Runtime: async () => {
+    if (!hasVoiceBridge()) return
+    try {
+      set({ lfm3Runtime: await voiceApi.installLfm3Runtime() })
+    } catch {
+      // The error is in the runtime status main sent with the failure.
+    }
+    await get().refresh()
   },
 
   refreshRuntime: async () => {
@@ -409,15 +497,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
       void voiceCapture.release()
     }
     const snapshot = await voiceApi.setEnabled(enabled)
-    set({
-      enabled: snapshot.enabled,
-      runtime: snapshot.runtime ?? get().runtime,
-      state: snapshot.state,
-      engine: snapshot.engine,
-      models: snapshot.models,
-      shortcut: snapshot.shortcut,
-      standalone: snapshot.standalone === true,
-    })
+    set({ ...snapshotFields(snapshot), runtime: snapshot.runtime ?? get().runtime })
   },
 
   setContextProvider: (contextProvider) => set({ contextProvider }),
@@ -546,15 +626,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
   refresh: async () => {
     if (!hasVoiceBridge()) return
     const snapshot = await voiceApi.getSnapshot()
-    set({
-      enabled: snapshot.enabled,
-      runtime: snapshot.runtime ?? RUNTIME_ABSENT,
-      state: snapshot.state,
-      engine: snapshot.engine,
-      models: snapshot.models,
-      shortcut: snapshot.shortcut,
-      standalone: snapshot.standalone === true,
-    })
+    set(snapshotFields(snapshot))
   },
 
   requestPermission: async () => {
@@ -756,6 +828,7 @@ if (hasVoiceBridge()) {
       shortcut: event.shortcut ?? state.shortcut,
       runtime: event.runtime ?? state.runtime,
       standalone: event.standalone ?? state.standalone,
+      lfm3Runtime: event.lfm3Runtime ?? state.lfm3Runtime,
     }))
     if (event.model) {
       useVoiceStore.setState((state) => ({
@@ -763,6 +836,8 @@ if (hasVoiceBridge()) {
       }))
     }
   })
+
+  voiceApi.onLfm3Runtime?.((lfm3Runtime) => useVoiceStore.setState({ lfm3Runtime }))
 
   voiceApi.onRuntimeProgress((event) => {
     useVoiceStore.setState((state) => ({

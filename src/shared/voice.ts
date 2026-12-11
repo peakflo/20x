@@ -248,6 +248,56 @@ export interface VoiceRuntimeStatus {
   error?: string
 }
 
+// ── LFM3 Audio Python runtime ───────────────────────────────
+
+/** Where the LFM3 Python runtime was found. */
+export type VoiceLfm3RuntimeSource =
+  /** The path the user set in Voice settings. */
+  | 'setting'
+  /** The `VOICE_LFM3_PYTHON` environment variable. */
+  | 'env'
+  /** The environment one-click setup creates in the app data directory. */
+  | 'app-data'
+  /** A `lfm3-audio/.venv312` checkout next to the app (development). */
+  | 'dev'
+  /** A `lfm3-audio/.venv312` inside a 20x task workspace. */
+  | 'workspace'
+  /** `~/lfm3-audio/.venv312`. */
+  | 'home'
+
+/**
+ * LFM3 Audio runs in a Python environment with MLX and mlx-vlm, not in the
+ * optional Node speech runtime. 20x looks for one in the usual places and can
+ * create one in the app data directory.
+ */
+export interface VoiceLfm3RuntimeStatus {
+  /** True when a Python with mlx-vlm was found and works. */
+  ready: boolean
+  /** The Python that runs LFM3. Null until one is found. */
+  pythonPath: string | null
+  source: VoiceLfm3RuntimeSource | null
+  pythonVersion: string | null
+  mlxVlmVersion: string | null
+  /** The path stored in settings, even when it does not work. Empty when unset. */
+  customPath: string
+  /** Why no runtime is usable. Null when ready. */
+  error: string | null
+  /** Paths that were checked, for the settings page. */
+  checked: string[]
+  /** Where one-click setup creates the environment. */
+  managedDir: string
+  /** The packages one-click setup installs, e.g. `mlx-vlm==0.8.4`. */
+  packages: string[]
+  /** LFM3 Audio needs an Apple Silicon Mac. */
+  platformSupported: boolean
+  /** One-click setup is running. */
+  installing: boolean
+  /** 0..100 */
+  percent: number
+  /** Tail of the setup log. */
+  log: string
+}
+
 export interface VoiceRuntimeProgressEvent {
   stage: 'starting' | 'installing' | 'complete' | 'error'
   output: string
@@ -333,6 +383,8 @@ export const VOICE_SETTING_KEYS = {
    * the user stored 'false'. See `isVoiceStandaloneActive`.
    */
   standaloneTools: 'voice_lfm3_standalone_tools',
+  /** Python executable that runs LFM3 Audio. Empty: found automatically. */
+  lfm3Python: 'voice_lfm3_python',
   /** Whether each half of the voice settings page shows its extra controls. */
   advancedStt: 'voice_advanced_stt',
   advancedTts: 'voice_advanced_tts',
@@ -402,6 +454,8 @@ export const VOICE_EVENTS = {
   runtimeProgress: 'voice:runtimeProgress',
   /** The LFM3 voice conversation: `VoiceConversationEvent`. */
   conversation: 'voice:conversation',
+  /** The LFM3 Python runtime changed or its setup made progress: `VoiceLfm3RuntimeStatus`. */
+  lfm3Runtime: 'voice:lfm3Runtime',
 } as const
 
 /** One line of the LFM3 voice conversation, as the overlay shows it. */
@@ -458,6 +512,8 @@ export interface VoiceSnapshot extends VoiceStatusEvent {
    * dictating into Mastermind.
    */
   standalone?: boolean
+  /** The LFM3 Python runtime. Present on desktop builds that know LFM3. */
+  lfm3Runtime?: VoiceLfm3RuntimeStatus
 }
 
 /** Microphone access as the operating system reports it. */

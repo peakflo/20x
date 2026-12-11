@@ -2896,6 +2896,33 @@ else:
     return { dir: result.filePaths[0] }
   })
 
+  // The LFM3 Audio Python runtime (voice-lfm3-runtime.ts).
+  ipcMain.handle('voice:lfm3:getRuntime', async () => {
+    if (!voiceSessionManager) return null
+    return voiceSessionManager.refreshLfm3Runtime()
+  })
+
+  ipcMain.handle('voice:lfm3:detectRuntime', async () => {
+    return requireVoice().reloadLfm3Runtime()
+  })
+
+  ipcMain.handle('voice:lfm3:setPython', async (_, payload: { path: string }) => {
+    return requireVoice().setLfm3PythonPath(String(payload?.path ?? ''))
+  })
+
+  ipcMain.handle('voice:lfm3:pickPython', async () => {
+    const result = await dialog.showOpenDialog({
+      title: 'Choose the Python that has mlx-vlm',
+      properties: ['openFile', 'showHiddenFiles', 'treatPackageAsDirectory'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return { path: null }
+    return { path: result.filePaths[0] }
+  })
+
+  ipcMain.handle('voice:lfm3:installRuntime', async () => {
+    return requireVoice().installLfm3Runtime()
+  })
+
   ipcMain.handle('voice:setEndpointSilence', async (_, payload: { seconds: number }) => {
     await requireVoice().setEndpointSilence(Number(payload?.seconds) || 1.2)
     return { success: true }

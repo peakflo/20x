@@ -7,8 +7,8 @@
  */
 
 import { app, globalShortcut, systemPreferences } from 'electron'
-import { dirname, join } from 'path'
-import { existsSync } from 'fs'
+import { join } from 'path'
+import { tmpdir } from 'os'
 import { createId } from '@paralleldrive/cuid2'
 import {
   VOICE_DEFAULT_ENDPOINT_SILENCE,
@@ -32,6 +32,7 @@ import {
   type VoiceUiContext,
   type MicrophonePermission,
   type VoiceRuntimeStatus,
+  type VoiceLfm3RuntimeStatus,
 } from '../../shared/voice'
 import { interpretTranscript } from '../../shared/voice-intent-parser'
 import { VoiceModelManager } from './voice-model-manager'
@@ -60,6 +61,14 @@ import {
   standaloneToolsForModel,
 } from './voice-standalone-tools'
 import { Lfm3WorkerClient, Lfm3WorkerError } from './voice-lfm3-worker-client'
+import {
+  LFM3_RUNTIME_PACKAGES,
+  detectLfm3Runtime,
+  installLfm3Runtime,
+  isLfm3PlatformSupported,
+  lfm3ManagedVenvDir,
+  type Lfm3InstallProgress,
+} from './voice-lfm3-runtime'
 import { VoiceChatMemory } from './voice-lfm3-conversation'
 
 export interface VoiceSessionManagerOptions {
@@ -90,6 +99,12 @@ export interface VoiceSessionManagerOptions {
   standaloneGenerate?: StandaloneGenerate
   /** Injected in tests: builds the persistent LFM3 worker client. */
   createLfm3Client?: (pythonPath: string, modelDir: string) => Lfm3WorkerClient
+  /** The app data directory. Defaults to Electron's `userData`. */
+  userDataDir?: string
+  /** Injected in tests: finds the LFM3 Python runtime (see voice-lfm3-runtime.ts). */
+  detectLfm3Runtime?: (settingPath: string) => Promise<VoiceLfm3RuntimeStatus>
+  /** Injected in tests: one-click setup of the LFM3 Python runtime. Returns the new Python. */
+  installLfm3Runtime?: (onProgress: (progress: Lfm3InstallProgress) => void) => Promise<string>
 }
 
 /** Audio kept for one LFM3 turn: 60 s of 16 kHz 16-bit mono. */
@@ -177,7 +192,12 @@ export class VoiceSessionManager {
   private runtime: VoiceRuntimeStatus = RUNTIME_ABSENT
   private setupPhase: 'model' | null = null
   private readonly runtimeRootDir: string
-  private readonly lfm3PythonPath: string | null
+  /** The Python that runs LFM3, once one that works is found. */
+  private lfm3PythonPath: string | null = null
+  private readonly userDataDir: string
+  private lfm3Runtime: VoiceLfm3RuntimeStatus
+  /** The last detection, so concurrent callers share one. */
+  private lfm3Detecting: Promise<VoiceLfm3RuntimeStatus> | null = null
   /** Directory of the LFM3 checkpoint once it is the active speech model. */
   private lfm3ModelDir: string | null = null
   /** The persistent LFM3 worker while LFM3 Audio is the active model. */
@@ -209,13 +229,24 @@ export class VoiceSessionManager {
         onProgress: (state) => this.onModelProgress(state),
       })
     this.runtimeRootDir = options.runtimeRootDir ?? join(app.getPath('userData'), 'voice-runtime')
-    const appPath = typeof app.getAppPath === 'function' ? app.getAppPath() : null
-    const devPython = appPath ? join(dirname(appPath), 'lfm3-audio', '.venv312', 'bin', 'python') : null
-    this.lfm3PythonPath =
-      process.env.VOICE_LFM3_PYTHON || (devPython && existsSync(devPython) ? devPython : null)
+    this.userDataDir = options.userDataDir ?? safeUserDataDir()
+    this.lfm3Runtime = {
+      ready: false,
+      pythonPath: null,
+      source: null,
+      pythonVersion: null,
+      mlxVlmVersion: null,
+      customPath: '',
+      error: null,
+      checked: [],
+      managedDir: lfm3ManagedVenvDir(this.userDataDir),
+      packages: LFM3_RUNTIME_PACKAGES,
+      platformSupported: isLfm3PlatformSupported(),
+      installing: false,
+      percent: 0,
+      log: '',
+    }
     this.worker = options.worker ?? new VoiceWorkerClient()
-    // Injected workers in tests and embedders may not expose the optional MLX path setter.
-    this.worker.setLfm3PythonPath?.(this.lfm3PythonPath)
     this.actions = new VoiceActionService({
       db: options.db,
       agents: options.agents,
@@ -312,8 +343,15 @@ export class VoiceSessionManager {
     const resolved = await this.resolveModel()
     if (resolved?.family === 'lfm3-audio-mlx') {
       this.lfm3ModelDir = resolved.dir
+      // The Python runtime is looked for every time LFM3 is prepared, unless
+      // one already works: a runtime set up or chosen since the last look is
+      // picked up without a restart.
+      if (!this.lfm3PythonPath) await this.refreshLfm3Runtime()
       if (!this.lfm3PythonPath) {
-        this.engine = { state: 'engine_missing', message: 'LFM3 needs the MLX Python runtime on Apple Silicon.' }
+        this.engine = {
+          state: 'engine_missing',
+          message: this.lfm3Runtime.error ?? 'LFM3 needs its Python runtime. Set it up in Voice settings.',
+        }
         this.setState('model_needed')
         void this.broadcastStatus()
         return
@@ -1222,6 +1260,133 @@ export class VoiceSessionManager {
     this.options.notify(VOICE_EVENTS.conversation, this.getConversation())
   }
 
+  // ── LFM3 Python runtime ───────────────────────────────────
+
+  getLfm3Runtime(): VoiceLfm3RuntimeStatus {
+    return this.lfm3Runtime
+  }
+
+  /**
+   * Looks for a working LFM3 Python (settings, `VOICE_LFM3_PYTHON`, the app
+   * data directory, development layouts) and points the workers at it.
+   */
+  async refreshLfm3Runtime(): Promise<VoiceLfm3RuntimeStatus> {
+    if (this.lfm3Runtime.installing) return this.lfm3Runtime
+    if (!this.lfm3Detecting) {
+      const settingPath = this.options.db.getSetting(VOICE_SETTING_KEYS.lfm3Python) ?? ''
+      const detect =
+        this.options.detectLfm3Runtime ??
+        ((path: string) =>
+          detectLfm3Runtime({
+            settingPath: path,
+            envPath: process.env.VOICE_LFM3_PYTHON,
+            userDataDir: this.userDataDir,
+            appPath: typeof app?.getAppPath === 'function' ? app.getAppPath() : null,
+          }))
+      this.lfm3Detecting = detect(settingPath)
+        .catch((err): VoiceLfm3RuntimeStatus => ({
+          ...this.lfm3Runtime,
+          ready: false,
+          pythonPath: null,
+          error: err instanceof Error ? err.message : String(err),
+        }))
+        .finally(() => {
+          this.lfm3Detecting = null
+        })
+    }
+    const status = await this.lfm3Detecting
+    this.applyLfm3Runtime(status)
+    return this.lfm3Runtime
+  }
+
+  private applyLfm3Runtime(status: VoiceLfm3RuntimeStatus): void {
+    const pythonPath = status.ready ? status.pythonPath : null
+    const previousError = this.lfm3Runtime.error
+    this.lfm3Runtime = { ...status, installing: false, percent: 0, log: this.lfm3Runtime.log }
+    if (pythonPath && pythonPath !== this.lfm3PythonPath) {
+      console.log(`[voice] LFM3 Python runtime: ${pythonPath} (${status.source}, mlx-vlm ${status.mlxVlmVersion})`)
+    } else if (!pythonPath && (this.lfm3PythonPath || status.error !== previousError)) {
+      console.warn(
+        `[voice] LFM3 Python runtime not found: ${status.error ?? 'unknown reason'} Checked: ${status.checked.join(', ') || 'nothing'}`
+      )
+    }
+    if (pythonPath !== this.lfm3PythonPath) {
+      this.lfm3PythonPath = pythonPath
+      if (!pythonPath) this.stopLfm3()
+    }
+    // Injected workers in tests and embedders may not expose the optional MLX path setter.
+    this.worker.setLfm3PythonPath?.(this.lfm3PythonPath)
+    this.options.notify(VOICE_EVENTS.lfm3Runtime, this.lfm3Runtime)
+  }
+
+  /** Stores the Python the user chose ('' = find it automatically) and loads LFM3 with it. */
+  async setLfm3PythonPath(path: string): Promise<VoiceLfm3RuntimeStatus> {
+    this.options.db.setSetting(VOICE_SETTING_KEYS.lfm3Python, path.trim())
+    return this.reloadLfm3Runtime()
+  }
+
+  /** "Detect again": looks for the runtime and, when LFM3 is selected, loads it. */
+  async reloadLfm3Runtime(): Promise<VoiceLfm3RuntimeStatus> {
+    this.lfm3PythonPath = null
+    await this.refreshLfm3Runtime()
+    await this.reprepareForLfm3()
+    return this.lfm3Runtime
+  }
+
+  /** With LFM3 selected and voice on, loads the model with the current runtime and tells the renderer. */
+  private async reprepareForLfm3(): Promise<void> {
+    if (this.isEnabled() && isLfm3VoiceModelId(this.activeModelId())) {
+      this.worker.unload()
+      await this.prepareEngine()
+    }
+    await this.broadcastStatus()
+  }
+
+  /**
+   * One-click setup: creates `<userData>/lfm3-runtime/venv` with the pinned
+   * mlx-vlm, then loads LFM3 with it. Progress goes out as
+   * `VOICE_EVENTS.lfm3Runtime`.
+   */
+  async installLfm3Runtime(): Promise<VoiceLfm3RuntimeStatus> {
+    if (this.lfm3Runtime.installing) return this.lfm3Runtime
+    const emit = (patch: Partial<VoiceLfm3RuntimeStatus>): void => {
+      this.lfm3Runtime = { ...this.lfm3Runtime, ...patch }
+      this.options.notify(VOICE_EVENTS.lfm3Runtime, this.lfm3Runtime)
+    }
+    emit({ installing: true, percent: 0, log: '', error: null })
+    const install =
+      this.options.installLfm3Runtime ??
+      ((onProgress: (progress: Lfm3InstallProgress) => void) => installLfm3Runtime(this.userDataDir, onProgress))
+    let lastEmit = 0
+    try {
+      await install((progress) => {
+        const log = `${this.lfm3Runtime.log}${progress.output}`.slice(-4000)
+        const percent = progress.percent >= 0 ? progress.percent : this.lfm3Runtime.percent
+        this.lfm3Runtime = { ...this.lfm3Runtime, log, percent }
+        // pip prints a lot; the renderer needs a few updates a second at most.
+        const now = Date.now()
+        if (now - lastEmit > 200 || progress.percent >= 100) {
+          lastEmit = now
+          this.options.notify(VOICE_EVENTS.lfm3Runtime, this.lfm3Runtime)
+        }
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      console.warn('[voice] LFM3 runtime setup failed:', message)
+      emit({ installing: false, error: message, log: `${this.lfm3Runtime.log}${message}\n`.slice(-4000) })
+      throw err
+    }
+    this.lfm3Runtime = { ...this.lfm3Runtime, installing: false }
+    // Automatic detection finds the new environment. A stored path that does
+    // not work would hide it, so it is cleared.
+    const stored = this.options.db.getSetting(VOICE_SETTING_KEYS.lfm3Python) ?? ''
+    if (stored && stored !== this.lfm3Runtime.pythonPath) {
+      const probe = await this.refreshLfm3Runtime()
+      if (probe.source !== 'setting') this.options.db.setSetting(VOICE_SETTING_KEYS.lfm3Python, '')
+    }
+    return this.reloadLfm3Runtime()
+  }
+
   // ── Optional runtime ──────────────────────────────────────
 
   getRuntime(): VoiceRuntimeStatus {
@@ -1528,11 +1693,22 @@ export class VoiceSessionManager {
       partial: this.partial,
       final: this.final,
       standalone: this.isStandaloneMode(),
+      lfm3Runtime: this.lfm3Runtime,
     }
   }
 
   private async broadcastStatus(): Promise<void> {
     this.options.notify(VOICE_EVENTS.status, await this.snapshot())
+  }
+}
+
+/** Electron's app data directory; a temporary one where there is no Electron app (tests). */
+function safeUserDataDir(): string {
+  try {
+    const dir = typeof app?.getPath === 'function' ? app.getPath('userData') : ''
+    return dir || tmpdir()
+  } catch {
+    return tmpdir()
   }
 }
 

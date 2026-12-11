@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { VoiceSettings } from './VoiceSettings'
 import { useVoiceStore } from '@/stores/voice-store'
 import type { VoiceTtsSnapshot } from '@shared/voice-tts'
@@ -33,6 +33,7 @@ vi.mock('@/lib/ipc-client', () => {
     voiceApi: {
       ...listeners,
       pickModelDir: vi.fn(async () => ({ dir: null })),
+      getLfm3Runtime: vi.fn(async () => null),
       setEndpointSilence: vi.fn(async () => ({ success: true })),
     },
     voiceTtsApi: { ...listeners, getSnapshot: vi.fn(async () => null) },
@@ -236,5 +237,82 @@ describe('Settings → Voice', () => {
     render(<VoiceSettings />)
     expect(screen.getByTestId('voice-standalone-needs-lfm3')).toBeInTheDocument()
     expect(screen.getByTestId('voice-standalone-tools-switch')).toBeDisabled()
+  })
+
+  /**
+   * The reported bug: LFM3 "In use", "On: the top-right microphone talks to
+   * LFM3", and no microphone. The page must say what is missing, next to the
+   * model, with a way to fix it.
+   */
+  describe('LFM3 selected without its Python runtime', () => {
+    const lfm3Model = {
+      id: 'lfm3-audio-2b-mlx-4bit',
+      label: 'LFM3 Audio 2B — Apple Silicon',
+      description: 'Unified speech input and speech output.',
+      license: 'LFM Open License v1.0',
+      licenseUrl: 'https://example.invalid',
+      languages: ['en'],
+      installed: true,
+      active: true,
+      installing: false,
+      progress: 0,
+      sizeBytes: 1_800_000_000,
+      downloadable: true,
+    }
+    const missing = {
+      ready: false,
+      pythonPath: null,
+      source: null,
+      pythonVersion: null,
+      mlxVlmVersion: null,
+      customPath: '',
+      error: 'LFM3 needs its Python runtime (Python 3.12 with mlx-vlm).',
+      checked: [],
+      managedDir: '/data/lfm3-runtime/venv',
+      packages: ['mlx-vlm==0.8.4'],
+      platformSupported: true,
+      installing: false,
+      percent: 0,
+      log: '',
+    }
+
+    it('explains the missing runtime beside the model and offers setup', () => {
+      useVoiceStore.setState({
+        models: [lfm3Model],
+        standalone: true,
+        engine: { state: 'engine_missing', message: missing.error },
+        lfm3Runtime: missing,
+      })
+      render(<VoiceSettings />)
+
+      const card = screen.getByTestId('voice-model-lfm3-audio-2b-mlx-4bit')
+      expect(within(card).getByTestId('voice-lfm3-runtime-missing')).toHaveTextContent('LFM3 needs its Python runtime')
+      expect(within(card).getByTestId('voice-lfm3-runtime-install')).toHaveTextContent('Set up LFM3 runtime')
+      expect(within(card).getByTestId('voice-lfm3-python-input')).toBeInTheDocument()
+      // No more "On: the top-right microphone talks to LFM3" while it cannot.
+      expect(screen.queryByTestId('voice-standalone-active')).not.toBeInTheDocument()
+      expect(screen.getByTestId('voice-standalone-needs-runtime')).toBeInTheDocument()
+    })
+
+    it('shows where the runtime is once it is found', () => {
+      useVoiceStore.setState({
+        models: [lfm3Model],
+        standalone: true,
+        engine: { state: 'ready', modelId: lfm3Model.id, engine: 'lfm3-audio-mlx' },
+        lfm3Runtime: {
+          ...missing,
+          ready: true,
+          error: null,
+          pythonPath: '/data/lfm3-runtime/venv/bin/python',
+          source: 'app-data',
+          pythonVersion: '3.12.8',
+          mlxVlmVersion: '0.8.4',
+        },
+      })
+      render(<VoiceSettings />)
+
+      expect(screen.getByTestId('voice-lfm3-runtime-ready')).toHaveTextContent('/data/lfm3-runtime/venv/bin/python')
+      expect(screen.getByTestId('voice-standalone-active')).toBeInTheDocument()
+    })
   })
 })

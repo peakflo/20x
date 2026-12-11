@@ -745,6 +745,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setCustomModelDir: (dir: string): Promise<unknown> =>
       ipcRenderer.invoke('voice:setCustomModelDir', { dir }),
     pickModelDir: (): Promise<{ dir: string | null }> => ipcRenderer.invoke('voice:pickModelDir'),
+    getLfm3Runtime: (): Promise<unknown> => ipcRenderer.invoke('voice:lfm3:getRuntime'),
+    detectLfm3Runtime: (): Promise<unknown> => ipcRenderer.invoke('voice:lfm3:detectRuntime'),
+    setLfm3Python: (path: string): Promise<unknown> => ipcRenderer.invoke('voice:lfm3:setPython', { path }),
+    pickLfm3Python: (): Promise<{ path: string | null }> => ipcRenderer.invoke('voice:lfm3:pickPython'),
+    installLfm3Runtime: (): Promise<unknown> => ipcRenderer.invoke('voice:lfm3:installRuntime'),
+    onLfm3Runtime: (callback: (data: unknown) => void): (() => void) => {
+      const handler = (_: unknown, d: unknown): void => callback(d)
+      ipcRenderer.on('voice:lfm3Runtime', handler)
+      return () => ipcRenderer.removeListener('voice:lfm3Runtime', handler)
+    },
     setEndpointSilence: (seconds: number): Promise<unknown> =>
       ipcRenderer.invoke('voice:setEndpointSilence', { seconds }),
     setShortcut: (accelerator: string): Promise<unknown> =>

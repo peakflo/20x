@@ -8,7 +8,8 @@ vi.mock('@/lib/voice-capture', () => ({
   },
 }))
 
-const { useVoiceStore, selectVoiceReady, selectVoiceSetupComplete } = await import('./voice-store')
+const { useVoiceStore, selectVoiceReady, selectVoiceSetupComplete, selectVoiceMicAvailability, selectLfm3Problem } =
+  await import('./voice-store')
 const { voiceCapture } = await import('@/lib/voice-capture')
 
 // The store subscribes once when the module loads. Capture those callbacks now,
@@ -295,5 +296,68 @@ describe('voice store — LFM3 without the optional Node runtime', () => {
     expect(selectVoiceReady({ available: true, enabled: true, runtime: noRuntime, engine: sherpa })).toBe(false)
     expect(selectVoiceSetupComplete({ runtime: noRuntime, models: [], engine: sherpa })).toBe(false)
     expect(selectVoiceReady({ available: true, enabled: false, runtime: noRuntime, engine: lfm3Ready })).toBe(false)
+  })
+})
+
+/**
+ * The reported bug: Settings showed LFM3 Audio "In use" and voice on, and the
+ * top bar had no microphone at all. LFM3's Python runtime was not found, so the
+ * engine was `engine_missing` and `selectVoiceReady` hid every voice control.
+ */
+describe('top-bar microphone availability', () => {
+  const runtime = { installed: true, version: '1.13.4', modulePath: '/x', sizeBytes: 0 }
+  const lfm3Model = {
+    id: 'lfm3-audio-2b-mlx-4bit',
+    active: true,
+    installed: true,
+  } as unknown as import('@shared/voice').VoiceModelState
+  const sherpaModel = { ...lfm3Model, id: 'sherpa-streaming-zipformer-en' }
+  const runtimeMissing = {
+    state: 'engine_missing' as const,
+    message: 'LFM3 needs its Python runtime (Python 3.12 with mlx-vlm).',
+  }
+  const lfm3Ready = { state: 'ready' as const, modelId: 'lfm3-audio-2b-mlx-4bit', engine: 'lfm3-audio-mlx' }
+
+  it('is ready when LFM3 is loaded', () => {
+    expect(
+      selectVoiceMicAvailability({ available: true, enabled: true, runtime, engine: lfm3Ready, models: [lfm3Model] })
+    ).toBe('ready')
+  })
+
+  it('stays visible as "needs setup" when LFM3 is selected but its runtime is missing', () => {
+    const state = { available: true, enabled: true, runtime, engine: runtimeMissing, models: [lfm3Model] }
+    expect(selectVoiceReady(state)).toBe(false)
+    expect(selectVoiceMicAvailability(state)).toBe('setup')
+  })
+
+  it('is hidden while voice is off, whatever the model', () => {
+    expect(
+      selectVoiceMicAvailability({ available: true, enabled: false, runtime, engine: runtimeMissing, models: [lfm3Model] })
+    ).toBe('hidden')
+    expect(
+      selectVoiceMicAvailability({ available: false, enabled: true, runtime, engine: runtimeMissing, models: [lfm3Model] })
+    ).toBe('hidden')
+  })
+
+  it('keeps the old rule for the other models: hidden until the engine is ready', () => {
+    const missing = { state: 'model_missing' as const, message: 'No speech model is installed yet.' }
+    expect(
+      selectVoiceMicAvailability({ available: true, enabled: true, runtime, engine: missing, models: [sherpaModel] })
+    ).toBe('hidden')
+  })
+
+  it('explains why the LFM3 microphone cannot start', () => {
+    const notReady = { ready: false, installing: false } as unknown as import('@shared/voice').VoiceLfm3RuntimeStatus
+    expect(selectLfm3Problem({ engine: runtimeMissing, lfm3Runtime: notReady })).toMatch(/Python runtime/)
+    expect(selectLfm3Problem({ engine: runtimeMissing, lfm3Runtime: { ...notReady, installing: true } })).toMatch(
+      /being set up/
+    )
+  })
+
+  it('mirrors the runtime main sends with a status event, so no restart is needed', () => {
+    const ready = { ready: true, pythonPath: '/venv/bin/python' } as unknown as import('@shared/voice').VoiceLfm3RuntimeStatus
+    onStatus({ engine: lfm3Ready, lfm3Runtime: ready, models: [lfm3Model], enabled: true })
+    expect(useVoiceStore.getState().lfm3Runtime).toEqual(ready)
+    expect(selectVoiceMicAvailability({ ...useVoiceStore.getState(), runtime })).toBe('ready')
   })
 })

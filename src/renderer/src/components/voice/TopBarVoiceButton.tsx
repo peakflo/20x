@@ -1,7 +1,10 @@
 import { useCallback } from 'react'
+import { Mic } from 'lucide-react'
 import { VoiceMicButton } from './VoiceMicButton'
+import { Button } from '@/components/ui/Button'
 import { useUIStore } from '@/stores/ui-store'
-import { useVoiceStore } from '@/stores/voice-store'
+import { selectLfm3Problem, selectVoiceMicAvailability, useVoiceStore } from '@/stores/voice-store'
+import { SettingsTab } from '@/types'
 import { MASTERMIND_COMPOSER_KEY } from '@/lib/voice-dictation-target'
 
 export { MASTERMIND_COMPOSER_KEY } from '@/lib/voice-dictation-target'
@@ -19,7 +22,9 @@ export { MASTERMIND_COMPOSER_KEY } from '@/lib/voice-dictation-target'
  * can edit and send, rather than into something hidden.
  *
  * It hides itself when voice is unavailable or switched off, like every other
- * voice control.
+ * voice control. With LFM3 Audio selected but not able to run yet (its Python
+ * runtime is missing), it stays in the bar, marked, and opens Voice settings:
+ * hiding it there left the user with no clue why the microphone was gone.
  */
 export function TopBarVoiceButton(): React.JSX.Element | null {
   const setShowOrchestrator = useUIStore((s) => s.setShowOrchestrator)
@@ -29,9 +34,37 @@ export function TopBarVoiceButton(): React.JSX.Element | null {
   // tool loop (task tools, spoken reply) instead of dictating to Mastermind.
   const standalone = useVoiceStore((s) => s.standalone)
 
+  const availability = useVoiceStore(selectVoiceMicAvailability)
+  const lfm3Problem = useVoiceStore(selectLfm3Problem)
+  const setSettingsTab = useUIStore((s) => s.setSettingsTab)
+  const openSettings = useUIStore((s) => s.openSettings)
+
   const revealComposer = useCallback(() => {
     setShowOrchestrator(true)
   }, [setShowOrchestrator])
+
+  if (availability === 'hidden') return null
+
+  if (availability === 'setup') {
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        onClick={() => {
+          setSettingsTab(SettingsTab.VOICE)
+          openSettings()
+        }}
+        className="relative h-7 w-7 shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
+        title={`${lfm3Problem} Click to set it up in Voice settings.`}
+        aria-label="LFM3 needs setup. Open Voice settings."
+        data-testid="voice-mic-setup"
+      >
+        <Mic className="h-4 w-4" />
+        <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-yellow-500" aria-hidden />
+      </Button>
+    )
+  }
 
   if (standalone) {
     return (

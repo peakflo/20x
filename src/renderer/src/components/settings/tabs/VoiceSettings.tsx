@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/Input'
 import { settingsApi, voiceApi } from '@/lib/ipc-client'
 import { selectVoiceSetupComplete, useVoiceStore } from '@/stores/voice-store'
 import { VoiceRuntimeRow } from '@/components/voice/VoiceRuntimeRow'
+import { Lfm3RuntimeRow } from '@/components/voice/Lfm3RuntimeRow'
 import { AdvancedDisclosure } from '../AdvancedDisclosure'
 import { SpokenAnswerSettings } from './SpokenAnswerSettings'
 import {
@@ -63,6 +64,7 @@ export function VoiceSettings() {
   const setShortcut = useVoiceStore((s) => s.setShortcut)
   const standaloneActive = useVoiceStore((s) => s.standalone)
   const setStandaloneToolsSetting = useVoiceStore((s) => s.setStandaloneTools)
+  const lfm3Runtime = useVoiceStore((s) => s.lfm3Runtime)
 
   const conversation = useVoiceStore((s) => s.conversation)
   const setConversation = useVoiceStore((s) => s.setConversation)
@@ -116,6 +118,8 @@ export function VoiceSettings() {
   }
 
   const lfm3Active = models.some((m) => m.active && m.installed && isLfm3VoiceModelId(m.id))
+  // LFM3 is selected but cannot run: say so instead of claiming the mic talks to it.
+  const lfm3NeedsRuntime = lfm3Active && lfm3Runtime !== null && !lfm3Runtime.ready
 
   // Say what is wrong, and nothing when nothing is wrong.
   const listeningProblem =
@@ -166,7 +170,13 @@ export function VoiceSettings() {
               It never starts or messages a coding agent, and changes still ask for a confirmation. With “Keep
               talking” on, the microphone reopens after each reply. Microphones inside message boxes keep dictating.
             </p>
-            {lfm3Active && standaloneActive && (
+            {lfm3NeedsRuntime && standaloneActive && (
+              <p className="text-xs text-yellow-500" data-testid="voice-standalone-needs-runtime">
+                LFM3 needs its Python runtime before the top-right microphone can talk to it. Set it up in the LFM3 Audio
+                model below.
+              </p>
+            )}
+            {lfm3Active && !lfm3NeedsRuntime && standaloneActive && (
               <p className="text-xs text-primary" data-testid="voice-standalone-active">
                 On: the top-right microphone talks to LFM3. Chat, ask questions or manage tasks.
               </p>
@@ -243,6 +253,7 @@ export function VoiceSettings() {
                       <p className="mt-1 text-xs text-yellow-500">The checksum for this model is not recorded yet.</p>
                     )}
                     {model.error && <p className="mt-1 text-xs text-red-400">{model.error}</p>}
+                    {isLfm3VoiceModelId(model.id) && model.installed && <Lfm3RuntimeRow />}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">

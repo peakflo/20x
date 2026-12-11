@@ -63,6 +63,7 @@ import type {
   VoiceConversationEvent,
   VoiceModelState,
   VoiceRuntimeProgressEvent,
+  VoiceLfm3RuntimeStatus,
   VoiceRuntimeStatus,
   VoiceSnapshot,
   VoiceStateEvent,
@@ -669,6 +670,13 @@ interface ElectronAPI {
     removeAllModels: () => Promise<{ success: boolean }>
     setCustomModelDir: (dir: string) => Promise<VoiceSnapshot>
     pickModelDir: () => Promise<{ dir: string | null }>
+    /** The LFM3 Audio Python runtime. Null without voice. */
+    getLfm3Runtime: () => Promise<VoiceLfm3RuntimeStatus | null>
+    detectLfm3Runtime: () => Promise<VoiceLfm3RuntimeStatus>
+    setLfm3Python: (path: string) => Promise<VoiceLfm3RuntimeStatus>
+    pickLfm3Python: () => Promise<{ path: string | null }>
+    installLfm3Runtime: () => Promise<VoiceLfm3RuntimeStatus>
+    onLfm3Runtime: (callback: (event: VoiceLfm3RuntimeStatus) => void) => () => void
     setEndpointSilence: (seconds: number) => Promise<{ success: boolean }>
     setShortcut: (accelerator: string) => Promise<VoiceSnapshot>
     expectAnswer: (turnId: string, taskId?: string) => Promise<void>

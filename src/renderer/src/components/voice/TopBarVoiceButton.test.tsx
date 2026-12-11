@@ -331,4 +331,63 @@ describe('TopBarVoiceButton', () => {
       expect(startTurn).toHaveBeenLastCalledWith('dictation')
     })
   })
+
+  /**
+   * The reported bug: LFM3 Audio "In use", voice on, and no microphone in the
+   * top bar, because LFM3's Python runtime was not found.
+   */
+  describe('LFM3 selected but its Python runtime is missing', () => {
+    const lfm3Model = { id: 'lfm3-audio-2b-mlx-4bit', active: true, installed: true } as never
+
+    beforeEach(() => {
+      useVoiceStore.setState({
+        engine: { state: 'engine_missing', message: 'LFM3 needs its Python runtime.' },
+        models: [lfm3Model],
+        standalone: true,
+        lfm3Runtime: { ready: false, installing: false } as never,
+      })
+      useUIStore.setState({ activeModal: null })
+    })
+
+    it('keeps a microphone in the bar that explains what is missing', async () => {
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      expect(screen.queryByTestId('voice-mic-button')).not.toBeInTheDocument()
+      const setup = screen.getByTestId('voice-mic-setup')
+      expect(setup.getAttribute('title')).toMatch(/Python runtime/)
+    })
+
+    it('opens Voice settings when clicked', async () => {
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      fireEvent.click(screen.getByTestId('voice-mic-setup'))
+      expect(useUIStore.getState().activeModal).toBe('settings')
+      expect(useUIStore.getState().settingsTab).toBe('voice')
+    })
+
+    it('becomes the real LFM3 microphone as soon as LFM3 is ready, with no restart', async () => {
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      act(() => {
+        useVoiceStore.setState({
+          engine: { state: 'ready', modelId: 'lfm3-audio-2b-mlx-4bit', engine: 'lfm3-audio-mlx' },
+          lfm3Runtime: { ready: true, installing: false } as never,
+        })
+      })
+      expect(screen.queryByTestId('voice-mic-setup')).not.toBeInTheDocument()
+      expect(screen.getByTestId('voice-mic-button').getAttribute('title')).toMatch(/Talk to LFM3/)
+    })
+
+    it('shows nothing while voice is switched off', async () => {
+      useVoiceStore.setState({ enabled: false })
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      expect(screen.queryByTestId('voice-mic-setup')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('voice-mic-button')).not.toBeInTheDocument()
+    })
+  })
 })

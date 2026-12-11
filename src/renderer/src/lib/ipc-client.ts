@@ -27,6 +27,7 @@ import type {
   VoiceConversationEvent,
   VoiceModelState,
   VoiceRuntimeProgressEvent,
+  VoiceLfm3RuntimeStatus,
   VoiceRuntimeStatus,
   VoiceSnapshot,
   VoiceStateEvent,
@@ -957,6 +958,14 @@ export const voiceApi = {
   removeAllModels: (): Promise<{ success: boolean }> => window.electronAPI.voice.removeAllModels(),
   setCustomModelDir: (dir: string): Promise<VoiceSnapshot> => window.electronAPI.voice.setCustomModelDir(dir),
   pickModelDir: (): Promise<{ dir: string | null }> => window.electronAPI.voice.pickModelDir(),
+  getLfm3Runtime: (): Promise<VoiceLfm3RuntimeStatus | null> =>
+    window.electronAPI?.voice?.getLfm3Runtime?.() ?? Promise.resolve(null),
+  detectLfm3Runtime: (): Promise<VoiceLfm3RuntimeStatus> => window.electronAPI.voice.detectLfm3Runtime(),
+  setLfm3Python: (path: string): Promise<VoiceLfm3RuntimeStatus> => window.electronAPI.voice.setLfm3Python(path),
+  pickLfm3Python: (): Promise<{ path: string | null }> => window.electronAPI.voice.pickLfm3Python(),
+  installLfm3Runtime: (): Promise<VoiceLfm3RuntimeStatus> => window.electronAPI.voice.installLfm3Runtime(),
+  onLfm3Runtime: (callback: (event: VoiceLfm3RuntimeStatus) => void): (() => void) =>
+    window.electronAPI?.voice?.onLfm3Runtime?.(callback) ?? (() => undefined),
   setEndpointSilence: (seconds: number): Promise<{ success: boolean }> =>
     window.electronAPI.voice.setEndpointSilence(seconds),
   setShortcut: (accelerator: string): Promise<VoiceSnapshot> => window.electronAPI.voice.setShortcut(accelerator),
