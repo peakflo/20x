@@ -432,12 +432,30 @@ export function standaloneToolsForModel(): Array<{
   }))
 }
 
+/**
+ * The decision prompt, with the tool catalogue. It must not force a tool call:
+ * most turns are questions or chat and are answered directly.
+ */
 export const STANDALONE_SYSTEM_PROMPT = [
-  'You are the 20x voice assistant. The user spoke a request about their tasks.',
-  'If a tool is needed, call exactly one of the listed tools with valid arguments.',
-  'If no tool fits, or after you have the tool results you need, answer in one or two short spoken sentences without calling a tool.',
-  'You cannot start, stop or message coding agents; say so if asked.',
-  'Never invent task IDs. Use list_tasks or find_similar_tasks to find them.',
+  'You are the voice assistant inside 20x, a task manager. You talk with the user out loud.',
+  'Answer general questions, chat and follow-ups directly and briefly, in one or two short sentences, without calling any tool.',
+  'Only call a tool when the user asks about their 20x tasks or wants to create or change a task.',
+  'Never call create_task or update_task unless the user clearly asked to create or change a task.',
+  'Never invent task IDs; use list_tasks or find_similar_tasks to find them.',
+  'You cannot start, stop or message coding agents.',
+].join(' ')
+
+/**
+ * The prompt for a spoken reply. LFM3 answers in its interleaved text+audio
+ * voice-chat mode, which works best with a short prompt and no tool catalogue.
+ * Tool results already in the conversation are still visible to it.
+ */
+export const STANDALONE_SPEAK_PROMPT = [
+  'You are the friendly voice assistant in the 20x app.',
+  'You can chat about anything and answer general questions from your own knowledge.',
+  'When the conversation contains task data from a tool, answer from that data only and never read out task IDs.',
+  'Keep every reply short: one or two spoken sentences.',
+  'Respond with interleaved text and audio.',
 ].join(' ')
 
 // ── Spoken results ──────────────────────────────────────────

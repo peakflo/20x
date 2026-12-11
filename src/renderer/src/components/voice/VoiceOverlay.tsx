@@ -1,10 +1,14 @@
-import { useEffect } from 'react'
-import { AlertTriangle, Check, Mic, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { AlertTriangle, Check, Mic, RotateCcw, X } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { selectVoiceReady, useVoiceStore } from '@/stores/voice-store'
-import type { VoiceCandidate } from '@shared/voice'
+import type { VoiceCandidate, VoiceConversationEntry, VoiceTurnLatency } from '@shared/voice'
 
 const RESULT_VISIBLE_MS = 6000
+/** The LFM3 conversation stays on screen this long after the last change. */
+export const CHAT_VISIBLE_MS = 20000
+/** Lines of the conversation shown at once. */
+const CHAT_LINES = 6
 
 /**
  * The in-app voice surface (design §5.3 and §5.5):
@@ -58,6 +62,20 @@ export function VoiceOverlay() {
     return () => clearTimeout(timer)
   }, [result, clearResult])
 
+  const standalone = useVoiceStore((s) => s.standalone)
+  const chat = useVoiceStore((s) => s.chat)
+  const chatUpdatedAt = useVoiceStore((s) => s.chatUpdatedAt)
+  const chatSession = useVoiceStore((s) => s.chatSession)
+  const [, rerender] = useState(0)
+  // Hide the conversation after a quiet spell, without a store change.
+  useEffect(() => {
+    if (!chatUpdatedAt) return undefined
+    const left = chatUpdatedAt + CHAT_VISIBLE_MS - Date.now()
+    if (left <= 0) return undefined
+    const timer = setTimeout(() => rerender((n) => n + 1), left + 50)
+    return () => clearTimeout(timer)
+  }, [chatUpdatedAt])
+
   if (!ready) return null
 
   const listening = state === 'listening'
@@ -70,13 +88,19 @@ export function VoiceOverlay() {
     mode === 'command' && (state === 'executing' || (transcribing && Boolean(final)))
   const loudness = Math.min(Math.max(level, 0), 1)
   const showBubble = listening || transcribing || working || Boolean(partial)
-  if (!showBubble && !confirmation && !result) return null
+  const showChat =
+    standalone &&
+    chat.entries.length > 0 &&
+    (chatSession || speaking || listening || transcribing || working || Date.now() - chatUpdatedAt < CHAT_VISIBLE_MS)
+  if (!showBubble && !confirmation && !result && !showChat) return null
 
   return (
     <div
       className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex flex-col items-center gap-2 px-4"
       data-testid="voice-overlay"
     >
+      {showChat && <VoiceChatPanel entries={chat.entries} latency={chat.latency} />}
+
       {showBubble && (
         <div className="pointer-events-auto flex max-w-xl items-center gap-3 rounded-2xl border border-border bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur">
           {/* The halo follows the voice in both light and size. The size was
@@ -101,7 +125,13 @@ export function VoiceOverlay() {
               {/* One word for one state. "Listening — pause to send" read as
                   an instruction to do something, when it only described what
                   happens next by itself. */}
-              {working ? 'Working on it' : transcribing ? 'Writing the words' : 'Listening'}
+              {working
+                ? standalone
+                  ? 'LFM3 is thinking'
+                  : 'Working on it'
+                : transcribing
+                  ? 'Writing the words'
+                  : 'Listening'}
             </p>
             {/* Only the words being spoken now. A sentence that was already
                 sent is in the transcript above, and repeating it here says
@@ -196,6 +226,103 @@ export function VoiceOverlay() {
       )}
     </div>
   )
+}
+
+/**
+ * The LFM3 voice conversation: what the user said and what LFM3 answered,
+ * newest last, with the timings of the last turn.
+ */
+function VoiceChatPanel({ entries, latency }: { entries: VoiceConversationEntry[]; latency?: VoiceTurnLatency }) {
+  const clearChat = useVoiceStore((s) => s.clearChat)
+  const closeChat = useVoiceStore((s) => s.closeChat)
+  const cancel = useVoiceStore((s) => s.cancel)
+  const end = useRef<HTMLDivElement>(null)
+  const shown = entries.slice(-CHAT_LINES)
+  useEffect(() => {
+    end.current?.scrollIntoView?.({ block: 'end' })
+  }, [shown.length, shown[shown.length - 1]?.text])
+
+  return (
+    <div
+      className="pointer-events-auto w-full max-w-xl rounded-2xl border border-border bg-card/95 p-3 shadow-lg backdrop-blur"
+      data-testid="voice-chat"
+      aria-label="Conversation with LFM3"
+    >
+      <div className="mb-2 flex items-center gap-2">
+        <p className="text-[11px] uppercase tracking-wide text-muted-foreground">LFM3 conversation</p>
+        {latency && (
+          <p className="text-[11px] text-muted-foreground" data-testid="voice-chat-latency">
+            {/* A confirmed step has no speech to recognise. */}
+            {latency.asrMs > 0 ? `· heard in ${seconds(latency.asrMs)}` : ''}
+            {latency.firstAudioMs !== null ? ` · first audio ${seconds(latency.firstAudioMs)}` : ''} · done{' '}
+            {seconds(latency.totalMs)}
+          </p>
+        )}
+        <div className="ml-auto flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 rounded-full text-muted-foreground hover:text-foreground"
+            onClick={() => void clearChat()}
+            title="New conversation. LFM3 forgets what was said."
+            aria-label="New conversation"
+            data-testid="voice-chat-clear"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 rounded-full text-muted-foreground hover:text-foreground"
+            onClick={() => {
+              closeChat()
+              void cancel()
+            }}
+            title="Close. Ends the conversation; the microphone stays off."
+            aria-label="Close the conversation"
+            data-testid="voice-chat-close"
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </div>
+      <div className="max-h-64 space-y-1.5 overflow-y-auto text-sm">
+        {shown.map((entry) => (
+          <div
+            key={entry.id}
+            className={entry.role === 'user' ? 'flex justify-end' : 'flex justify-start'}
+            data-testid={`voice-chat-${entry.role}`}
+          >
+            <p
+              className={`max-w-[85%] rounded-xl px-3 py-1.5 ${
+                entry.role === 'user'
+                  ? 'bg-primary/15 text-foreground'
+                  : entry.error
+                    ? 'bg-red-500/10 text-red-400'
+                    : 'bg-muted text-foreground'
+              }`}
+            >
+              <span className="mr-1.5 text-[11px] font-medium text-muted-foreground">
+                {entry.role === 'user' ? 'You' : 'LFM3'}
+              </span>
+              {entry.text}
+              {entry.pending && <span className="ml-0.5 animate-pulse">▍</span>}
+              {entry.tools && entry.tools.filter(Boolean).length > 0 && (
+                <span className="ml-1.5 text-[11px] text-muted-foreground">
+                  ({entry.tools.filter(Boolean).join(', ')})
+                </span>
+              )}
+            </p>
+          </div>
+        ))}
+        <div ref={end} />
+      </div>
+    </div>
+  )
+}
+
+function seconds(ms: number): string {
+  return `${(ms / 1000).toFixed(1)} s`
 }
 
 function reasonText(reason: string): string {

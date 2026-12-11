@@ -400,7 +400,37 @@ export const VOICE_EVENTS = {
   hotkey: 'voice:hotkey',
   /** Progress of the optional runtime install. */
   runtimeProgress: 'voice:runtimeProgress',
+  /** The LFM3 voice conversation: `VoiceConversationEvent`. */
+  conversation: 'voice:conversation',
 } as const
+
+/** One line of the LFM3 voice conversation, as the overlay shows it. */
+export interface VoiceConversationEntry {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  /** The reply is still being generated (and spoken). */
+  pending?: boolean
+  /** Task tools the reply used, by name. */
+  tools?: string[]
+  /** A failure, shown differently. */
+  error?: boolean
+}
+
+/** Per-turn timings, measured from the end of the user's speech. */
+export interface VoiceTurnLatency {
+  /** Speech recognition. */
+  asrMs: number
+  /** Until the first sound of the reply was sent to the speaker. Null if nothing was spoken. */
+  firstAudioMs: number | null
+  /** Until the whole reply was generated. */
+  totalMs: number
+}
+
+export interface VoiceConversationEvent {
+  entries: VoiceConversationEntry[]
+  latency?: VoiceTurnLatency
+}
 
 export interface VoiceStateEvent {
   state: VoiceState

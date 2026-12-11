@@ -24,6 +24,7 @@ import type { AgentWorkspaceEvent } from '@shared/agent-workspace-events'
 import type {
   MicrophonePermission,
   VoiceActionOutcome,
+  VoiceConversationEvent,
   VoiceModelState,
   VoiceRuntimeProgressEvent,
   VoiceRuntimeStatus,
@@ -986,7 +987,13 @@ export const voiceApi = {
   onRuntimeProgress: (callback: (event: VoiceRuntimeProgressEvent) => void): (() => void) =>
     window.electronAPI.voice.onRuntimeProgress(callback),
   onHotkey: (callback: (event: { action: string }) => void): (() => void) =>
-    window.electronAPI.voice.onHotkey(callback)
+    window.electronAPI.voice.onHotkey(callback),
+  getConversation: (): Promise<VoiceConversationEvent> =>
+    window.electronAPI?.voice?.getConversation?.() ?? Promise.resolve({ entries: [] }),
+  clearConversation: (): Promise<VoiceConversationEvent> =>
+    window.electronAPI?.voice?.clearConversation?.() ?? Promise.resolve({ entries: [] }),
+  onConversation: (callback: (event: VoiceConversationEvent) => void): (() => void) =>
+    window.electronAPI?.voice?.onConversation?.(callback) ?? (() => undefined)
 }
 
 /** Spoken answers. Main produces the audio; the renderer only plays it. */

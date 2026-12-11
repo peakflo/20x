@@ -1,8 +1,9 @@
 /**
- * Standalone LFM3 voice-to-MCP tool loop.
+ * Standalone LFM3 voice conversation with task-management tools.
  *
- *   transcript -> LFM3 picks a tool (or answers) -> validate -> run the
- *   task-management MCP tool in process -> short spoken reply.
+ *   transcript (+ recent conversation) -> LFM3 answers directly (most turns:
+ *   questions, chat, follow-ups) or picks a tool -> validate -> run the
+ *   task-management MCP tool in process -> LFM3 speaks the result.
  *
  * The loop has no handle on the agent manager at all: its only side-effecting
  * dependency is `callTool`, and every call goes through the allow-list and the
@@ -32,10 +33,24 @@ export interface StandaloneChatMessage {
 export interface StandaloneGenerateRequest {
   messages: StandaloneChatMessage[]
   tools: ReturnType<typeof standaloneToolsForModel>
+  /**
+   * A direct answer may be spoken by the model as it is generated. The
+   * generator then returns a `StandaloneSpokenReply` instead of the raw text.
+   */
+  speak?: boolean
 }
 
-/** Runs the local model once and returns its raw text reply. */
-export type StandaloneGenerate = (request: StandaloneGenerateRequest) => Promise<string>
+/** A direct answer the model already spoke (audio was streamed to the user). */
+export interface StandaloneSpokenReply {
+  kind: 'spoken'
+  text: string
+}
+
+/**
+ * Runs the local model once. Returns its raw text reply (a tool call or a
+ * plain answer), or a spoken reply when it answered out loud.
+ */
+export type StandaloneGenerate = (request: StandaloneGenerateRequest) => Promise<string | StandaloneSpokenReply>
 
 export interface StandaloneLoopDeps {
   generate: StandaloneGenerate
@@ -58,7 +73,17 @@ export interface StandaloneStep {
   spoken: string
 }
 
-export type StandaloneOutcome = VoiceActionOutcome & { steps?: StandaloneStep[] }
+export type StandaloneOutcome = VoiceActionOutcome & {
+  steps?: StandaloneStep[]
+  /** True when the model already spoke `message`; nothing more to say. */
+  spoken?: boolean
+  /**
+   * What this turn adds to the conversation history: the user's words, any
+   * tool call and compact result, and the reply. Empty when the turn did not
+   * finish (a confirmation is pending).
+   */
+  history?: StandaloneChatMessage[]
+}
 
 export class VoiceStandaloneToolLoop {
   private readonly maxSteps: number
@@ -67,44 +92,72 @@ export class VoiceStandaloneToolLoop {
     this.maxSteps = Math.max(1, Math.min(deps.maxSteps ?? STANDALONE_DEFAULT_MAX_STEPS, STANDALONE_HARD_MAX_STEPS))
   }
 
-  async run(turnId: string, transcript: string): Promise<StandaloneOutcome> {
+  /**
+   * One user turn. `history` is the recent conversation (already bounded by the
+   * caller), so follow-ups like "and which of them is high priority?" work.
+   */
+  async run(
+    turnId: string,
+    transcript: string,
+    history: readonly StandaloneChatMessage[] = [],
+    options: { speak?: boolean; signal?: AbortSignal } = {}
+  ): Promise<StandaloneOutcome> {
     const tools = standaloneToolsForModel()
+    const user: StandaloneChatMessage = { role: 'user', content: transcript }
     const messages: StandaloneChatMessage[] = [
       { role: 'system', content: STANDALONE_SYSTEM_PROMPT },
-      { role: 'user', content: transcript },
+      ...history.filter((m) => m.role !== 'system'),
+      user,
     ]
+    const turn: StandaloneChatMessage[] = [user]
     const steps: StandaloneStep[] = []
     let previousCallKey: string | null = null
+    const remember = (outcome: StandaloneOutcome): StandaloneOutcome => {
+      if (outcome.status === 'executed' || outcome.status === 'rejected') {
+        outcome.history = [...turn, { role: 'assistant', content: outcome.message }]
+      }
+      return outcome
+    }
 
     for (let step = 0; step < this.maxSteps; step++) {
-      let raw: string
+      if (options.signal?.aborted) return { status: 'cancelled', turnId }
+      let reply: string | StandaloneSpokenReply
       try {
-        raw = await this.deps.generate({ messages, tools })
+        reply = await this.deps.generate({ messages, tools, ...(options.speak ? { speak: true } : {}) })
       } catch (err) {
-        return this.rejected(turnId, 'failed', `The local LFM3 model could not answer${errorSuffix(err)}`, steps)
+        if (options.signal?.aborted) return { status: 'cancelled', turnId }
+        return remember(this.rejected(turnId, 'failed', `The local LFM3 model could not answer${errorSuffix(err)}`, steps))
       }
+
+      if (typeof reply !== 'string') {
+        // Spoken already, as it was generated. Keep the words for the overlay
+        // and for the next turn's context.
+        const text = clampSpoken(reply.text) || steps[steps.length - 1]?.spoken || '(spoken reply)'
+        return remember({ ...this.executed(turnId, text, steps), spoken: true })
+      }
+      const raw = reply
 
       const parsed = parseModelOutput(raw)
       if (parsed.kind === 'invalid') {
-        return this.rejected(turnId, 'unrecognized', `I could not read the model's request, so nothing ran. ${parsed.error}`, steps)
+        return remember(this.rejected(turnId, 'unrecognized', `I could not read the model's request, so nothing ran. ${parsed.error}`, steps))
       }
 
       if (parsed.kind === 'answer') {
         // After a tool ran, the model's answer is grounded on the compact
         // result it was shown; it still falls back to the formatter if empty.
         const text = clampSpoken(parsed.text) || steps[steps.length - 1]?.spoken || 'Done.'
-        return this.executed(turnId, text, steps)
+        return remember(this.executed(turnId, text, steps))
       }
 
       const check = checkStandaloneToolCall(parsed.name, parsed.arguments)
       if (!check.ok) {
-        return this.rejected(turnId, check.reason === 'invalid_arguments' ? 'failed' : 'unrecognized', check.message, steps)
+        return remember(this.rejected(turnId, check.reason === 'invalid_arguments' ? 'failed' : 'unrecognized', check.message, steps))
       }
 
       const callKey = `${check.tool.name}:${stableStringify(check.arguments)}`
       if (callKey === previousCallKey && steps.length) {
         // The model is repeating itself; the last result already answers.
-        return this.executed(turnId, steps[steps.length - 1].spoken, steps)
+        return remember(this.executed(turnId, steps[steps.length - 1].spoken, steps))
       }
       previousCallKey = callKey
 
@@ -122,17 +175,19 @@ export class VoiceStandaloneToolLoop {
       const done = await this.execute(check.tool.name, check.arguments, check.tool.prepare)
       steps.push(done)
       // A change ends the request: one spoken sentence changes one thing.
-      if (check.tool.mutating || done.isError) return this.finish(turnId, steps)
+      if (check.tool.mutating || done.isError) return remember(this.finish(turnId, steps))
 
-      messages.push({
+      const call: StandaloneChatMessage = {
         role: 'assistant',
         content: '',
         tool_calls: [{ type: 'function', function: { name: check.tool.name, arguments: check.arguments } }],
-      })
-      messages.push({ role: 'tool', content: done.modelView })
+      }
+      const response: StandaloneChatMessage = { role: 'tool', content: done.modelView }
+      messages.push(call, response)
+      turn.push(call, response)
     }
 
-    return this.finish(turnId, steps)
+    return remember(this.finish(turnId, steps))
   }
 
   /**
@@ -147,7 +202,12 @@ export class VoiceStandaloneToolLoop {
     const check = checkStandaloneToolCall(proposal.intent.tool, proposal.intent.arguments)
     if (!check.ok) return this.rejected(turnId, 'unrecognized', check.message, [])
     const done = await this.execute(check.tool.name, check.arguments, check.tool.prepare)
-    return this.finish(turnId, [done])
+    const outcome = this.finish(turnId, [done])
+    outcome.history = [
+      { role: 'user', content: proposal.transcript },
+      { role: 'assistant', content: outcome.status === 'executed' || outcome.status === 'rejected' ? outcome.message : '' },
+    ]
+    return outcome
   }
 
   private needsConfirmation(tool: string): boolean {

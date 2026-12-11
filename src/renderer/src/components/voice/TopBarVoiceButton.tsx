@@ -39,7 +39,7 @@ export function TopBarVoiceButton(): React.JSX.Element | null {
         mode="command"
         emphasis="strong"
         className="h-7 w-7"
-        title="Talk to LFM3. It answers out loud and can list, find, create and update tasks."
+        title="Talk to LFM3: chat, ask questions or manage tasks. It answers out loud."
       />
     )
   }

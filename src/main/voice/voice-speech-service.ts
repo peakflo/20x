@@ -44,6 +44,8 @@ import {
 import { VoiceTtsModelManager } from './voice-tts-model-manager'
 import { VoiceTtsWorkerClient, type VoiceTtsChunk } from './voice-tts-worker-client'
 import { listSystemVoices, pickDefaultSystemVoice, systemVoiceName } from './voice-system-voices'
+import { Lfm3SpeechBackend } from './voice-lfm3-speech'
+import type { Lfm3WorkerClient } from './voice-lfm3-worker-client'
 
 /**
  * One message of an agent answer.
@@ -105,6 +107,11 @@ interface ActiveSpeech {
   speechId: string
   source: VoiceSpeechRequest['source']
   taskId?: string
+  /**
+   * Audio produced elsewhere (an LFM3 voice-chat reply streamed while it is
+   * generated). Stopping it stops the generation through this callback.
+   */
+  external?: { onCancel: () => void; index: number }
   /** Set while the answer is still being written. */
   streaming?: {
     /**
@@ -124,6 +131,9 @@ interface ActiveSpeech {
     started: boolean
   }
 }
+
+/** Sample rate of the LFM3 Audio codec. */
+export const LFM3_SAMPLE_RATE = 24000
 
 export class VoiceSpeechService {
   private readonly models: VoiceTtsModelManager
@@ -152,7 +162,9 @@ export class VoiceSpeechService {
   /** Sample rate of the loaded engine, learned when it reports ready. */
   private sampleRate = 0
   private onSpeakingChange: ((speaking: boolean) => void) | null = null
-  private lfm3: { pythonPath: string; modelDir: string } | null = null
+  /** The persistent LFM3 worker, while LFM3 Audio is the active model. */
+  private lfm3Client: Lfm3WorkerClient | null = null
+  private readonly lfm3Backend = new Lfm3SpeechBackend(() => this.lfm3Client)
 
   constructor(private options: VoiceSpeechServiceOptions & { modelRootDir: string }) {
     this.models =
@@ -171,6 +183,21 @@ export class VoiceSpeechService {
     this.worker.on('chunk', (chunk: VoiceTtsChunk) => this.onChunk(chunk))
     this.worker.on('done', (speechId: string, cancelled: boolean) => this.onDone(speechId, cancelled))
     this.worker.on('error', (message: string, speechId?: string) => this.onError(message, speechId))
+    this.lfm3Backend.on('chunk', (chunk: VoiceTtsChunk) => this.onChunk(chunk))
+    this.lfm3Backend.on('done', (speechId: string, cancelled: boolean) => this.onDone(speechId, cancelled))
+    this.lfm3Backend.on('error', (message: string, speechId?: string) => this.onError(message, speechId))
+  }
+
+  /** The engine that produces audio right now. */
+  private get backend(): Pick<VoiceTtsWorkerClient, 'speak' | 'append' | 'finish' | 'cancel'> {
+    return this.engine() === 'lfm3' && this.lfm3Client ? this.lfm3Backend : this.worker
+  }
+
+  private onAudio: (() => void) | null = null
+
+  /** Called for every chunk of audio sent to the speaker (latency reports). */
+  setAudioListener(listener: (() => void) | null): void {
+    this.onAudio = listener
   }
 
   /** Lets the session manager mirror `speaking` in its own state machine. */
@@ -183,8 +210,13 @@ export class VoiceSpeechService {
     this.worker.setRuntimeModulePath(modulePath)
   }
 
-  setLfm3Model(pythonPath: string, modelDir: string): void {
-    this.lfm3 = { pythonPath, modelDir }
+  /**
+   * LFM3 Audio speaks through the same warm worker that recognises speech and
+   * answers, instead of a new Python process per sentence.
+   */
+  setLfm3Client(client: Lfm3WorkerClient | null): void {
+    if (this.lfm3Client === client) return
+    this.lfm3Client = client
     if (this.engine() === 'lfm3') void this.prepare()
   }
 
@@ -356,11 +388,19 @@ export class VoiceSpeechService {
       }
 
       if (this.engine() === 'lfm3') {
-        if (!this.lfm3) {
+        if (!this.lfm3Client) {
           this.status = { state: 'model_missing', message: 'Select and download LFM3 Audio in Voice settings first.' }
           return
         }
-        this.worker.load({ engine: 'lfm3', lfm3: this.lfm3 })
+        // The worker loads the model lazily and stays warm; there is nothing
+        // to load here. 24 kHz is the LFM3 codec rate.
+        this.onWorkerStatus({
+          state: 'ready',
+          engine: 'lfm3',
+          modelId: 'lfm3-audio-2b-mlx-4bit',
+          voiceId: 'lfm3:default',
+          sampleRate: LFM3_SAMPLE_RATE,
+        })
         return
       }
 
@@ -504,7 +544,7 @@ export class VoiceSpeechService {
       ...(request.taskId ? { taskId: request.taskId } : {}),
     } satisfies VoiceSpeechStartEvent)
 
-    this.worker.speak({
+    this.backend.speak({
       speechId,
       sentences,
       speakerId: voice.speakerId,
@@ -512,6 +552,59 @@ export class VoiceSpeechService {
       ...(voice.engine === 'system' ? { systemVoice: systemVoiceName(voice.id) } : {}),
     })
     return true
+  }
+
+  // ── Audio produced elsewhere ──────────────────────────────
+
+  /**
+   * Opens a passage whose audio is produced outside this service: the LFM3
+   * voice-chat reply, generated and spoken in one pass. Returns its ID, or null
+   * when it may not be spoken. `onCancel` is called when the user stops it
+   * (barge-in, Escape, a new turn), so the generation stops too.
+   */
+  openExternalSpeech(request: {
+    source: VoiceSpeechRequest['source']
+    text?: string
+    voiceTurnId?: string
+    taskId?: string
+    sampleRate: number
+    onCancel: () => void
+  }): string | null {
+    if (!this.mayspeak({ text: request.text || 'reply', source: request.source, ...(request.voiceTurnId ? { voiceTurnId: request.voiceTurnId } : {}) })) {
+      return null
+    }
+    this.stop('cancelled')
+    const speechId = createId()
+    this.active = {
+      speechId,
+      source: request.source,
+      ...(request.taskId ? { taskId: request.taskId } : {}),
+      external: { onCancel: request.onCancel, index: 0 },
+    }
+    this.sampleRate = request.sampleRate
+    this.onSpeakingChange?.(true)
+    this.options.notifyRenderer(VOICE_TTS_EVENTS.speechStart, {
+      speechId,
+      source: request.source,
+      text: request.text ?? '',
+      sampleRate: request.sampleRate,
+      truncated: false,
+      ...(request.taskId ? { taskId: request.taskId } : {}),
+    } satisfies VoiceSpeechStartEvent)
+    return speechId
+  }
+
+  pushExternalSpeech(speechId: string, pcm: Buffer, sampleRate: number, text = ''): void {
+    const external = this.active?.speechId === speechId ? this.active.external : undefined
+    if (!external) return
+    this.onChunk({ speechId, index: external.index++, pcm, sampleRate, text })
+  }
+
+  /** Nothing more will arrive. What is queued in the renderer still plays. */
+  endExternalSpeech(speechId: string, error?: string): void {
+    if (this.active?.speechId !== speechId) return
+    if (error) this.onError(error, speechId)
+    else this.onDone(speechId, false)
   }
 
   // ── Reading an answer as it is written (design §5.7) ──────
@@ -562,7 +655,7 @@ export class VoiceSpeechService {
       truncated: false,
     } satisfies VoiceSpeechStartEvent)
 
-    this.worker.speak({
+    this.backend.speak({
       speechId,
       sentences: [],
       open: true,
@@ -646,14 +739,14 @@ export class VoiceSpeechService {
       sampleRate: this.sampleRate,
       truncated: streaming.truncated,
     } satisfies VoiceSpeechStartEvent)
-    this.worker.append(speechId, allowed)
+    this.backend.append(speechId, allowed)
   }
 
   /** No more of this answer is coming. What is queued is still read. */
   endStreamingAnswer(taskId: string): void {
     const active = this.active
     if (!active?.streaming || active.taskId !== taskId) return
-    this.worker.finish(active.speechId)
+    this.backend.finish(active.speechId)
   }
 
   /** True while an answer is being read as it is written. */
@@ -712,7 +805,8 @@ export class VoiceSpeechService {
     const active = this.active
     if (!active) return
     this.active = null
-    this.worker.cancel(active.speechId)
+    if (active.external) active.external.onCancel()
+    else this.backend.cancel(active.speechId)
     this.onSpeakingChange?.(false)
     this.options.notifyRenderer(VOICE_TTS_EVENTS.speechEnd, {
       speechId: active.speechId,
@@ -736,6 +830,9 @@ export class VoiceSpeechService {
       case 'preview':
       case 'manual':
       case 'read_last_answer':
+      // The user talked to the LFM3 assistant. The spoken reply is the answer
+      // itself, so it does not depend on the "speak answers" switches.
+      case 'voice_chat':
         return true
       case 'agent_answer':
         if (!this.isEnabled()) return false
@@ -791,6 +888,7 @@ export class VoiceSpeechService {
   private onChunk(chunk: VoiceTtsChunk): void {
     if (!this.active || this.active.speechId !== chunk.speechId) return
     if (chunk.sampleRate > 0) this.sampleRate = chunk.sampleRate
+    this.onAudio?.()
     this.options.notifyRenderer(VOICE_TTS_EVENTS.speechChunk, {
       speechId: chunk.speechId,
       index: chunk.index,

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'events'
-import { VoiceSessionManager } from './voice-session-manager'
+import { VoiceSessionManager, lfm3FrameIsSpeech } from './voice-session-manager'
 import type { VoiceWorkerClient } from './voice-worker-client'
 import type { VoiceSpeechService } from './voice-speech-service'
 import type { VoiceActionOutcome } from '../../shared/voice'
@@ -173,7 +173,7 @@ describe('standalone LFM3 tool calling', () => {
 
     expect(ctx.taskMcpCall).toHaveBeenCalledWith('list_tasks', { status: 'ready_for_review', limit: 10 })
     expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'executed', intent: 'lfm3_tool', message: 'Two tasks are ready for review.' })
-    expect(ctx.speech.spoken[0]).toMatchObject({ text: 'Two tasks are ready for review.', source: 'action_result' })
+    expect(ctx.speech.spoken[0]).toMatchObject({ text: 'Two tasks are ready for review.', source: 'voice_chat' })
     expect(ctx.generate.mock.calls[0][0].messages[1]).toEqual({ role: 'user', content: 'What is ready for review?' })
     expectNoAgentCalls(ctx)
   })
@@ -265,5 +265,56 @@ describe('standalone LFM3 tool calling', () => {
   it('stays off when a hand-installed model directory overrides the choice', () => {
     const ctx = makeManager({ voice_model_id: LFM3, voice_custom_model_dir: '/tmp/custom' }, ['unused'])
     expect(ctx.manager.isStandaloneMode()).toBe(false)
+  })
+})
+
+describe('LFM3 turn VAD', () => {
+  it('hears speech that follows exact digital silence', () => {
+    const turn = { noiseFloor: 0 }
+    for (let i = 0; i < 20; i++) expect(lfm3FrameIsSpeech(turn, 0)).toBe(false)
+    expect(lfm3FrameIsSpeech(turn, 0.17)).toBe(true)
+    expect(lfm3FrameIsSpeech(turn, 0.15)).toBe(true)
+  })
+
+  it('does not take steady background noise for speech', () => {
+    const turn = { noiseFloor: 0 }
+    let heard = 0
+    for (let i = 0; i < 200; i++) if (lfm3FrameIsSpeech(turn, 0.02)) heard++
+    // The floor rises to the noise within a short while.
+    expect(heard).toBeLessThan(60)
+    expect(lfm3FrameIsSpeech(turn, 0.02)).toBe(false)
+    expect(lfm3FrameIsSpeech(turn, 0.2)).toBe(true)
+  })
+})
+
+describe('LFM3 turns in the warm worker', () => {
+  function withLfm3Client() {
+    const ctx = makeManager(ON, ['Hello there.'])
+    const client = {
+      start: vi.fn(async () => undefined),
+      asr: vi.fn(async () => ({ text: 'hello', ms: 5 })),
+      chat: vi.fn(async () => ({ kind: 'answer', text: 'Hello there.', spoken: false, ms: 1, firstAudioMs: null })),
+      stop: vi.fn(),
+    }
+    const internals = ctx.manager as unknown as { lfm3: unknown; lfm3ModelDir: string }
+    internals.lfm3 = client
+    internals.lfm3ModelDir = '/tmp/model'
+    return { ...ctx, client }
+  }
+
+  it('a late cancel for the previous turn does not drop the new turn audio', async () => {
+    const ctx = withLfm3Client()
+    const first = await ctx.manager.startTurn('command', {})
+    if ('error' in first) throw new Error(first.error)
+    const second = await ctx.manager.startTurn('command', {})
+    if ('error' in second) throw new Error(second.error)
+    // The renderer's cancel for the first turn arrives after the second began.
+    ctx.manager.cancelTurn(first.turnId)
+    const frame = Buffer.alloc(3200, 1)
+    ctx.manager.pushAudio(second.turnId, frame)
+    ctx.manager.endTurn(second.turnId)
+    await vi.waitFor(() => expect(ctx.client.asr).toHaveBeenCalledTimes(1))
+    expect((ctx.client.asr.mock.calls[0] as unknown as [Buffer])[0].length).toBe(frame.length)
+    expect(ctx.worker.startTurn).not.toHaveBeenCalled()
   })
 })

@@ -206,6 +206,11 @@ export type VoiceSpeechSource =
   | 'preview'
   /** The user pressed the speak button on one message. */
   | 'manual'
+  /**
+   * The reply of the LFM3 voice assistant to something the user just said to
+   * it. The user is waiting for it, so it is always spoken.
+   */
+  | 'voice_chat'
 
 export interface VoiceSpeechRequest {
   text: string

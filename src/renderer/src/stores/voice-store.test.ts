@@ -8,7 +8,7 @@ vi.mock('@/lib/voice-capture', () => ({
   },
 }))
 
-const { useVoiceStore } = await import('./voice-store')
+const { useVoiceStore, selectVoiceReady, selectVoiceSetupComplete } = await import('./voice-store')
 const { voiceCapture } = await import('@/lib/voice-capture')
 
 // The store subscribes once when the module loads. Capture those callbacks now,
@@ -278,5 +278,22 @@ describe('voice store — standalone LFM3 mode', () => {
     await useVoiceStore.getState().setStandaloneTools(false)
     expect(window.electronAPI.settings.set).toHaveBeenCalledWith('voice_lfm3_standalone_tools', 'false')
     expect(useVoiceStore.getState().standalone).toBe(false)
+  })
+})
+
+describe('voice store — LFM3 without the optional Node runtime', () => {
+  const noRuntime = { installed: false, version: null, modulePath: null, sizeBytes: 0 }
+  const lfm3Ready = { state: 'ready' as const, modelId: 'lfm3-audio-2b-mlx-4bit', engine: 'lfm3-audio-mlx' }
+
+  it('shows the microphone when LFM3 is loaded, even without the Node speech runtime', () => {
+    expect(selectVoiceReady({ available: true, enabled: true, runtime: noRuntime, engine: lfm3Ready })).toBe(true)
+    expect(selectVoiceSetupComplete({ runtime: noRuntime, models: [], engine: lfm3Ready })).toBe(true)
+  })
+
+  it('still needs the runtime for the other speech models', () => {
+    const sherpa = { state: 'ready' as const, modelId: 'whisper', engine: 'sherpa-onnx' }
+    expect(selectVoiceReady({ available: true, enabled: true, runtime: noRuntime, engine: sherpa })).toBe(false)
+    expect(selectVoiceSetupComplete({ runtime: noRuntime, models: [], engine: sherpa })).toBe(false)
+    expect(selectVoiceReady({ available: true, enabled: false, runtime: noRuntime, engine: lfm3Ready })).toBe(false)
   })
 })

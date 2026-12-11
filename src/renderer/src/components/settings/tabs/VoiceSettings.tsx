@@ -160,13 +160,15 @@ export function VoiceSettings() {
             </Label>
             <p className="text-xs text-muted-foreground">
               With LFM3 Audio selected as the speech model, the microphone in the top-right corner (and the global
-              shortcut) talks to LFM3 itself instead of dictating to Mastermind. LFM3 lists, reads, searches, creates
-              and updates tasks through the task-management tools and answers out loud. It never starts or messages a
-              coding agent, and changes still ask for a confirmation. Microphones inside message boxes keep dictating.
+              shortcut) is a voice conversation with LFM3 instead of dictation to Mastermind. Chat with it, ask it
+              anything and ask follow-up questions; it answers out loud and remembers the last few turns. When you ask
+              about your tasks it lists, reads, searches, creates and updates them through the task-management tools.
+              It never starts or messages a coding agent, and changes still ask for a confirmation. With “Keep
+              talking” on, the microphone reopens after each reply. Microphones inside message boxes keep dictating.
             </p>
             {lfm3Active && standaloneActive && (
               <p className="text-xs text-primary" data-testid="voice-standalone-active">
-                On: the top-right microphone talks to LFM3.
+                On: the top-right microphone talks to LFM3. Chat, ask questions or manage tasks.
               </p>
             )}
             {lfm3Active && !standaloneTools && (

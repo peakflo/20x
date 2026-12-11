@@ -60,6 +60,7 @@ import type {
 } from '@shared/harness-maintenance'
 import type {
   VoiceActionOutcome,
+  VoiceConversationEvent,
   VoiceModelState,
   VoiceRuntimeProgressEvent,
   VoiceRuntimeStatus,
@@ -683,6 +684,10 @@ interface ElectronAPI {
     onDictate: (callback: (event: { turnId: string; text: string }) => void) => () => void
     onRuntimeProgress: (callback: (event: VoiceRuntimeProgressEvent) => void) => () => void
     onHotkey: (callback: (event: { action: string }) => void) => () => void
+    /** The LFM3 voice conversation (your words and the replies). */
+    getConversation: () => Promise<VoiceConversationEvent>
+    clearConversation: () => Promise<VoiceConversationEvent>
+    onConversation: (callback: (event: VoiceConversationEvent) => void) => () => void
     /** Spoken answers. Main produces the audio; the renderer only plays it. */
     tts: {
       getSnapshot: () => Promise<VoiceTtsSnapshot>

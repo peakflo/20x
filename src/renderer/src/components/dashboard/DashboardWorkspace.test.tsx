@@ -60,7 +60,9 @@ vi.mock('@/lib/ipc-client', () => ({
     onNavigate: vi.fn(() => vi.fn()),
     onDictate: vi.fn(() => vi.fn()),
     onHotkey: vi.fn(() => vi.fn()),
-    onRuntimeProgress: vi.fn(() => vi.fn())
+    onRuntimeProgress: vi.fn(() => vi.fn()),
+    onConversation: vi.fn(() => vi.fn()),
+    getConversation: vi.fn().mockResolvedValue({ entries: [] })
   },
   settingsApi: {
     get: vi.fn().mockResolvedValue(null),

@@ -2975,6 +2975,10 @@ else:
     return { spoken: await requireVoice().speakPreview(String(payload?.voiceId ?? '')) }
   })
 
+  // The LFM3 voice conversation shown in the overlay, and "new conversation".
+  ipcMain.handle('voice:getConversation', () => voiceSessionManager?.getConversation() ?? { entries: [] })
+  ipcMain.handle('voice:clearConversation', () => voiceSessionManager?.clearConversation() ?? { entries: [] })
+
   ipcMain.handle('voice:tts:speak', async (_, payload: { text: string; taskId?: string }) => {
     return { spoken: await requireVoice().speakText(String(payload?.text ?? ''), payload?.taskId) }
   })

@@ -805,6 +805,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('voice:runtimeProgress', handler)
       return () => ipcRenderer.removeListener('voice:runtimeProgress', handler)
     },
+    getConversation: (): Promise<unknown> => ipcRenderer.invoke('voice:getConversation'),
+    clearConversation: (): Promise<unknown> => ipcRenderer.invoke('voice:clearConversation'),
+    onConversation: (callback: (data: unknown) => void): (() => void) => {
+      const handler = (_: unknown, d: unknown): void => callback(d)
+      ipcRenderer.on('voice:conversation', handler)
+      return () => ipcRenderer.removeListener('voice:conversation', handler)
+    },
     onHotkey: (callback: (data: { action: string }) => void): (() => void) => {
       const handler = (_: unknown, d: { action: string }): void => callback(d)
       ipcRenderer.on('voice:hotkey', handler)
