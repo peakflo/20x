@@ -12,6 +12,14 @@
  * Sherpa entries are streaming transducers with the same four roles. Unified
  * audio entries provide their own model files to a separate inference worker.
  * The Sherpa files are stored under fixed local names, whatever they are called upstream.
+ *
+ * How to record a checksum: download the file from the exact pinned URL and
+ * run `shasum -a 256` on it. Never copy a hash from a branch page such as
+ * `main`: upstream can change the file after the pinned revision. Do not use
+ * the Hugging Face tree API `oid` for small files either: it is a git blob
+ * SHA-1. Only `lfs.oid` is a SHA-256. To check the whole catalogue against the
+ * network, run:
+ *   VOICE_MANIFEST_ONLINE=1 pnpm test:main src/main/voice/voice-model-manifest.online.test.ts
  */
 
 import type { VoiceModelManifestEntry } from '../../shared/voice'
@@ -174,7 +182,7 @@ export const VOICE_MODEL_MANIFEST: VoiceModelManifestEntry[] = [
       { name: 'processor_config.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/processor_config.json', sha256: 'c5cbf344413ace2f8a8d3518f7eaf1a64c9bea9767999a6ad8266e8d7dca5666', sizeBytes: 773 },
       { name: 'preprocessor_config.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/preprocessor_config.json', sha256: '6c991f650c2ec718ffe752c78ac2af66b2085b05b25bff3b8fef57310cc100ee', sizeBytes: 466 },
       { name: 'generation_config.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/generation_config.json', sha256: 'fa4a9e00378a7c93d199787e6a219bdf48d4bbe85f563b6450c461de5f394853', sizeBytes: 382 },
-      { name: 'chat_template.jinja', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/chat_template.jinja', sha256: '50aefbc5c0c6d9f7593a9ad651565ed2dd57db88173be9864136520455f2b44c', sizeBytes: 9_342 },
+      { name: 'chat_template.jinja', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/chat_template.jinja', sha256: '8769fc2ac03684665a009b1908fee359e418329019dd83dbc57152167e448099', sizeBytes: 9_328 },
       { name: 'modeling_lfm3_audio.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/modeling_lfm3_audio.py', sha256: '8d7225d892b8b09edbe2285a8add883ce46e28c4027edc2b8c59b501eeadb9e0', sizeBytes: 91_241 },
       { name: 'processing_lfm3_audio.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/processing_lfm3_audio.py', sha256: 'fc87b2d078f292cb45a317395f9dc69aefb98ac383ae68cc16686025e87bbc38', sizeBytes: 18_723 },
       { name: 'modeling_lfm3.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/modeling_lfm3.py', sha256: 'e8cd5254ea99ce6bd731b57b10908c2e8b5010ce8315341f895a38484885eeab', sizeBytes: 42_359 },

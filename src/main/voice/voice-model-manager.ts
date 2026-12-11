@@ -232,6 +232,13 @@ export class VoiceModelManager {
     const headers: Record<string, string> = already > 0 ? { Range: `bytes=${already}-` } : {}
 
     const response = await this.fetchImpl(url, { headers, signal })
+    // 416: the partial file already holds every byte (the app stopped before
+    // it could verify it). Start again from zero instead of failing every retry.
+    if (response.status === 416 && already > 0) {
+      await response.body?.cancel()
+      await rm(partial, { force: true })
+      return this.downloadFile(url, target, expectedSha256, signal, onBytes)
+    }
     if (!response.ok || !response.body) {
       throw new Error(`Download failed (${response.status}) for ${url}`)
     }
@@ -249,8 +256,11 @@ export class VoiceModelManager {
 
     const digest = await sha256OfFile(partial)
     if (digest !== expectedSha256) {
+      const size = (await stat(partial).catch(() => null))?.size ?? 0
       await rm(partial, { force: true })
-      throw new Error(`Checksum mismatch for ${url}`)
+      throw new Error(
+        `Checksum mismatch for ${url} (expected ${expectedSha256}, got ${digest}, ${size} bytes)`
+      )
     }
     await rename(partial, target)
   }
