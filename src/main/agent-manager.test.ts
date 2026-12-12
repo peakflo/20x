@@ -893,6 +893,31 @@ describe('AgentManager skill file paths', () => {
         }
       }
 
+      it('notifies task lists when a follow-up message moves a task out of review', async () => {
+        const db = makeTaskDb() as any
+        const task = { ...db.getTask(), status: TaskStatus.ReadyForReview }
+        db.getTask = vi.fn(() => ({ ...task }))
+        db.updateTask = vi.fn((_id: string, updates: Record<string, unknown>) => {
+          Object.assign(task, updates)
+          return { ...task }
+        })
+        manager = new AgentManager(db)
+        vi.mocked(getTaskApiPort).mockReturnValue(4321)
+        const events: Array<[string, unknown]> = []
+        vi.spyOn(manager as any, 'sendToRenderer').mockImplementation((channel: unknown, data: unknown) => {
+          events.push([channel as string, data])
+        })
+
+        const session = makeSession()
+        ;(manager as any).sessions.set('session-1', session)
+        await (manager as any).doSendAdapterMessage(session, 'session-1', 'continue')
+
+        expect(task.status).toBe(TaskStatus.AgentWorking)
+        expect(events).toContainEqual(['task:updated', {
+          taskId: 'task-1', updates: expect.objectContaining({ status: TaskStatus.AgentWorking })
+        }])
+      })
+
       it('appends the lean reminder to the outgoing message, and keeps systemPrompt frozen', async () => {
         manager = new AgentManager(makeTaskDb())
         vi.mocked(getTaskApiPort).mockReturnValue(4321)

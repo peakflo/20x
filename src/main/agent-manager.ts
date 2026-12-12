@@ -5492,7 +5492,13 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     session.lastActivityAt = Date.now()
     const currentTask = this.db.getTask(session.taskId)
     if (currentTask?.status !== TaskStatus.AgentLearning) {
-      this.updateTaskFromLocalAgent(session.taskId, { status: TaskStatus.AgentWorking })
+      const updatedTask = this.updateTaskFromLocalAgent(session.taskId, { status: TaskStatus.AgentWorking })
+      if (updatedTask?.status === TaskStatus.AgentWorking) {
+        this.sendToRenderer('task:updated', {
+          taskId: session.taskId,
+          updates: { status: TaskStatus.AgentWorking }
+        })
+      }
     }
     this.sendToRenderer('agent:status', {
       sessionId,
@@ -5687,7 +5693,13 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       session.status = 'working'
       const currentTask = this.db.getTask(session.taskId)
       if (currentTask?.status !== TaskStatus.AgentLearning) {
-        this.updateTaskFromLocalAgent(session.taskId, { status: TaskStatus.AgentWorking })
+        const updatedTask = this.updateTaskFromLocalAgent(session.taskId, { status: TaskStatus.AgentWorking })
+        if (updatedTask?.status === TaskStatus.AgentWorking) {
+          this.sendToRenderer('task:updated', {
+            taskId: session.taskId,
+            updates: { status: TaskStatus.AgentWorking }
+          })
+        }
       }
       this.sendToRenderer('agent:status', {
         sessionId, agentId: session.agentId, taskId: session.taskId, status: 'working'
