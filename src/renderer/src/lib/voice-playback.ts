@@ -21,6 +21,19 @@ export interface VoicePlaybackHandlers {
   onDrained?: () => void
 }
 
+/** One sentence on the loudspeaker's clock, in seconds. */
+interface Scheduled {
+  speechId: string
+  startAt: number
+  /** Earlier than its last sample when a `stop` cut it. */
+  endAt: number
+  samples: Float32Array
+  sampleRate: number
+}
+
+/** How long played audio is kept, to recognise its echo in the microphone. */
+const PLAYED_KEEP_SECONDS = 2
+
 /** A gap this small is inaudible and protects against a late first chunk. */
 const SCHEDULING_LEAD_SECONDS = 0.06
 
@@ -31,6 +44,9 @@ export class VoicePlayback {
   private speechId: string | null = null
   private nextStartTime = 0
   private pending = 0
+  private scheduled: Scheduled[] = []
+  /** Seconds of the current passage that were heard and are no longer in `scheduled`. */
+  private heardBefore = 0
   private levelTimer: number | null = null
   private handlers: VoicePlaybackHandlers = {}
 
@@ -68,6 +84,40 @@ export class VoicePlayback {
     this.speechId = speechId
     this.pending = 0
     this.nextStartTime = 0
+    this.heardBefore = 0
+  }
+
+  /** How much of the current passage has been heard, in milliseconds. */
+  get playedMs(): number {
+    const now = this.context?.currentTime ?? 0
+    let seconds = this.heardBefore
+    for (const item of this.scheduled) {
+      if (item.speechId === this.speechId) seconds += Math.max(0, Math.min(now, item.endAt) - item.startAt)
+    }
+    return Math.round(seconds * 1000)
+  }
+
+  /**
+   * What the loudspeaker played during the last `ms`, oldest first, silence
+   * included, at `rate` samples a second.
+   */
+  recentOutput(ms: number, rate: number): Float32Array {
+    const out = new Float32Array(Math.round((ms / 1000) * rate))
+    const from = (this.context?.currentTime ?? 0) - ms / 1000
+    for (const item of this.scheduled) {
+      const step = item.sampleRate / rate
+      const first = Math.max(0, Math.ceil((item.startAt - from) * rate))
+      const last = Math.min(out.length, Math.floor((item.endAt - from) * rate))
+      for (let i = first; i < last; i++) {
+        // Averaging is enough of a filter for comparing speech.
+        const at = Math.floor((from + i / rate - item.startAt) * item.sampleRate)
+        const end = Math.min(item.samples.length, Math.floor(at + step))
+        let sum = 0
+        for (let j = Math.max(0, at); j < end; j++) sum += item.samples[j]
+        if (end > at) out[i] = sum / (end - at)
+      }
+    }
+    return out
   }
 
   /**
@@ -91,6 +141,14 @@ export class VoicePlayback {
 
     const startAt = Math.max(context.currentTime + SCHEDULING_LEAD_SECONDS, this.nextStartTime)
     this.nextStartTime = startAt + buffer.duration
+    this.forgetOld(context.currentTime)
+    this.scheduled.push({
+      speechId,
+      startAt,
+      endAt: this.nextStartTime,
+      samples: buffer.getChannelData(0),
+      sampleRate,
+    })
     this.pending += 1
     source.onended = () => {
       this.sources.delete(source)
@@ -113,6 +171,10 @@ export class VoicePlayback {
       }
     }
     this.sources.clear()
+    // What has been played stays known: its echo is still in the room.
+    const now = this.context?.currentTime ?? 0
+    for (const item of this.scheduled) item.endAt = Math.min(item.endAt, now)
+    this.scheduled = this.scheduled.filter((item) => item.endAt > item.startAt)
     this.speechId = null
     this.pending = 0
     this.nextStartTime = 0
@@ -131,6 +193,14 @@ export class VoicePlayback {
   }
 
   // ── Internals ─────────────────────────────────────────────
+
+  private forgetOld(now: number): void {
+    this.scheduled = this.scheduled.filter((item) => {
+      if (item.endAt > now - PLAYED_KEEP_SECONDS) return true
+      if (item.speechId === this.speechId) this.heardBefore += item.endAt - item.startAt
+      return false
+    })
+  }
 
   private ensureContext(): AudioContext | null {
     if (this.context) return this.context

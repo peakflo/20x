@@ -724,11 +724,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setEnabled: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke('voice:setEnabled', { enabled }),
     getPermission: (): Promise<{ status: string }> => ipcRenderer.invoke('voice:getPermission'),
     requestPermission: (): Promise<{ status: string }> => ipcRenderer.invoke('voice:requestPermission'),
-    startTurn: (mode: string, context: Record<string, unknown>): Promise<unknown> =>
-      ipcRenderer.invoke('voice:startTurn', { mode, context }),
+    startTurn: (mode: string, context: Record<string, unknown>, interruption?: { playedMs?: number }): Promise<unknown> =>
+      ipcRenderer.invoke('voice:startTurn', { mode, context, interruption }),
     // Raw 16-bit PCM, batched by the renderer. Never base64.
     pushAudio: (turnId: string, chunk: Uint8Array): Promise<void> =>
       ipcRenderer.invoke('voice:pushAudio', { turnId, chunk }),
+    noteCapture: (report: unknown): Promise<void> => ipcRenderer.invoke('voice:noteCapture', report),
     endTurn: (turnId: string): Promise<void> => ipcRenderer.invoke('voice:endTurn', { turnId }),
     cancelTurn: (turnId?: string): Promise<void> => ipcRenderer.invoke('voice:cancelTurn', { turnId }),
     confirm: (turnId: string, choice?: { taskId?: string; agentName?: string }): Promise<unknown> =>
@@ -745,6 +746,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setCustomModelDir: (dir: string): Promise<unknown> =>
       ipcRenderer.invoke('voice:setCustomModelDir', { dir }),
     pickModelDir: (): Promise<{ dir: string | null }> => ipcRenderer.invoke('voice:pickModelDir'),
+    getLfm3Runtime: (): Promise<unknown> => ipcRenderer.invoke('voice:lfm3:getRuntime'),
+    detectLfm3Runtime: (): Promise<unknown> => ipcRenderer.invoke('voice:lfm3:detectRuntime'),
+    setLfm3Python: (path: string): Promise<unknown> => ipcRenderer.invoke('voice:lfm3:setPython', { path }),
+    pickLfm3Python: (): Promise<{ path: string | null }> => ipcRenderer.invoke('voice:lfm3:pickPython'),
+    installLfm3Runtime: (): Promise<unknown> => ipcRenderer.invoke('voice:lfm3:installRuntime'),
+    onLfm3Runtime: (callback: (data: unknown) => void): (() => void) => {
+      const handler = (_: unknown, d: unknown): void => callback(d)
+      ipcRenderer.on('voice:lfm3Runtime', handler)
+      return () => ipcRenderer.removeListener('voice:lfm3Runtime', handler)
+    },
     setEndpointSilence: (seconds: number): Promise<unknown> =>
       ipcRenderer.invoke('voice:setEndpointSilence', { seconds }),
     setShortcut: (accelerator: string): Promise<unknown> =>
@@ -804,6 +815,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const handler = (_: unknown, d: { stage: string; output: string; percent: number }): void => callback(d)
       ipcRenderer.on('voice:runtimeProgress', handler)
       return () => ipcRenderer.removeListener('voice:runtimeProgress', handler)
+    },
+    getConversation: (): Promise<unknown> => ipcRenderer.invoke('voice:getConversation'),
+    clearConversation: (): Promise<unknown> => ipcRenderer.invoke('voice:clearConversation'),
+    onConversation: (callback: (data: unknown) => void): (() => void) => {
+      const handler = (_: unknown, d: unknown): void => callback(d)
+      ipcRenderer.on('voice:conversation', handler)
+      return () => ipcRenderer.removeListener('voice:conversation', handler)
     },
     onHotkey: (callback: (data: { action: string }) => void): (() => void) => {
       const handler = (_: unknown, d: { action: string }): void => callback(d)

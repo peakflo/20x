@@ -15,9 +15,10 @@ function defineEnv(name: string): string {
  * by name at run time, so it must stay unbundled and must exist as a real file
  * for `child_process.fork`.
  *
- * One worker recognises speech, the other produces it.
+ * One worker recognises speech, the other produces it. The third is the
+ * persistent LFM3 Audio worker, a Python script run by the LFM3 runtime.
  */
-const VOICE_WORKER_FILES = ['voice-worker.js', 'voice-tts-worker.js']
+const VOICE_WORKER_FILES = ['voice-worker.js', 'voice-tts-worker.js', 'voice-lfm3-worker.py']
 
 function copyVoiceWorker(): PluginOption {
   return {

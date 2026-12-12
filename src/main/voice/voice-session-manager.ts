@@ -7,27 +7,37 @@
  */
 
 import { app, globalShortcut, systemPreferences } from 'electron'
-import { dirname, join } from 'path'
-import { existsSync } from 'fs'
+import { join } from 'path'
+import { tmpdir } from 'os'
 import { createId } from '@paralleldrive/cuid2'
 import {
   VOICE_DEFAULT_ENDPOINT_SILENCE,
   VOICE_DEFAULT_SHORTCUT,
   VOICE_EVENTS,
+  VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE,
   VOICE_MIN_SEGMENT_CHARS,
   VOICE_SETTING_KEYS,
   canTransition,
+  isLfm3VoiceModelId,
+  isVoiceStandaloneActive,
+  type VoiceConversationEvent,
+  type VoiceTurnLatency,
   type VoiceActionOutcome,
+  type VoiceCancelReason,
+  type VoiceCaptureReport,
   type VoiceEngineStatus,
   type VoiceIntent,
   type VoiceIntentProposal,
+  type VoiceInterruption,
   type VoiceModelState,
+  type VoiceReplyCut,
   type VoiceSnapshot,
   type VoiceState,
   type VoiceTurnMode,
   type VoiceUiContext,
   type MicrophonePermission,
   type VoiceRuntimeStatus,
+  type VoiceLfm3RuntimeStatus,
 } from '../../shared/voice'
 import { interpretTranscript } from '../../shared/voice-intent-parser'
 import { VoiceModelManager } from './voice-model-manager'
@@ -43,6 +53,34 @@ import {
 import { VoiceSpeechService, type VoiceAnswerPart } from './voice-speech-service'
 import { VOICE_TTS_SETTING_KEYS, type VoiceTtsEngineId, type VoiceTtsSnapshot } from '../../shared/voice-tts'
 import type { ToolCallResult } from '../mcp-servers/task-management-core'
+import {
+  VoiceStandaloneToolLoop,
+  type StandaloneAgentState,
+  type StandaloneChatMessage,
+  type StandaloneGenerate,
+  type StandaloneOutcome,
+  type StandaloneSpokenReply,
+} from './voice-standalone-loop'
+import {
+  STANDALONE_SPEAK_PROMPT,
+  STANDALONE_SYSTEM_PROMPT,
+  STANDALONE_MESSAGE_TOOL,
+  findStandaloneTool,
+  standaloneToolsForModel,
+} from './voice-standalone-tools'
+import { Lfm3WorkerClient, Lfm3WorkerError } from './voice-lfm3-worker-client'
+import {
+  LFM3_RUNTIME_PACKAGES,
+  detectLfm3Runtime,
+  installLfm3Runtime,
+  isLfm3PlatformSupported,
+  lfm3ManagedVenvDir,
+  type Lfm3InstallProgress,
+} from './voice-lfm3-runtime'
+import { VoiceChatMemory } from './voice-lfm3-conversation'
+import { heardPart, isReplyEcho } from './voice-lfm3-interruption'
+import { VoiceTurnDetector } from './voice-turn-detector'
+import { formatVoiceLogLine, type VoiceLog } from './voice-log'
 
 export interface VoiceSessionManagerOptions {
   db: VoiceActionDb & { setSetting: (key: string, value: string) => void }
@@ -65,6 +103,77 @@ export interface VoiceSessionManagerOptions {
   /** Injected in tests so no synthesis worker starts. */
   speech?: VoiceSpeechService
   taskMcpCall?: (name: string, args: Record<string, unknown>) => Promise<ToolCallResult>
+  /**
+   * Text generation for standalone LFM3 tool calling. Injected in tests; the
+   * app uses the persistent LFM3 worker.
+   */
+  standaloneGenerate?: StandaloneGenerate
+  /** Injected in tests: builds the persistent LFM3 worker client. */
+  createLfm3Client?: (pythonPath: string, modelDir: string) => Lfm3WorkerClient
+  /** The app data directory. Defaults to Electron's `userData`. */
+  userDataDir?: string
+  /** Injected in tests: finds the LFM3 Python runtime (see voice-lfm3-runtime.ts). */
+  detectLfm3Runtime?: (settingPath: string) => Promise<VoiceLfm3RuntimeStatus>
+  /** Injected in tests: one-click setup of the LFM3 Python runtime. Returns the new Python. */
+  installLfm3Runtime?: (onProgress: (progress: Lfm3InstallProgress) => void) => Promise<string>
+  /** Where the steps of a turn are written. The console by default. */
+  log?: VoiceLog
+}
+
+/** Audio kept for one LFM3 turn: 60 s of 16 kHz 16-bit mono. */
+const LFM3_MAX_TURN_BYTES = 60 * 16000 * 2
+/** The warm LFM3 worker is stopped after this long without a turn (it holds ~2 GB). */
+export const LFM3_IDLE_STOP_MS = 15 * 60 * 1000
+/** A turn in which nobody speaks ends after this much audio. */
+export const LFM3_NO_SPEECH_TIMEOUT_MS = 10_000
+/** A turn whose audio never starts, or stops arriving, ends after this long. */
+export const LFM3_NO_AUDIO_TIMEOUT_MS = 10_000
+/** A recognition that takes longer than this is hung. The worker is restarted. */
+const LFM3_ASR_TIMEOUT_MS = 60_000
+
+/**
+ * The same while the microphone is still opening. macOS and Chromium start
+ * their audio service for the first turn, which took 14 s in a busy window.
+ */
+export const LFM3_MIC_OPEN_TIMEOUT_MS = 30_000
+
+/** The audio of one LFM3 turn. */
+interface Lfm3TurnAudio {
+  turnId: string
+  frames: Buffer[]
+  bytes: number
+  /** Ends the turn by itself after a pause. */
+  autoEnd: boolean
+  detector: VoiceTurnDetector
+  lastAudioAt: number
+  /** The microphone has opened, or sound has arrived. */
+  micOpen: boolean
+  /** What LFM3 was saying when the user talked over it. */
+  interrupted?: string
+}
+
+/** A reply is heard in full when no more than this of its end is missing. */
+const LFM3_HEARD_MARGIN_MS = 400
+
+/** One LFM3 reply, from the moment its turn is worked on. */
+interface Lfm3Reply {
+  turnId: string
+  transcript: string
+  /** The words so far. They run ahead of the audio. */
+  text: string
+  /** Audio sent to the speaker so far. */
+  audioMs: number
+  /** When the first of it was sent. 0 until then. */
+  startedAt: number
+  /** All of the audio has been produced. It may still be playing. */
+  complete: boolean
+  /** Its place in the conversation history. */
+  memoryTurn: number
+  /** Its line in the overlay, once it has one. */
+  entryId: string | null
+  /** The reply states what a tool did. That stays true however little was heard. */
+  factual: boolean
+  cut?: { reason: VoiceReplyCut; heard: string }
 }
 
 /** The runtime install is the first part of the combined setup progress. */
@@ -113,7 +222,32 @@ export class VoiceSessionManager {
   private runtime: VoiceRuntimeStatus = RUNTIME_ABSENT
   private setupPhase: 'model' | null = null
   private readonly runtimeRootDir: string
-  private readonly lfm3PythonPath: string | null
+  /** The Python that runs LFM3, once one that works is found. */
+  private lfm3PythonPath: string | null = null
+  private readonly userDataDir: string
+  private lfm3Runtime: VoiceLfm3RuntimeStatus
+  /** The last detection, so concurrent callers share one. */
+  private lfm3Detecting: Promise<VoiceLfm3RuntimeStatus> | null = null
+  /** Directory of the LFM3 checkpoint once it is the active speech model. */
+  private lfm3ModelDir: string | null = null
+  /** The persistent LFM3 worker while LFM3 Audio is the active model. */
+  private lfm3: Lfm3WorkerClient | null = null
+  private lfm3IdleTimer: NodeJS.Timeout | null = null
+  /** Audio of the open LFM3 turn. Recognised in one pass when it ends. */
+  private lfm3Turn: Lfm3TurnAudio | null = null
+  /** Notices that no audio arrives. Nothing else runs then. */
+  private lfm3AudioTimer: NodeJS.Timeout | null = null
+  /** Cancels whatever the LFM3 worker is doing for the current turn. */
+  private lfm3Abort: AbortController | null = null
+  /** The turn `lfm3Abort` belongs to. */
+  private lfm3AbortTurnId: string | null = null
+  /** The reply being prepared or spoken, until the next one. */
+  private reply: Lfm3Reply | null = null
+  private stateSeq = 0
+  /** When the user stopped speaking, for the latency report. */
+  private lfm3TurnEndedAt = 0
+  private lfm3AsrMs = 0
+  private readonly chat = new VoiceChatMemory()
 
   private readonly models: VoiceModelManager
   private readonly worker: VoiceWorkerClient
@@ -122,7 +256,10 @@ export class VoiceSessionManager {
   /** Stops `waiting_for_agent` lasting for ever when no answer arrives. */
   private answerTimer: NodeJS.Timeout | null = null
 
+  private readonly log: VoiceLog
+
   constructor(private options: VoiceSessionManagerOptions) {
+    this.log = options.log ?? ((event, fields) => console.info(`[voice] ${formatVoiceLogLine(event, fields)}`))
     this.models =
       options.models ??
       new VoiceModelManager({
@@ -130,13 +267,24 @@ export class VoiceSessionManager {
         onProgress: (state) => this.onModelProgress(state),
       })
     this.runtimeRootDir = options.runtimeRootDir ?? join(app.getPath('userData'), 'voice-runtime')
-    const appPath = typeof app.getAppPath === 'function' ? app.getAppPath() : null
-    const devPython = appPath ? join(dirname(appPath), 'lfm3-audio', '.venv312', 'bin', 'python') : null
-    this.lfm3PythonPath =
-      process.env.VOICE_LFM3_PYTHON || (devPython && existsSync(devPython) ? devPython : null)
+    this.userDataDir = options.userDataDir ?? safeUserDataDir()
+    this.lfm3Runtime = {
+      ready: false,
+      pythonPath: null,
+      source: null,
+      pythonVersion: null,
+      mlxVlmVersion: null,
+      customPath: '',
+      error: null,
+      checked: [],
+      managedDir: lfm3ManagedVenvDir(this.userDataDir),
+      packages: LFM3_RUNTIME_PACKAGES,
+      platformSupported: isLfm3PlatformSupported(),
+      installing: false,
+      percent: 0,
+      log: '',
+    }
     this.worker = options.worker ?? new VoiceWorkerClient()
-    // Injected workers in tests and embedders may not expose the optional MLX path setter.
-    this.worker.setLfm3PythonPath?.(this.lfm3PythonPath)
     this.actions = new VoiceActionService({
       db: options.db,
       agents: options.agents,
@@ -166,8 +314,18 @@ export class VoiceSessionManager {
       if (speaking) {
         this.clearAnswerTimer()
         this.setState('speaking')
-      } else if (this.state === 'speaking') {
-        this.setState('idle')
+      } else {
+        if (this.reply?.entryId) this.reply.complete = true
+        if (this.latencyPending) this.reportLatency()
+        if (this.state === 'speaking') this.setState('idle')
+      }
+    })
+    this.speech.setAudioListener?.(({ ms, source }) => {
+      // The first sound of a reply, for the latency report.
+      if (this.lfm3TurnEndedAt) this.noteFirstAudio()
+      if (this.reply && source === 'voice_chat') {
+        this.reply.audioMs += ms
+        this.reply.startedAt ||= Date.now()
       }
     })
   }
@@ -198,6 +356,7 @@ export class VoiceSessionManager {
     this.unregisterShortcut()
     this.clearAnswerTimer()
     this.worker.stop()
+    this.stopLfm3()
     this.speech.shutdown()
   }
 
@@ -211,6 +370,8 @@ export class VoiceSessionManager {
       this.cancelTurn(this.turnId ?? undefined)
       this.unregisterShortcut()
       this.worker.stop()
+      this.stopLfm3()
+      this.clearConversation()
       this.setState('disabled')
       return this.snapshot()
     }
@@ -224,18 +385,32 @@ export class VoiceSessionManager {
   async prepareEngine(): Promise<void> {
     const resolved = await this.resolveModel()
     if (resolved?.family === 'lfm3-audio-mlx') {
+      this.lfm3ModelDir = resolved.dir
+      // The Python runtime is looked for every time LFM3 is prepared, unless
+      // one already works: a runtime set up or chosen since the last look is
+      // picked up without a restart.
+      if (!this.lfm3PythonPath) await this.refreshLfm3Runtime()
       if (!this.lfm3PythonPath) {
-        this.engine = { state: 'engine_missing', message: 'LFM3 needs the MLX Python runtime on Apple Silicon.' }
+        this.engine = {
+          state: 'engine_missing',
+          message: this.lfm3Runtime.error ?? 'LFM3 needs its Python runtime.',
+        }
         this.setState('model_needed')
         void this.broadcastStatus()
         return
       }
-      this.speech.setLfm3Model(this.lfm3PythonPath, resolved.dir)
+      this.ensureLfm3(this.lfm3PythonPath, resolved.dir)
       if (this.options.db.getSetting(VOICE_TTS_SETTING_KEYS.engine) !== 'lfm3') {
         await this.speech.setEngine('lfm3')
       }
       await this.worker.load(resolved, this.endpointSilenceSeconds())
       return
+    }
+    // Another model: the LFM3 worker gives its memory back.
+    this.lfm3ModelDir = null
+    if (this.lfm3) {
+      this.stopLfm3()
+      this.clearConversation()
     }
     if (this.options.db.getSetting(VOICE_TTS_SETTING_KEYS.engine) === 'lfm3') {
       this.options.db.setSetting(VOICE_TTS_SETTING_KEYS.engine, 'system')
@@ -260,9 +435,14 @@ export class VoiceSessionManager {
   }
 
   /** How long a pause must be to end a sentence. */
-  private endpointSilenceSeconds(): number {
+  private endpointSilenceSeconds(fallback = VOICE_DEFAULT_ENDPOINT_SILENCE): number {
     const raw = Number(this.options.db.getSetting(VOICE_SETTING_KEYS.endpointSilence))
-    return Number.isFinite(raw) && raw > 0 ? raw : VOICE_DEFAULT_ENDPOINT_SILENCE
+    return Number.isFinite(raw) && raw > 0 ? raw : fallback
+  }
+
+  /** How long a pause must be to end a turn with LFM3. */
+  private lfm3PauseMs(): number {
+    return this.endpointSilenceSeconds(VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE) * 1000
   }
 
   /** Applies a new pause length by reloading the model with it. */
@@ -316,12 +496,22 @@ export class VoiceSessionManager {
 
   // ── Turns ─────────────────────────────────────────────────
 
-  /** Opens a turn and returns its ID. A new turn always cancels the old one. */
+  /**
+   * Opens a turn and returns its ID. A new turn always cancels the old one.
+   * `interruption` says that the user is already talking, over an LFM3 reply.
+   */
   async startTurn(
     mode: VoiceTurnMode,
-    context: VoiceUiContext
-  ): Promise<{ turnId: string } | { error: string }> {
+    context: VoiceUiContext,
+    interruption?: VoiceInterruption
+  ): Promise<{ turnId: string; seq?: number } | { error: string }> {
     if (!this.isEnabled()) return { error: 'Voice is switched off.' }
+    if (this.getMicrophonePermission() === 'denied') {
+      this.log('turn refused', { reason: 'microphone permission denied' })
+      return { error: VOICE_MIC_BLOCKED }
+    }
+    const interrupted = this.reply?.text
+    this.abandonLfm3Reply('interrupted', interruption?.playedMs)
     // Barge-in (design §5.7). The moment the user speaks, 20x stops speaking.
     this.speech.stop('cancelled')
     // The worker releases the model after an idle period to give the memory
@@ -335,6 +525,7 @@ export class VoiceSessionManager {
     // after a model change.
     if (this.engine.state === 'loading') await this.awaitEngineReady()
     if (this.engine.state !== 'ready') {
+      this.log('turn refused', { reason: `engine ${this.engine.state}` })
       return { error: engineMessage(this.engine) }
     }
     if (this.turnId) this.cancelTurn(this.turnId)
@@ -346,41 +537,188 @@ export class VoiceSessionManager {
     this.partial = ''
     this.final = ''
     this.segmentsSent = 0
-    this.worker.startTurn(turnId, mode)
+    if (this.lfm3 && this.isLfm3Model()) {
+      // LFM3 recognises a whole utterance at once in the warm worker. The model
+      // loads (if it is not warm yet) while the user is still talking.
+      this.clearLfm3IdleTimer()
+      void this.lfm3.start().catch(() => undefined)
+      // From a card or a reply there is no direct way to `listening`.
+      this.setState('idle')
+      const standalone = mode === 'command' && this.isStandaloneMode()
+      this.lfm3Turn = {
+        turnId,
+        frames: [],
+        bytes: 0,
+        // Talking to LFM3 ends with a pause. "Keep talking" only decides
+        // whether the microphone opens again after the reply.
+        autoEnd: standalone,
+        detector: new VoiceTurnDetector(),
+        lastAudioAt: Date.now(),
+        micOpen: false,
+        ...(interruption && interrupted ? { interrupted } : {}),
+      }
+    } else {
+      this.worker.startTurn(turnId, mode)
+    }
+    this.watchLfm3Audio()
     this.setState('listening')
-    return { turnId }
+    this.log('turn start', {
+      turn: turnId,
+      mode,
+      keepTalking: this.keepTalking(),
+      ...(this.lfm3Turn
+        ? { autoEnd: this.lfm3Turn.autoEnd, pauseMs: this.lfm3PauseMs(), worker: this.lfm3?.state }
+        : {}),
+      interruption: interruption ? true : undefined,
+    })
+    return { turnId, seq: this.stateSeq }
   }
 
   pushAudio(turnId: string, frame: Buffer): void {
     // Audio from an old turn is dropped, so a late frame cannot pollute a new
     // transcript.
     if (turnId !== this.turnId) return
+    if (this.lfm3Turn) {
+      this.pushLfm3Audio(turnId, frame)
+      return
+    }
     this.worker.pushAudio(frame)
   }
 
-  endTurn(turnId: string): void {
+  endTurn(turnId: string, reason: 'user' | 'pause' | 'limit' | 'unsure' | 'audio stopped' = 'user'): void {
     if (turnId !== this.turnId) return
+    this.log('turn end', { turn: turnId, reason, ...this.lfm3Turn?.detector.stats() })
     // The user has stopped listening, so 20x stops talking. Speaking follows
     // listening: an answer read to a closed microphone talks over whatever the
     // user turned to next.
     this.stopSpeaking()
-    this.setState('transcribing')
+    this.setState('transcribing', this.lfm3Turn && this.isLfm3Loading() ? 'loading' : undefined)
+    if (this.lfm3Turn) {
+      void this.recogniseLfm3Turn(turnId)
+      return
+    }
     this.worker.endTurn(turnId)
   }
 
-  cancelTurn(turnId?: string): void {
+  /**
+   * Cancels a turn. Without an ID: the open turn, or else the LFM3 reply that
+   * is being prepared or spoken.
+   */
+  cancelTurn(turnId?: string, reason?: VoiceCancelReason): void {
     const id = turnId ?? this.turnId
-    if (!id) return
+    if (!id) {
+      if (this.abandonLfm3Reply('stopped')) this.speech.interrupt()
+      return
+    }
     if (this.turnId === id) {
+      this.log('turn cancelled', { turn: id, reason: reason ?? 'user', ...this.lfm3Turn?.detector.stats() })
       this.turnId = null
       this.partial = ''
       this.segmentsSent = 0
       this.stopSpeaking()
       this.setState('idle')
     }
+    // Only this turn's LFM3 work. A late cancel for an older turn must not
+    // drop the audio of the turn that replaced it (that left the new turn
+    // listening forever, with no audio reaching the model).
+    if (this.lfm3Turn?.turnId === id) this.lfm3Turn = null
+    if (this.reply?.turnId === id) this.cutReply('stopped')
+    if (this.lfm3Abort && this.lfm3AbortTurnId === id) {
+      this.lfm3Abort.abort()
+      this.lfm3Abort = null
+      this.lfm3AbortTurnId = null
+    }
     this.pending.delete(id)
     this.worker.cancelTurn(id)
-    this.options.notify(VOICE_EVENTS.outcome, { status: 'cancelled', turnId: id } satisfies VoiceActionOutcome)
+    this.options.notify(VOICE_EVENTS.outcome, { status: 'cancelled', turnId: id, ...(reason ? { reason } : {}) } satisfies VoiceActionOutcome)
+  }
+
+  /**
+   * The window was reloaded or its renderer crashed. The microphone, the
+   * speaker and any card went with it, so a turn left open here would listen to
+   * nobody and stand in the way of the next one.
+   */
+  rendererGone(): void {
+    this.cancelTurn()
+    this.stopSpeaking()
+    for (const turnId of [...this.pending.keys()]) this.dismiss(turnId)
+    if (this.state === 'speaking') this.setState('idle')
+  }
+
+  // ── Cutting an LFM3 reply short ───────────────────────────
+
+  /**
+   * Stops the LFM3 reply that is being prepared or spoken, and records how far
+   * it got. A tool call that is already running is left to finish: its result
+   * is recorded, never repeated. Returns false when there was nothing to stop.
+   */
+  private abandonLfm3Reply(reason: VoiceReplyCut, playedMs?: number): boolean {
+    if (!this.reply && !this.lfm3Abort) return false
+    this.cutReply(reason, playedMs)
+    this.lfm3Abort?.abort()
+    this.lfm3Abort = null
+    this.lfm3AbortTurnId = null
+    if (this.state === 'transcribing' || this.state === 'executing') this.setState('idle')
+    return true
+  }
+
+  /** Records that the current reply ends here, unless all of it was heard. */
+  private cutReply(reason: VoiceReplyCut, playedMs?: number): void {
+    const reply = this.reply
+    if (!reply) return
+    this.reply = null
+    const elapsed = reply.startedAt ? Date.now() - reply.startedAt : 0
+    const heardMs = Math.min(playedMs ?? elapsed, reply.audioMs)
+    if (reply.complete && heardMs >= reply.audioMs - LFM3_HEARD_MARGIN_MS) return
+    this.latencyPending = false
+    reply.cut = { reason, heard: heardPart(reply.text, heardMs, reply.audioMs, reply.complete) }
+    if (!reply.entryId) {
+      // Still being worked on. The next turn may ask about it before it ends.
+      this.chat.setTurn(reply.memoryTurn, [
+        { role: 'user', content: reply.transcript },
+        { role: 'assistant', content: heardForModel(reply) },
+      ])
+      return
+    }
+    this.chat.updateEntry(reply.entryId, {
+      cut: reason,
+      ...(reply.factual ? {} : { text: heardForUser(reply) }),
+    })
+    if (!reply.factual) this.chat.setReply(reply.memoryTurn, heardForModel(reply))
+    this.emitConversation()
+  }
+
+  /** Records a turn that ended after the user had already cut it short. */
+  private recordCutTurn(reply: Lfm3Reply, outcome: StandaloneOutcome): void {
+    const cut = reply.cut?.reason ?? 'stopped'
+    const steps = 'steps' in outcome ? (outcome.steps ?? []) : []
+    const history = outcome.history ?? [{ role: 'user' as const, content: reply.transcript }]
+    const tools = steps.length ? { tools: steps.map((step) => step.tool) } : {}
+    if ((outcome.status === 'executed' || outcome.status === 'rejected') && steps.length) {
+      // The tool had run by then. What it did stands, and the user has to know.
+      this.chat.setTurn(reply.memoryTurn, history)
+      this.chat.addEntry({ role: 'assistant', text: outcome.message, cut, ...tools })
+    } else {
+      const before = outcome.status === 'cancelled' ? history : history.slice(0, 1)
+      this.chat.setTurn(reply.memoryTurn, [...before, { role: 'assistant', content: heardForModel(reply) }])
+      this.chat.addEntry({ role: 'assistant', text: heardForUser(reply), cut, ...tools })
+    }
+    this.emitConversation()
+    if (!this.turnId) this.armLfm3IdleTimer()
+  }
+
+  private newReply(turnId: string, transcript: string): Lfm3Reply {
+    return {
+      turnId,
+      transcript,
+      text: '',
+      audioMs: 0,
+      startedAt: 0,
+      complete: false,
+      memoryTurn: this.chat.reserveTurn(),
+      entryId: null,
+      factual: false,
+    }
   }
 
   // ── Worker events ─────────────────────────────────────────
@@ -443,6 +781,15 @@ export class VoiceSessionManager {
       return
     }
 
+    // Standalone LFM3 mode: a spoken command goes to the local model and the
+    // allow-listed task-management tools only. The deterministic parser and the
+    // agent-backed action service are not used, so nothing here can start or
+    // message a coding agent.
+    if (mode === 'command' && this.isStandaloneMode()) {
+      await this.runStandalone(turnId, text, context)
+      return
+    }
+
     const interpretation = interpretTranscript(text, mode)
     if (interpretation.kind === 'dictation') {
       this.setState('idle')
@@ -485,6 +832,7 @@ export class VoiceSessionManager {
   }
 
   private onWorkerError(message: string, code?: string): void {
+    this.log('error', { turn: this.turnId ?? undefined, code, message })
     if (this.turnId) {
       this.options.notify(VOICE_EVENTS.outcome, {
         status: 'rejected',
@@ -671,15 +1019,645 @@ export class VoiceSessionManager {
       return
     }
     this.pending.delete(turnId)
+    if (entry.proposal.intent.type === 'lfm3_tool') {
+      await this.runStandaloneConfirmed(turnId, entry.proposal, entry.context)
+      return
+    }
     const proposal = choice ? applyChoice(entry.proposal, choice) : entry.proposal
     await this.runProposal(turnId, proposal, entry.context, true)
   }
 
   /** The user dismissed the confirmation card. Nothing runs. */
   dismiss(turnId: string): void {
+    const entry = this.pending.get(turnId)
+    if (entry?.proposal.intent.type === 'lfm3_tool') {
+      const text = entry.proposal.intent.tool === STANDALONE_MESSAGE_TOOL ? 'Cancelled. Nothing was sent.' : 'Cancelled. Nothing was changed.'
+      this.chat.addEntry({ role: 'assistant', text })
+      this.chat.addTurn([
+        { role: 'user', content: entry.proposal.transcript },
+        { role: 'assistant', content: text, ...cancelledMessage(entry.proposal) },
+      ])
+      this.emitConversation()
+    }
     this.pending.delete(turnId)
-    this.setState('idle')
+    // A turn opened since then is left alone.
+    if (!this.turnId) this.setState('idle')
     this.options.notify(VOICE_EVENTS.outcome, { status: 'cancelled', turnId } satisfies VoiceActionOutcome)
+  }
+
+  // ── Standalone LFM3 tool calling ──────────────────────────
+
+  /**
+   * On whenever LFM3 Audio is the active speech model, unless the user opted
+   * out. The renderer receives the same answer in the snapshot, so the top-bar
+   * microphone starts a command turn exactly when this loop will take it.
+   */
+  isStandaloneMode(): boolean {
+    return isVoiceStandaloneActive({
+      activeModelId: this.activeModelId(),
+      setting: this.options.db.getSetting(VOICE_SETTING_KEYS.standaloneTools),
+      customModelDir: this.options.db.getSetting(VOICE_SETTING_KEYS.customModelDir),
+    })
+  }
+
+  /**
+   * The loop for one request. Its only side effect is the guarded MCP caller
+   * below; of the agent manager it sees only whether a message can be sent.
+   */
+  private standaloneLoop(turnId: string, abort: AbortController | null, reply: Lfm3Reply): VoiceStandaloneToolLoop | { error: string } {
+    const mcp = this.options.taskMcpCall
+    if (!mcp) {
+      this.log('tools offered', { turn: turnId, count: 0 })
+      return { error: 'Task tools are not available.' }
+    }
+    let generate = this.options.standaloneGenerate
+    if (!generate) {
+      const client = this.lfm3
+      if (!client) {
+        return { error: 'LFM3 is not ready. Check Voice settings.' }
+      }
+      generate = (request) => this.generateWithLfm3(client, turnId, request, abort, reply)
+    }
+    return new VoiceStandaloneToolLoop({
+      generate,
+      // Defence in depth: the loop validates every call already, and this
+      // caller refuses anything outside the allow-list a second time.
+      callTool: async (name, args) => {
+        if (!findStandaloneTool(name)) throw new Error(`The tool ${name} is not allowed in standalone voice mode.`)
+        return mcp(name, args)
+      },
+      agentState: (taskId) => this.messageTarget(taskId),
+      quickCreate: () => this.options.db.getSetting(VOICE_SETTING_KEYS.quickCreate) === 'true',
+      onEvent: (event, fields) => this.log(event, { turn: turnId, ...fields }),
+    })
+  }
+
+  /**
+   * Whether a spoken message may go to this task. `send_message` creates a
+   * session when there is none to resume, so a task that never had one is
+   * refused: voice does not start agents.
+   */
+  private messageTarget(taskId: string): StandaloneAgentState {
+    const task = this.options.db.getTask(taskId)
+    if (!task) return 'none'
+    const live = this.options.agents.findSessionByTaskId(taskId)
+    // A triage session only picks an agent. It is not the agent on the task.
+    if (live && !live.session.isTriageSession) {
+      return this.options.agents.getSessionStatus(live.sessionId)?.status === 'waiting_approval' ? 'waiting' : 'ready'
+    }
+    return task.agent_id && task.session_id && !live ? 'ready' : 'none'
+  }
+
+  /**
+   * One model step through the warm worker. A direct answer is spoken while it
+   * is generated: the first audio reaches the speaker about a second after the
+   * decision, instead of after the whole reply and a separate TTS pass.
+   */
+  private async generateWithLfm3(
+    client: Lfm3WorkerClient,
+    turnId: string,
+    request: Parameters<StandaloneGenerate>[0],
+    abort: AbortController | null,
+    reply: Lfm3Reply
+  ): Promise<string | StandaloneSpokenReply> {
+    let speechId: string | null = null
+    let replyEntry: string | null = null
+    let replyText = ''
+    const onAudio = (chunk: { pcm: Buffer; sampleRate: number }): void => {
+      if (abort?.signal.aborted) return
+      if (!speechId) {
+        speechId = this.speech.openExternalSpeech({
+          source: 'voice_chat',
+          voiceTurnId: turnId,
+          sampleRate: chunk.sampleRate,
+          // Barge-in, Escape or a new turn stops the generation as well.
+          onCancel: () => abort?.abort(),
+        })
+        if (!speechId) return
+        this.noteFirstAudio()
+      }
+      this.speech.pushExternalSpeech(speechId, chunk.pcm, chunk.sampleRate)
+    }
+    try {
+      const result = await client.chat(
+        {
+          messages: request.messages,
+          tools: request.tools,
+          speak: Boolean(request.speak),
+          speakSystem: STANDALONE_SPEAK_PROMPT,
+          ...(request.prefix ? { prefix: request.prefix } : {}),
+          ...(request.answerOnly ? { answerOnly: true } : {}),
+          maxTokens: 600,
+          maxSeconds: 30,
+        },
+        {
+          ...(abort ? { signal: abort.signal } : {}),
+          onText: (delta) => {
+            replyText += delta
+            reply.text = replyText
+            if (!replyEntry) replyEntry = this.chat.addEntry({ role: 'assistant', text: replyText, pending: true })
+            else this.chat.updateEntry(replyEntry, { text: replyText })
+            this.emitConversation()
+          },
+          onAudio,
+        }
+      )
+      if (speechId) this.speech.endExternalSpeech(speechId)
+      if (replyEntry) this.chat.removeEntry(replyEntry)
+      console.info(
+        '[voice] LFM3 step',
+        JSON.stringify({ kind: result.kind, ms: result.ms, decisionMs: result.decisionMs, speakPrefillMs: result.speakPrefillMs, firstAudioMs: result.firstAudioMs, ttsFallback: result.ttsFallback })
+      )
+      if (result.kind === 'tool_call') return result.text
+      // Spoken only if the audio actually reached the speaker.
+      if (result.spoken && speechId) return { kind: 'spoken', text: result.text }
+      return result.text
+    } catch (err) {
+      if (speechId) this.speech.endExternalSpeech(speechId, abort?.signal.aborted ? undefined : String(err))
+      if (replyEntry) this.chat.removeEntry(replyEntry)
+      throw err
+    }
+  }
+
+  private async runStandalone(turnId: string, transcript: string, context: VoiceUiContext): Promise<void> {
+    // Stays in `transcribing` while the model decides, exactly like an
+    // unconfirmed proposal, so a confirmation card can still follow.
+    this.setState('transcribing')
+    const abort = new AbortController()
+    this.lfm3Abort = abort
+    this.lfm3AbortTurnId = turnId
+    this.chat.addEntry({ role: 'user', text: transcript })
+    this.emitConversation()
+    const history = this.chat.history()
+    const reply = this.newReply(turnId, transcript)
+    this.reply = reply
+    const loop = this.standaloneLoop(turnId, abort, reply)
+    const outcome: StandaloneOutcome =
+      'error' in loop
+        ? { status: 'rejected', turnId, reason: 'failed', message: loop.error }
+        : await loop.run(turnId, transcript, history, { speak: true, signal: abort.signal })
+    if (this.lfm3Abort === abort) this.lfm3Abort = null
+    if (abort.signal.aborted) {
+      // The user cut it short (barge-in, Escape, a new turn). Another turn may
+      // be open by now, so its state is left alone.
+      this.recordCutTurn(reply, outcome)
+      return
+    }
+    await this.finishStandalone(turnId, outcome, context, reply)
+  }
+
+  private async runStandaloneConfirmed(
+    turnId: string,
+    proposal: VoiceIntentProposal,
+    context: VoiceUiContext
+  ): Promise<void> {
+    const reply = this.newReply(turnId, proposal.transcript)
+    // The user may already be talking about something else. The confirmed
+    // change is still made, but its result is shown, not spoken over them.
+    if (this.turnId || this.lfm3Abort) {
+      reply.cut = { reason: 'interrupted', heard: '' }
+      this.recordCutTurn(reply, await this.runConfirmedCall(turnId, proposal, reply))
+      return
+    }
+    this.setState('executing')
+    // The result is spoken now, over whatever LFM3 was still saying.
+    this.cutReply('interrupted')
+    this.reply = reply
+    // Only silences the result. The confirmed call itself always completes.
+    const abort = new AbortController()
+    this.lfm3Abort = abort
+    this.lfm3AbortTurnId = turnId
+    // Time this step from the confirmation, not from when the words ended:
+    // the wait for the user's click is not model latency.
+    if (this.lfm3) {
+      this.lfm3TurnEndedAt = Date.now()
+      this.lfm3AsrMs = 0
+      this.firstAudioAt = 0
+    }
+    const outcome = await this.runConfirmedCall(turnId, proposal, reply)
+    if (this.lfm3Abort === abort) this.lfm3Abort = null
+    if (abort.signal.aborted) {
+      this.recordCutTurn(reply, outcome)
+      return
+    }
+    await this.finishStandalone(turnId, outcome, context, reply)
+  }
+
+  private async runConfirmedCall(
+    turnId: string,
+    proposal: VoiceIntentProposal,
+    reply: Lfm3Reply
+  ): Promise<StandaloneOutcome> {
+    const loop = this.standaloneLoop(turnId, null, reply)
+    if ('error' in loop) return { status: 'rejected', turnId, reason: 'failed', message: loop.error }
+    return loop.runConfirmed(turnId, proposal)
+  }
+
+  private async finishStandalone(
+    turnId: string,
+    outcome: StandaloneOutcome,
+    context: VoiceUiContext,
+    reply: Lfm3Reply
+  ): Promise<void> {
+    if (outcome.status === 'needs_confirmation') {
+      // Remembered once the user has confirmed or cancelled it.
+      this.chat.dropTurn(reply.memoryTurn)
+      this.reply = null
+      this.pending.set(turnId, { proposal: outcome.proposal, context })
+      this.chat.addEntry({ role: 'assistant', text: `${outcome.proposal.summary}? Confirm on screen.`, tools: [outcome.proposal.intent.type === 'lfm3_tool' ? outcome.proposal.intent.tool : ''] })
+      this.emitConversation()
+      this.setState('awaiting_confirmation')
+      this.options.notify(VOICE_EVENTS.outcome, outcome)
+      return
+    }
+    if (outcome.status === 'executed' || outcome.status === 'rejected') {
+      this.chat.setTurn(reply.memoryTurn, outcome.history ?? [])
+      // A spoken reply keeps its own words: the message is a shortened copy.
+      if (!outcome.spoken) reply.text = outcome.message
+      reply.factual = !outcome.spoken && Boolean(outcome.steps?.length)
+      reply.complete = Boolean(outcome.spoken)
+      reply.entryId = this.chat.addEntry({
+        role: 'assistant',
+        text: outcome.message,
+        ...(outcome.steps?.length ? { tools: outcome.steps.map((step) => step.tool) } : {}),
+        ...(outcome.status === 'rejected' ? { error: true } : {}),
+      })
+    }
+    if (outcome.status !== 'executed' && outcome.status !== 'rejected') {
+      this.options.notify(VOICE_EVENTS.outcome, outcome)
+      this.setState('idle')
+      return
+    }
+    // A reply the model did not speak yet (a grounded result, a refusal or an
+    // error) is spoken now with the same LFM3 voice, before the outcome is
+    // sent, so the renderer knows a reply is playing when it sees the outcome.
+    let spoken = Boolean(outcome.spoken)
+    if (!spoken) {
+      spoken = await this.speech.speak({
+        text: outcome.message,
+        source: 'voice_chat',
+        voiceTurnId: turnId,
+        ...(outcome.status === 'executed' && outcome.taskId ? { taskId: outcome.taskId } : {}),
+      })
+    }
+    // Nothing was said, so nothing can be interrupted.
+    if (!spoken) reply.complete = true
+    // The timings are complete once the reply has been produced: now if the
+    // model already spoke it, else when the LFM3 voice finishes it.
+    if (outcome.spoken || !spoken) this.reportLatency()
+    else this.latencyPending = true
+    this.options.notify(VOICE_EVENTS.outcome, outcome)
+    if (!spoken && this.state !== 'speaking') this.setState('idle')
+    this.armLfm3IdleTimer()
+  }
+
+  // ── The LFM3 worker and conversation ──────────────────────
+
+  /** True when the active speech model is LFM3 Audio (whatever the opt-out). */
+  private isLfm3Model(): boolean {
+    return Boolean(this.lfm3ModelDir) && isLfm3VoiceModelId(this.activeModelId()) &&
+      !this.options.db.getSetting(VOICE_SETTING_KEYS.customModelDir)
+  }
+
+  /** "Keep talking": the turn ends at a pause and the microphone reopens after the reply. */
+  private keepTalking(): boolean {
+    return this.options.db.getSetting(VOICE_SETTING_KEYS.conversation) !== 'false'
+  }
+
+  /** Creates (or reuses) the warm worker for this model and prewarms it. */
+  private ensureLfm3(pythonPath: string, modelDir: string): void {
+    if (this.lfm3 && (this.lfm3.pythonPath !== pythonPath || this.lfm3.modelDir !== modelDir)) {
+      this.stopLfm3()
+    }
+    if (!this.lfm3) {
+      const create =
+        this.options.createLfm3Client ??
+        ((python: string, dir: string) =>
+          new Lfm3WorkerClient({ pythonPath: python, modelDir: dir, log: (line) => console.warn(line) }))
+      this.lfm3 = create(pythonPath, modelDir)
+    }
+    this.speech.setLfm3Client?.(this.lfm3)
+    // Load the model now, while the user is still reaching for the microphone.
+    // Loading takes a few seconds and happens once.
+    if (this.isEnabled()) {
+      const client = this.lfm3
+      void client
+        .start()
+        .then(() =>
+          client.warm([
+            { system: STANDALONE_SYSTEM_PROMPT, tools: standaloneToolsForModel() },
+            { system: STANDALONE_SPEAK_PROMPT },
+          ])
+        )
+        .catch((err) => console.warn('[voice] LFM3 prewarm failed:', err instanceof Error ? err.message : err))
+      this.armLfm3IdleTimer()
+    }
+  }
+
+  private stopLfm3(): void {
+    this.clearLfm3IdleTimer()
+    this.cutReply('stopped')
+    this.lfm3Abort?.abort()
+    this.lfm3Abort = null
+    this.lfm3Turn = null
+    if (!this.lfm3) return
+    this.speech.setLfm3Client?.(null)
+    this.lfm3.stop()
+    this.lfm3 = null
+  }
+
+  private armLfm3IdleTimer(): void {
+    this.clearLfm3IdleTimer()
+    if (!this.lfm3) return
+    this.lfm3IdleTimer = setTimeout(() => {
+      // Free the memory; the next turn starts it again while the user talks.
+      if (!this.turnId && this.state !== 'speaking') this.lfm3?.stop()
+    }, LFM3_IDLE_STOP_MS)
+    this.lfm3IdleTimer.unref?.()
+  }
+
+  private clearLfm3IdleTimer(): void {
+    if (this.lfm3IdleTimer) clearTimeout(this.lfm3IdleTimer)
+    this.lfm3IdleTimer = null
+  }
+
+  /** Keeps the turn's audio, and ends the turn when the user has finished speaking. */
+  private pushLfm3Audio(turnId: string, frame: Buffer): void {
+    const turn = this.lfm3Turn
+    if (!turn) return
+    turn.lastAudioAt = Date.now()
+    turn.micOpen = true
+    if (turn.bytes + frame.length > LFM3_MAX_TURN_BYTES) {
+      // A minute is the limit, as for the other models.
+      this.endTurn(turnId, 'limit')
+      return
+    }
+    turn.frames.push(Buffer.from(frame))
+    turn.bytes += frame.length
+    const { detector } = turn
+    if (detector.push(frame)) this.log('speech start', { turn: turnId, ...detector.stats() })
+    if (!turn.autoEnd) return
+    if (detector.heard) {
+      if (detector.silenceMs >= this.lfm3PauseMs()) this.endTurn(turnId, 'pause')
+      return
+    }
+    // Counted in audio, not on the clock: when the window is busy the audio
+    // arrives late, and the words of somebody who did speak are still coming.
+    if (detector.audioMs < LFM3_NO_SPEECH_TIMEOUT_MS) return
+    if (detector.hasSound) this.endTurn(turnId, 'unsure')
+    else this.cancelTurn(turnId, detector.isDigitalSilence ? 'no_sound' : 'no_speech')
+  }
+
+  /** Ends the LFM3 turn when its audio never arrives or stops. */
+  private watchLfm3Audio(): void {
+    if (this.lfm3AudioTimer) clearInterval(this.lfm3AudioTimer)
+    this.lfm3AudioTimer = null
+    if (!this.lfm3Turn) return
+    const timer = setInterval(() => {
+      const turn = this.lfm3Turn
+      if (!turn || turn.turnId !== this.turnId) {
+        clearInterval(timer)
+        return
+      }
+      const limit = turn.micOpen ? LFM3_NO_AUDIO_TIMEOUT_MS : LFM3_MIC_OPEN_TIMEOUT_MS
+      if (Date.now() - turn.lastAudioAt < limit) return
+      clearInterval(timer)
+      if (turn.detector.heard) this.endTurn(turn.turnId, 'audio stopped')
+      else this.cancelTurn(turn.turnId, 'no_sound')
+    }, 1000)
+    timer.unref?.()
+    this.lfm3AudioTimer = timer
+  }
+
+  /** The renderer owns the microphone; this puts what it saw next to the turn in the log. */
+  noteCapture(report: VoiceCaptureReport): void {
+    if (report.event === 'open' && this.lfm3Turn) {
+      this.lfm3Turn.micOpen = true
+      this.lfm3Turn.lastAudioAt = Date.now()
+    }
+    this.log(`mic ${report.event}`, { turn: this.turnId ?? undefined, device: report.device, detail: report.detail })
+  }
+
+  private isLfm3Loading(): boolean {
+    return this.lfm3?.state === 'starting' || this.lfm3?.state === 'stopped'
+  }
+
+  /** Recognises the finished LFM3 turn and hands the words on. */
+  private async recogniseLfm3Turn(turnId: string): Promise<void> {
+    const turn = this.lfm3Turn
+    this.lfm3Turn = null
+    const client = this.lfm3
+    this.lfm3TurnEndedAt = Date.now()
+    this.lfm3AsrMs = 0
+    this.firstAudioAt = 0
+    if (!turn || !client) {
+      await this.onFinal(turnId, '')
+      return
+    }
+    const abort = new AbortController()
+    this.lfm3Abort = abort
+    this.lfm3AbortTurnId = turnId
+    let text = ''
+    try {
+      const loading = this.isLfm3Loading()
+      this.log('submit', { turn: turnId, audioMs: Math.round(turn.bytes / 32), worker: client.state })
+      await client.start()
+      // `setState` drops a repeated state, and only the detail changes here.
+      if (loading && turnId === this.turnId) {
+        this.options.notify(VOICE_EVENTS.state, { state: this.state, turnId, seq: this.stateSeq })
+      }
+      const result = await client.asr(Buffer.concat(turn.frames), { signal: abort.signal, timeoutMs: LFM3_ASR_TIMEOUT_MS })
+      text = result.text
+      this.log('recognised', { turn: turnId, ms: Date.now() - this.lfm3TurnEndedAt, chars: text.length })
+    } catch (err) {
+      if (this.lfm3Abort === abort) this.lfm3Abort = null
+      if (abort.signal.aborted || (err instanceof Lfm3WorkerError && err.code === 'cancelled')) return
+      if (turnId !== this.turnId) return
+      const message = `LFM3 could not hear that: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300)
+      this.log('error', { turn: turnId, message })
+      this.turnId = null
+      this.chat.addEntry({ role: 'assistant', text: message, error: true })
+      this.emitConversation()
+      this.options.notify(VOICE_EVENTS.outcome, { status: 'rejected', turnId, reason: 'failed', message } satisfies VoiceActionOutcome)
+      this.setState('idle')
+      return
+    }
+    if (this.lfm3Abort === abort) this.lfm3Abort = null
+    this.lfm3AsrMs = Date.now() - this.lfm3TurnEndedAt
+    if (abort.signal.aborted) return
+    if (turn.interrupted && isReplyEcho(text, turn.interrupted)) {
+      this.log('ignored', { turn: turnId, reason: 'LFM3 heard itself' })
+      text = ''
+    }
+    await this.onFinal(turnId, text)
+  }
+
+  private firstAudioAt = 0
+
+  private noteFirstAudio(): void {
+    if (!this.firstAudioAt) this.firstAudioAt = Date.now()
+  }
+
+  private latency: VoiceTurnLatency | undefined
+  /** The reply is still being spoken; report the timings when it ends. */
+  private latencyPending = false
+
+  private reportLatency(): void {
+    this.latencyPending = false
+    if (!this.lfm3TurnEndedAt) return
+    const now = Date.now()
+    this.latency = {
+      asrMs: this.lfm3AsrMs,
+      firstAudioMs: this.firstAudioAt ? this.firstAudioAt - this.lfm3TurnEndedAt : null,
+      totalMs: now - this.lfm3TurnEndedAt,
+    }
+    console.info('[voice] LFM3 turn latency', JSON.stringify(this.latency))
+    this.lfm3TurnEndedAt = 0
+    this.emitConversation()
+  }
+
+  /** The conversation as the overlay shows it. */
+  getConversation(): VoiceConversationEvent {
+    return { entries: this.chat.view(), ...(this.latency ? { latency: this.latency } : {}) }
+  }
+
+  /** "New conversation": forgets the history and clears the overlay. */
+  clearConversation(): VoiceConversationEvent {
+    this.chat.clear()
+    this.latency = undefined
+    this.emitConversation()
+    return this.getConversation()
+  }
+
+  private emitConversation(): void {
+    this.options.notify(VOICE_EVENTS.conversation, this.getConversation())
+  }
+
+  // ── LFM3 Python runtime ───────────────────────────────────
+
+  getLfm3Runtime(): VoiceLfm3RuntimeStatus {
+    return this.lfm3Runtime
+  }
+
+  /**
+   * Looks for a working LFM3 Python (settings, `VOICE_LFM3_PYTHON`, the app
+   * data directory, development layouts) and points the workers at it.
+   */
+  async refreshLfm3Runtime(): Promise<VoiceLfm3RuntimeStatus> {
+    if (this.lfm3Runtime.installing) return this.lfm3Runtime
+    if (!this.lfm3Detecting) {
+      const settingPath = this.options.db.getSetting(VOICE_SETTING_KEYS.lfm3Python) ?? ''
+      const detect =
+        this.options.detectLfm3Runtime ??
+        ((path: string) =>
+          detectLfm3Runtime({
+            settingPath: path,
+            envPath: process.env.VOICE_LFM3_PYTHON,
+            userDataDir: this.userDataDir,
+            appPath: typeof app?.getAppPath === 'function' ? app.getAppPath() : null,
+          }))
+      this.lfm3Detecting = detect(settingPath)
+        .catch((err): VoiceLfm3RuntimeStatus => ({
+          ...this.lfm3Runtime,
+          ready: false,
+          pythonPath: null,
+          error: err instanceof Error ? err.message : String(err),
+        }))
+        .finally(() => {
+          this.lfm3Detecting = null
+        })
+    }
+    const status = await this.lfm3Detecting
+    this.applyLfm3Runtime(status)
+    return this.lfm3Runtime
+  }
+
+  private applyLfm3Runtime(status: VoiceLfm3RuntimeStatus): void {
+    const pythonPath = status.ready ? status.pythonPath : null
+    const previousError = this.lfm3Runtime.error
+    this.lfm3Runtime = { ...status, installing: false, percent: 0, log: this.lfm3Runtime.log }
+    if (pythonPath && pythonPath !== this.lfm3PythonPath) {
+      console.log(`[voice] LFM3 Python runtime: ${pythonPath} (${status.source}, mlx-vlm ${status.mlxVlmVersion})`)
+    } else if (!pythonPath && (this.lfm3PythonPath || status.error !== previousError)) {
+      console.warn(
+        `[voice] LFM3 Python runtime not found: ${status.error ?? 'unknown reason'} Checked: ${status.checked.join(', ') || 'nothing'}`
+      )
+    }
+    if (pythonPath !== this.lfm3PythonPath) {
+      this.lfm3PythonPath = pythonPath
+      if (!pythonPath) this.stopLfm3()
+    }
+    // Injected workers in tests and embedders may not expose the optional MLX path setter.
+    this.worker.setLfm3PythonPath?.(this.lfm3PythonPath)
+    this.options.notify(VOICE_EVENTS.lfm3Runtime, this.lfm3Runtime)
+  }
+
+  /** Stores the Python the user chose ('' = find it automatically) and loads LFM3 with it. */
+  async setLfm3PythonPath(path: string): Promise<VoiceLfm3RuntimeStatus> {
+    this.options.db.setSetting(VOICE_SETTING_KEYS.lfm3Python, path.trim())
+    return this.reloadLfm3Runtime()
+  }
+
+  /** "Detect again": looks for the runtime and, when LFM3 is selected, loads it. */
+  async reloadLfm3Runtime(): Promise<VoiceLfm3RuntimeStatus> {
+    this.lfm3PythonPath = null
+    await this.refreshLfm3Runtime()
+    await this.reprepareForLfm3()
+    return this.lfm3Runtime
+  }
+
+  /** With LFM3 selected and voice on, loads the model with the current runtime and tells the renderer. */
+  private async reprepareForLfm3(): Promise<void> {
+    if (this.isEnabled() && isLfm3VoiceModelId(this.activeModelId())) {
+      this.worker.unload()
+      await this.prepareEngine()
+    }
+    await this.broadcastStatus()
+  }
+
+  /**
+   * One-click setup: creates `<userData>/lfm3-runtime/venv` with the pinned
+   * mlx-vlm, then loads LFM3 with it. Progress goes out as
+   * `VOICE_EVENTS.lfm3Runtime`.
+   */
+  async installLfm3Runtime(): Promise<VoiceLfm3RuntimeStatus> {
+    if (this.lfm3Runtime.installing) return this.lfm3Runtime
+    const emit = (patch: Partial<VoiceLfm3RuntimeStatus>): void => {
+      this.lfm3Runtime = { ...this.lfm3Runtime, ...patch }
+      this.options.notify(VOICE_EVENTS.lfm3Runtime, this.lfm3Runtime)
+    }
+    emit({ installing: true, percent: 0, log: '', error: null })
+    const install =
+      this.options.installLfm3Runtime ??
+      ((onProgress: (progress: Lfm3InstallProgress) => void) => installLfm3Runtime(this.userDataDir, onProgress))
+    let lastEmit = 0
+    try {
+      await install((progress) => {
+        const log = `${this.lfm3Runtime.log}${progress.output}`.slice(-4000)
+        const percent = progress.percent >= 0 ? progress.percent : this.lfm3Runtime.percent
+        this.lfm3Runtime = { ...this.lfm3Runtime, log, percent }
+        // pip prints a lot; the renderer needs a few updates a second at most.
+        const now = Date.now()
+        if (now - lastEmit > 200 || progress.percent >= 100) {
+          lastEmit = now
+          this.options.notify(VOICE_EVENTS.lfm3Runtime, this.lfm3Runtime)
+        }
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      console.warn('[voice] LFM3 runtime setup failed:', message)
+      emit({ installing: false, error: message, log: `${this.lfm3Runtime.log}${message}\n`.slice(-4000) })
+      throw err
+    }
+    this.lfm3Runtime = { ...this.lfm3Runtime, installing: false }
+    // Automatic detection finds the new environment. A stored path that does
+    // not work would hide it, so it is cleared.
+    const stored = this.options.db.getSetting(VOICE_SETTING_KEYS.lfm3Python) ?? ''
+    if (stored && stored !== this.lfm3Runtime.pythonPath) {
+      const probe = await this.refreshLfm3Runtime()
+      if (probe.source !== 'setting') this.options.db.setSetting(VOICE_SETTING_KEYS.lfm3Python, '')
+    }
+    return this.reloadLfm3Runtime()
   }
 
   // ── Optional runtime ──────────────────────────────────────
@@ -759,6 +1737,7 @@ export class VoiceSessionManager {
   }
 
   stopSpeaking(): void {
+    this.cutReply('stopped')
     // `interrupt`, not `stop`: the message being read must stay unread, or the
     // agent's next few words open a new passage and start it again.
     this.speech.interrupt()
@@ -969,7 +1948,8 @@ export class VoiceSessionManager {
     }
     if (this.state === next) return
     this.state = next
-    this.options.notify(VOICE_EVENTS.state, { state: next, turnId: this.turnId, detail })
+    this.stateSeq += 1
+    this.options.notify(VOICE_EVENTS.state, { state: next, turnId: this.turnId, detail, seq: this.stateSeq })
   }
 
   getState(): VoiceState {
@@ -987,11 +1967,35 @@ export class VoiceSessionManager {
       turnId: this.turnId,
       partial: this.partial,
       final: this.final,
+      standalone: this.isStandaloneMode(),
+      lfm3Runtime: this.lfm3Runtime,
     }
   }
 
   private async broadcastStatus(): Promise<void> {
     this.options.notify(VOICE_EVENTS.status, await this.snapshot())
+  }
+}
+
+/**
+ * What the model remembers saying. Three dots and nothing else: LFM3 reads out
+ * any note such as "(interrupted)" it finds in its own words.
+ */
+function heardForModel(reply: Lfm3Reply): string {
+  return `${reply.cut?.heard ?? ''}...`
+}
+
+function heardForUser(reply: Lfm3Reply): string {
+  return `${reply.cut?.heard ?? ''}…`
+}
+
+/** Electron's app data directory; a temporary one where there is no Electron app (tests). */
+function safeUserDataDir(): string {
+  try {
+    const dir = typeof app?.getPath === 'function' ? app.getPath('userData') : ''
+    return dir || tmpdir()
+  } catch {
+    return tmpdir()
   }
 }
 
@@ -1010,6 +2014,9 @@ function applyChoice(
   return { ...proposal, intent, confidence: 1 }
 }
 
+/** The microphone is blocked by the operating system. */
+export const VOICE_MIC_BLOCKED = 'Microphone blocked. Allow it in System Settings, Privacy.'
+
 function engineMessage(engine: VoiceEngineStatus): string {
   switch (engine.state) {
     case 'engine_missing':
@@ -1021,4 +2028,11 @@ function engineMessage(engine: VoiceEngineStatus): string {
     default:
       return 'Voice is not ready.'
   }
+}
+
+/** A cancelled message keeps its target and text, for "no, I meant the other task". */
+function cancelledMessage({ intent, target }: VoiceIntentProposal): Pick<StandaloneChatMessage, 'ask'> {
+  if (intent.type !== 'lfm3_tool' || intent.tool !== STANDALONE_MESSAGE_TOOL || !target) return {}
+  const task = { id: String(intent.arguments.task_id), title: target }
+  return { ask: { action: 'message', need: 'nothing', tasks: [task], text: String(intent.arguments.text) } }
 }

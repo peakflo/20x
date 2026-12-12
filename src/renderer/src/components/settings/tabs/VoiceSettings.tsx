@@ -1,20 +1,23 @@
 import { useEffect, useState } from 'react'
-import { Check, Download, FolderOpen, Loader2, Mic, Square, Trash2 } from 'lucide-react'
+import { Check, Download, FolderOpen, Loader2, Mic, Sparkles, Square, Trash2 } from 'lucide-react'
 import { SettingsSection } from '../SettingsSection'
 import { Label } from '@/components/ui/Label'
 import { Switch } from '@/components/ui/Switch'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { settingsApi, voiceApi } from '@/lib/ipc-client'
-import { selectVoiceSetupComplete, useVoiceStore } from '@/stores/voice-store'
+import { isLfm3RuntimeUnchecked, selectVoiceSetupComplete, useVoiceStore } from '@/stores/voice-store'
 import { VoiceRuntimeRow } from '@/components/voice/VoiceRuntimeRow'
+import { Lfm3RuntimeRow } from '@/components/voice/Lfm3RuntimeRow'
 import { AdvancedDisclosure } from '../AdvancedDisclosure'
 import { SpokenAnswerSettings } from './SpokenAnswerSettings'
 import {
   VOICE_DEFAULT_ENDPOINT_SILENCE,
   VOICE_DEFAULT_SHORTCUT,
   VOICE_ENDPOINT_SILENCE_CHOICES,
-  VOICE_SETTING_KEYS
+  VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE,
+  VOICE_SETTING_KEYS,
+  isLfm3VoiceModelId
 } from '@shared/voice'
 
 function formatSize(bytes: number): string {
@@ -47,7 +50,8 @@ export function VoiceSettings() {
   const voiceState = useVoiceStore((s) => s.state)
   const turnId = useVoiceStore((s) => s.turnId)
   const partial = useVoiceStore((s) => s.partial)
-  const level = useVoiceStore((s) => s.level)
+  // The page is large: it follows the loudness only while the meter is shown.
+  const level = useVoiceStore((s) => (s.turnId ? s.level : 0))
   const testTranscript = useVoiceStore((s) => s.testTranscript)
   const startTest = useVoiceStore((s) => s.startTest)
   const endTurn = useVoiceStore((s) => s.endTurn)
@@ -60,11 +64,17 @@ export function VoiceSettings() {
   const selectModel = useVoiceStore((s) => s.selectModel)
   const setCustomModelDir = useVoiceStore((s) => s.setCustomModelDir)
   const setShortcut = useVoiceStore((s) => s.setShortcut)
+  const standaloneActive = useVoiceStore((s) => s.standalone)
+  const setStandaloneToolsSetting = useVoiceStore((s) => s.setStandaloneTools)
+  const lfm3Runtime = useVoiceStore((s) => s.lfm3Runtime)
 
   const conversation = useVoiceStore((s) => s.conversation)
   const setConversation = useVoiceStore((s) => s.setConversation)
-  const [endpointSilence, setEndpointSilence] = useState(VOICE_DEFAULT_ENDPOINT_SILENCE)
+  const [endpointSilence, setEndpointSilence] = useState<number | null>(null)
   const [quickCreate, setQuickCreate] = useState(false)
+  // An opt-out: on unless the user stored 'false'. It only takes effect with
+  // LFM3 Audio as the active model.
+  const [standaloneTools, setStandaloneTools] = useState(true)
   const [customDir, setCustomDir] = useState('')
   const [shortcutDraft, setShortcutDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -74,6 +84,7 @@ export function VoiceSettings() {
   useEffect(() => {
     void initialize()
     void settingsApi.get(VOICE_SETTING_KEYS.quickCreate).then((v) => setQuickCreate(v === 'true'))
+    void settingsApi.get(VOICE_SETTING_KEYS.standaloneTools).then((v) => setStandaloneTools(v !== 'false'))
     void settingsApi.get(VOICE_SETTING_KEYS.customModelDir).then((v) => setCustomDir(v ?? ''))
     void settingsApi.get(VOICE_SETTING_KEYS.advancedStt).then((v) => {
       setAdvanced(v === 'true')
@@ -83,7 +94,7 @@ export function VoiceSettings() {
     })
     void settingsApi
       .get(VOICE_SETTING_KEYS.endpointSilence)
-      .then((v) => setEndpointSilence(Number(v) || VOICE_DEFAULT_ENDPOINT_SILENCE))
+      .then((v) => setEndpointSilence(Number(v) || null))
   }, [initialize])
 
   useEffect(() => setShortcutDraft(shortcut || VOICE_DEFAULT_SHORTCUT), [shortcut])
@@ -107,6 +118,10 @@ export function VoiceSettings() {
     setAdvanced(next)
     void settingsApi.set(VOICE_SETTING_KEYS.advancedStt, next ? 'true' : 'false')
   }
+
+  const lfm3Active = models.some((m) => m.active && m.installed && isLfm3VoiceModelId(m.id))
+  // LFM3 is selected but cannot run: say so.
+  const lfm3NeedsRuntime = lfm3Active && lfm3Runtime !== null && !lfm3Runtime.ready && !isLfm3RuntimeUnchecked(lfm3Runtime)
 
   // Say what is wrong, and nothing when nothing is wrong.
   const listeningProblem =
@@ -138,6 +153,40 @@ export function VoiceSettings() {
             </p>
           </div>
           <Switch checked={enabled} disabled={!setupComplete} onCheckedChange={(next) => void setEnabled(next)} />
+        </div>
+
+        <div
+          className="flex items-center justify-between gap-3 rounded-lg border border-border p-3"
+          data-testid="voice-standalone-tools"
+        >
+          <div className="space-y-0.5">
+            <Label className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4" />
+              Talk to LFM3
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              The top-right mic chats with LFM3 and can manage your tasks.
+            </p>
+            {lfm3NeedsRuntime && standaloneActive && (
+              <p className="text-xs text-yellow-500" data-testid="voice-standalone-needs-runtime">
+                LFM3 needs its Python runtime. Set it up below.
+              </p>
+            )}
+            {!lfm3Active && (
+              <p className="text-xs text-yellow-500" data-testid="voice-standalone-needs-lfm3">
+                Select LFM3 Audio below to use this.
+              </p>
+            )}
+          </div>
+          <Switch
+            checked={lfm3Active && standaloneTools}
+            disabled={!lfm3Active}
+            onCheckedChange={(next) => {
+              setStandaloneTools(next)
+              void setStandaloneToolsSetting(next)
+            }}
+            data-testid="voice-standalone-tools-switch"
+          />
         </div>
 
         {listeningProblem && (
@@ -190,6 +239,7 @@ export function VoiceSettings() {
                       <p className="mt-1 text-xs text-yellow-500">The checksum for this model is not recorded yet.</p>
                     )}
                     {model.error && <p className="mt-1 text-xs text-red-400">{model.error}</p>}
+                    {isLfm3VoiceModelId(model.id) && model.installed && <Lfm3RuntimeRow />}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
@@ -348,7 +398,7 @@ export function VoiceSettings() {
                 />
               </div>
 
-              {conversation && (
+              {(conversation || standaloneActive) && (
                 <div className="flex items-center justify-between gap-3">
                   <Label htmlFor="voice-endpoint" className="text-xs font-normal text-muted-foreground">
                     A pause this long ends a sentence
@@ -356,7 +406,10 @@ export function VoiceSettings() {
                   <select
                     id="voice-endpoint"
                     className="rounded-md border border-border bg-input px-2 py-1 text-xs text-foreground"
-                    value={endpointSilence}
+                    value={
+                      endpointSilence ??
+                      (standaloneActive ? VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE : VOICE_DEFAULT_ENDPOINT_SILENCE)
+                    }
                     onChange={(e) => {
                       const seconds = Number(e.target.value)
                       setEndpointSilence(seconds)

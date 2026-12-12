@@ -59,6 +59,8 @@ beforeEach(() => {
   useUIStore.setState({ showOrchestrator: false })
   useVoiceStore.setState({
     conversation: true,
+    standalone: false,
+    turnId: null,
     toggleTurn: toggleTurn as never,
     initialize: (async () => undefined) as never,
     setContextProvider: vi.fn() as never,
@@ -108,5 +110,22 @@ describe('the global shortcut', () => {
       hotkey.fire?.({ action: 'toggle' })
     })
     expect(toggleTurn).toHaveBeenCalledWith('dictation')
+  })
+
+  it('runs a command turn for LFM3 when LFM3 Audio is the active model', async () => {
+    useVoiceStore.setState({ standalone: true })
+    registerComposer(MASTERMIND_COMPOSER_KEY, { getField: () => null, submit: vi.fn() })
+    await act(async () => {
+      render(<Harness />)
+    })
+
+    await act(async () => {
+      hotkey.fire?.({ action: 'toggle' })
+    })
+
+    expect(toggleTurn).toHaveBeenCalledWith('command')
+    // LFM3 answers out loud; Mastermind is neither opened nor written into.
+    expect(useUIStore.getState().showOrchestrator).toBe(false)
+    expect(getActiveComposer()).toBeNull()
   })
 })

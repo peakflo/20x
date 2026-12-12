@@ -210,6 +210,39 @@ describe('VoicePlayback', () => {
     playback.stop()
     expect(onLevel).toHaveBeenLastCalledWith(0)
   })
+
+  it('knows how much of the passage has been heard, without the gaps', () => {
+    const playback = new VoicePlayback()
+    playback.start('s1')
+    playback.play('s1', pcm(1), 24000)
+    currentTime = 0.56
+    expect(playback.playedMs).toBe(500)
+    currentTime = 5 // the next sentence was late
+    playback.play('s1', pcm(2), 24000)
+    currentTime = 6.06
+    expect(playback.playedMs).toBe(2000)
+    playback.start('s2')
+    expect(playback.playedMs).toBe(0)
+  })
+
+  it('remembers what it has just played, for recognising the echo', () => {
+    const playback = new VoicePlayback()
+    const loud = new Uint8Array(24000 * 2)
+    new Int16Array(loud.buffer).fill(16384)
+    playback.start('s1')
+    playback.play('s1', loud, 24000)
+    currentTime = 0.31 // 250 ms of it heard
+    playback.stop()
+    currentTime = 0.41
+
+    const output = playback.recentOutput(500, 4000)
+    expect(output).toHaveLength(2000)
+    const at = (ms: number): number => output[Math.round(ms * 4)]
+    expect(at(100)).toBe(0) // before it began
+    expect(at(200)).toBeCloseTo(0.5, 2)
+    expect(at(390)).toBeCloseTo(0.5, 2)
+    expect(at(410)).toBe(0) // stopped
+  })
 })
 
 describe('toAudioBuffer', () => {

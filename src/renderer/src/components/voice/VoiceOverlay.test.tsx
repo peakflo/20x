@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { cleanup, render, screen, act } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, act } from '@testing-library/react'
 import { VoiceOverlay } from './VoiceOverlay'
 import { useVoiceStore } from '@/stores/voice-store'
 import type { VoiceIntentProposal } from '@shared/voice'
@@ -14,6 +14,8 @@ const CREATE_PROPOSAL: VoiceIntentProposal = {
 
 function reset(partial: Partial<ReturnType<typeof useVoiceStore.getState>> = {}): void {
   useVoiceStore.setState({
+    speaking: false,
+    replyMic: false,
     available: true,
     enabled: true,
     runtime: { installed: true, version: '1.0.0', modulePath: '/tmp/voice', sizeBytes: 0 },
@@ -25,6 +27,9 @@ function reset(partial: Partial<ReturnType<typeof useVoiceStore.getState>> = {})
     level: 0,
     confirmation: null,
     result: null,
+    micSilent: false,
+    micOpening: false,
+    modelLoading: false,
     ...partial,
   })
 }
@@ -88,6 +93,36 @@ describe('VoiceOverlay', () => {
     expect(halo().style.transform).toBe('scale(1.7)')
   })
 
+  it('moves for a quiet voice too', () => {
+    reset({ state: 'listening', turnId: 'turn-1', level: 0.01 })
+    render(<VoiceOverlay />)
+    const halo = screen.getByTestId('voice-level').firstElementChild as HTMLElement
+    expect(Number(/scale\((.*)\)/.exec(halo.style.transform)?.[1])).toBeGreaterThan(1)
+  })
+
+  it('says that the microphone delivers no sound, until it does', () => {
+    reset({ state: 'listening', turnId: 'turn-1', micSilent: true })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-transcript')).toHaveTextContent('No sound from the microphone.')
+    act(() => useVoiceStore.setState({ micSilent: false, micOpening: true }))
+    expect(screen.getByTestId('voice-transcript')).toHaveTextContent('Opening the mic…')
+    act(() => useVoiceStore.setState({ micOpening: false }))
+    expect(screen.getByTestId('voice-transcript')).toHaveTextContent('Speak now')
+  })
+
+  it('tells a loading model from a slow one', () => {
+    vi.useFakeTimers()
+    reset({ state: 'transcribing', turnId: 'turn-1', modelLoading: true })
+    render(<VoiceOverlay />)
+    const text = screen.getByTestId('voice-transcript')
+    expect(text).toHaveTextContent('Loading LFM3…')
+    act(() => useVoiceStore.setState({ modelLoading: false }))
+    expect(text).toHaveTextContent('One moment…')
+    act(() => void vi.advanceTimersByTime(10_000))
+    expect(text).toHaveTextContent('Still working…')
+    vi.useRealTimers()
+  })
+
   it('offers a cross that stops listening', async () => {
     const endTurn = vi.fn(async () => undefined)
     reset({ state: 'listening', turnId: 'turn-1', endTurn: endTurn as never })
@@ -130,6 +165,27 @@ describe('VoiceOverlay', () => {
     reset({ state: 'listening', turnId: 'turn-1', partial: 'create a task to' })
     render(<VoiceOverlay />)
     expect(screen.getByTestId('voice-transcript')).toHaveTextContent('create a task to')
+  })
+
+  it('shows who gets a message and its exact words', () => {
+    const text = 'use Postgres\n<b>and</b> confirm'
+    reset({
+      confirmation: {
+        turnId: 'turn-1',
+        reason: 'policy',
+        proposal: {
+          intent: { type: 'lfm3_tool', tool: 'send_message', arguments: { task_id: 't1', text } },
+          confidence: 1,
+          transcript: 'tell the agent',
+          source: 'lfm3',
+          summary: 'Message the agent on “Dark mode”',
+        },
+      },
+    })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-confirmation')).toHaveTextContent('Message the agent on “Dark mode”')
+    expect(screen.getByTestId('voice-confirm-message').textContent).toBe(text)
+    expect(screen.getByTestId('voice-confirm-yes')).toHaveTextContent('Send')
   })
 
   it('asks for a confirmation before the action runs', async () => {
@@ -180,5 +236,98 @@ describe('VoiceOverlay', () => {
     reset({ result: { kind: 'ok', message: 'Created “Fix login”.', at: Date.now() } })
     render(<VoiceOverlay />)
     expect(screen.getByTestId('voice-result')).toHaveTextContent('Created “Fix login”.')
+  })
+
+  it('keeps showing a spoken command while LFM3 works on it', () => {
+    reset({ state: 'executing', mode: 'command', final: 'what is ready for review' })
+    render(<VoiceOverlay />)
+    expect(screen.getByText('Working on it')).toBeInTheDocument()
+    expect(screen.getByTestId('voice-transcript')).toHaveTextContent('what is ready for review')
+  })
+
+  it('shows the spoken answer of a command as the result', () => {
+    reset({ result: { kind: 'ok', message: 'Two tasks are ready for review.', at: Date.now() } })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-result')).toHaveTextContent('Two tasks are ready for review.')
+  })
+
+  it('says LFM3 is working once the words are in, not that it is still writing them', () => {
+    reset({ state: 'transcribing', mode: 'command', final: 'create a task' })
+    render(<VoiceOverlay />)
+    expect(screen.getByText('Working on it')).toBeInTheDocument()
+    expect(screen.queryByText('Writing the words')).not.toBeInTheDocument()
+  })
+})
+
+describe('VoiceOverlay — LFM3 conversation', () => {
+  beforeEach(() => {
+    cleanup()
+    reset()
+  })
+
+  const entries = [
+    { id: '1', role: 'user' as const, text: 'What is the capital of France?' },
+    { id: '2', role: 'assistant' as const, text: 'The capital of France is Paris.' },
+    { id: '3', role: 'user' as const, text: 'Which tasks are high priority?' },
+    { id: '4', role: 'assistant' as const, text: 'Fix the login bug.', tools: ['list_tasks'] },
+  ]
+
+  it('shows the conversation with the tool used and the turn latency as tooltips', () => {
+    reset({
+      standalone: true,
+      chat: { entries, latency: { asrMs: 600, firstAudioMs: 1900, totalMs: 5400 } },
+      chatUpdatedAt: Date.now(),
+    })
+    render(<VoiceOverlay />)
+    expect(screen.getAllByTestId('voice-chat-user').map((e) => e.textContent)).toEqual([
+      expect.stringContaining('capital of France'),
+      expect.stringContaining('high priority'),
+    ])
+    expect(screen.getAllByTestId('voice-chat-assistant')[1].querySelector('p')?.title).toBe('list_tasks')
+    expect(screen.getByTestId('voice-chat-title').title).toBe('heard in 0.6 s · first audio 1.9 s · done 5.4 s')
+  })
+
+  it('leaves out recognition time for a confirmed step, which had no speech', () => {
+    reset({
+      standalone: true,
+      chat: { entries, latency: { asrMs: 0, firstAudioMs: 470, totalMs: 2600 } },
+      chatUpdatedAt: Date.now(),
+    })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-chat-title').title).not.toContain('heard')
+  })
+
+  it('stays hidden outside LFM3 mode', () => {
+    reset({ standalone: false, chat: { entries }, chatUpdatedAt: Date.now() })
+    render(<VoiceOverlay />)
+    expect(screen.queryByTestId('voice-chat')).not.toBeInTheDocument()
+  })
+
+  it('shows the open microphone while LFM3 speaks, and how to use it', async () => {
+    const cancel = vi.fn(async () => undefined)
+    reset({ standalone: true, speaking: true, replyMic: true, cancel, final: 'tell me a story', mode: 'command' })
+    render(<VoiceOverlay />)
+    expect(screen.getByText('LFM3 is speaking')).toBeInTheDocument()
+    expect(screen.getByTestId('voice-transcript').textContent).toBe('Talk to interrupt')
+    fireEvent.click(screen.getByTestId('voice-stop'))
+    expect(cancel).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(cancel).toHaveBeenCalledTimes(2)
+  })
+
+  it('claims no open microphone when it is closed', () => {
+    reset({ standalone: true, speaking: true, replyMic: false })
+    render(<VoiceOverlay />)
+    expect(screen.queryByText('Talk to interrupt')).not.toBeInTheDocument()
+  })
+
+  it('marks a reply that was cut short', () => {
+    reset({
+      standalone: true,
+      chat: { entries: [{ id: '1', role: 'assistant', text: 'Once upon a…', cut: 'interrupted' }] },
+      chatUpdatedAt: Date.now(),
+    })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-chat-assistant').textContent).toContain('Once upon a…interrupted')
   })
 })

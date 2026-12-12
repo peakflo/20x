@@ -20,7 +20,7 @@ vi.mock('@/lib/ipc-client', () => {
     [
       'onState', 'onPartial', 'onFinal', 'onSegment', 'onOutcome', 'onStatus', 'onError',
       'onNavigate', 'onDictate', 'onRuntimeProgress', 'onHotkey',
-      'onSpeechStart', 'onSpeechChunk', 'onSpeechEnd', 'onModelProgress',
+      'onSpeechStart', 'onSpeechChunk', 'onSpeechEnd', 'onModelProgress', 'onConversation',
     ].map((name) => [name, noop])
   )
   return {

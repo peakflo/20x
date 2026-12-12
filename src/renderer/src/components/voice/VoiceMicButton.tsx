@@ -69,10 +69,10 @@ export function VoiceMicButton({
   const state = useVoiceStore((s) => s.state)
   const engineState = useVoiceStore((s) => s.engine.state)
   const turnId = useVoiceStore((s) => s.turnId)
-  const level = useVoiceStore((s) => s.level)
   const startTurn = useVoiceStore((s) => s.startTurn)
   const endTurn = useVoiceStore((s) => s.endTurn)
   const cancel = useVoiceStore((s) => s.cancel)
+  const micOpening = useVoiceStore((s) => s.micOpening)
   const buttonRef = useRef<HTMLButtonElement>(null)
   // True only for a turn this button started, so a second button never stops it.
   const owns = useRef(false)
@@ -96,7 +96,16 @@ export function VoiceMicButton({
   const ownsByComposer = Boolean(turnId && myKey && getActiveComposer() === myKey)
   const mine = owns.current || ownsByComposer
 
-  const listening = mine && turnId !== null && state === 'listening'
+  // LFM3 listens while it replies, so the user can interrupt it. The button that
+  // talks to LFM3 shows the open microphone and closes it.
+  const replyMic = useVoiceStore((s) => s.replyMic)
+  const replying = mode === 'command' && replyMic
+  const listening = replying || (mine && turnId !== null && state === 'listening')
+
+  // Only the listening button follows the loudness. There is one button per open
+  // composer, and all of them rendering for every batch of audio kept a busy
+  // window from handling the audio itself.
+  const level = useVoiceStore((s) => (listening ? s.level : 0))
 
   const toggle = useCallback(() => {
     // Either button can stop the turn it shares: the one that started it, and
@@ -107,6 +116,10 @@ export function VoiceMicButton({
       return
     }
     if (turnId) return // another control is listening
+    if (replying) {
+      void cancel()
+      return
+    }
     owns.current = true
     onBeforeStart?.()
 
@@ -120,11 +133,15 @@ export function VoiceMicButton({
       const key = composerKey ?? findComposerKey(buttonRef.current)
       if (key) setActiveComposer(key)
       else setDictationTarget(findComposerField(buttonRef.current), loop ? onSubmit : undefined)
+    } else {
+      // A command writes into no text box, so no composer may look as if it
+      // were receiving the words.
+      clearActiveComposer()
     }
     void startTurn(loop ? 'conversation' : mode).then(() => {
       if (!useVoiceStore.getState().turnId) owns.current = false
     })
-  }, [mine, turnId, endTurn, startTurn, mode, conversational, onSubmit, composerKey, onBeforeStart])
+  }, [mine, turnId, replying, cancel, endTurn, startTurn, mode, conversational, onSubmit, composerKey, onBeforeStart])
 
   // Escape drops the turn without inserting anything.
   useEffect(() => {
@@ -148,7 +165,8 @@ export function VoiceMicButton({
 
   // A model can take seconds to load, and the click waits for it. Without
   // this the button looked idle and the user thought nothing had happened.
-  const busy = state === 'transcribing' || state === 'executing' || engineState === 'loading'
+  const opening = micOpening && owns.current && !turnId
+  const busy = opening || (!replying && (state === 'transcribing' || state === 'executing' || engineState === 'loading'))
   // Idle emphasis is a tint and the accent colour, so the control keeps its
   // size and only its weight changes.
   const accent =

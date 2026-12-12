@@ -152,6 +152,34 @@ Guards:
 - **Settings → Voice → Keep talking** switches the loop off; the words are then
   written into the box for you to send yourself.
 
+### LFM3 turns
+
+An LFM3 turn ends by itself after a pause, with Keep talking on or off. Keep
+talking only decides whether the microphone opens again after the reply. A
+click on the microphone sends at once.
+
+- The pause is 1.6 s by default. A value chosen in Voice settings wins.
+- `voice-turn-detector.ts` compares the voice with the room, not with a fixed
+  level.
+- With no speech for 10 s of audio, or no audio for 10 s, the turn ends with a
+  message. Two empty turns in a row stop Keep talking.
+- Each turn is logged to `<userData>/logs/voice.log`: turn, microphone, levels,
+  speech start, end and errors. Never audio or words.
+- Direct tool calls add `tools offered` (count and request kind), `tool called`
+  (name), `tool rejected` (reason), `tool result` (ok or error) and
+  `direct answer`. Never arguments or reply text.
+- "Open the dark mode task" shows a task. "Tell the agent on the dark mode task
+  to add tests" sends a message. Rules in `voice-standalone-target.ts` split the
+  words into target and text; the model does not choose either. If not exactly
+  one task matches, LFM3 asks.
+- A message always shows a card with the target and the exact text, whatever the
+  settings. It goes only to an agent that has already worked on the task. It
+  wakes a stopped one, and so can move a completed task back to in progress. It
+  is refused while the agent waits for an approval. Mastermind has no task, so
+  it cannot be messaged.
+- `voice-lfm3-tools.eval.test.ts` runs spoken-style requests through the real
+  model. It is skipped unless `VOICE_LFM3_EVAL=1`; the file lists the variables.
+
 ### The listening bubble
 
 While a turn is open, a bubble sits at the bottom of the window with three

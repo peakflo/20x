@@ -1,20 +1,25 @@
 import { create } from 'zustand'
 import { settingsApi, voiceApi, voiceTtsApi } from '@/lib/ipc-client'
-import { voiceCapture } from '@/lib/voice-capture'
+import { voiceCapture, type VoiceCaptureHandlers } from '@/lib/voice-capture'
 import { voicePlayback } from '@/lib/voice-playback'
 import { BargeInGate } from '@/lib/voice-barge-in'
+import { ECHO_REFERENCE_RATE, InterruptDetector } from '@/lib/voice-interrupt-detector'
 import { clearActiveComposer } from '@/lib/voice-dictation-target'
-import { VOICE_SETTING_KEYS } from '@shared/voice'
+import { VOICE_SETTING_KEYS, isLfm3VoiceModelId } from '@shared/voice'
 import type { VoiceTtsEngineId, VoiceTtsSnapshot } from '@shared/voice-tts'
 import type {
   MicrophonePermission,
   VoiceActionOutcome,
   VoiceCandidate,
   VoiceConfirmReason,
+  VoiceConversationEvent,
   VoiceEngineStatus,
   VoiceIntentProposal,
+  VoiceInterruption,
+  VoiceLfm3RuntimeStatus,
   VoiceModelState,
   VoiceRuntimeStatus,
+  VoiceSnapshot,
   VoiceState,
   VoiceTurnMode,
   VoiceUiContext,
@@ -73,8 +78,43 @@ interface VoiceStoreState {
   conversation: boolean
   /** Sentences already sent in the open conversation, newest last. */
   sentSentences: string[]
+  /**
+   * LFM3 Audio is the active model and standalone tool calling is on. The
+   * top-bar microphone and the global shortcut then start a `command` turn that
+   * goes to LFM3 directly instead of dictating into Mastermind. Main decides
+   * this and sends it in every snapshot.
+   */
+  standalone: boolean
+  /**
+   * The LFM3 voice conversation: the user's words and LFM3's replies, newest
+   * last, and the timings of the last turn. Main owns it.
+   */
+  chat: VoiceConversationEvent
+  /** When `chat` last changed (ms). The overlay hides it after a quiet spell. */
+  chatUpdatedAt: number
+  /**
+   * A continuous LFM3 conversation is open ("Keep talking"): the microphone
+   * reopens after each spoken reply until the user stops, cancels or goes quiet.
+   */
+  chatSession: boolean
+  /**
+   * The microphone is open while LFM3 prepares and speaks its reply, so the
+   * user can interrupt by talking. No turn is open then (`turnId` is null).
+   */
+  replyMic: boolean
+  /** The open microphone delivers no frames, or only zeros. */
+  micSilent: boolean
+  /** A turn was asked for and the microphone is not open yet. Slow while the app starts. */
+  micOpening: boolean
+  /** The words are in, and wait for the LFM3 model to load. */
+  modelLoading: boolean
   /** Set by the component that should receive dictated text. */
   contextProvider: (() => VoiceUiContext) | null
+  /**
+   * The Python runtime LFM3 Audio runs in. Null until main reports it (and in
+   * builds without voice).
+   */
+  lfm3Runtime: VoiceLfm3RuntimeStatus | null
 
   // ── Spoken answers ──────────────────────────────────────
   /** Null until the first snapshot arrives. */
@@ -88,15 +128,28 @@ interface VoiceStoreState {
 
   initialize: () => Promise<void>
   refreshRuntime: () => Promise<VoiceRuntimeStatus>
+  /** Looks for the LFM3 Python runtime again; with LFM3 selected, loads it. */
+  detectLfm3Runtime: () => Promise<void>
+  /** Uses this Python for LFM3 ('' = find it automatically). */
+  setLfm3Python: (path: string) => Promise<void>
+  /** One-click setup of the LFM3 Python runtime in the app data directory. */
+  installLfm3Runtime: () => Promise<void>
   installRuntime: () => Promise<boolean>
   removeRuntime: () => Promise<void>
   setEnabled: (enabled: boolean) => Promise<void>
   setContextProvider: (provider: (() => VoiceUiContext) | null) => void
-  startTurn: (mode: VoiceTurnMode) => Promise<void>
+  /** `interruption`: the user is talking over an LFM3 reply, and `words` is the audio so far. */
+  startTurn: (mode: VoiceTurnMode, interruption?: VoiceInterruption & { words: Uint8Array[] }) => Promise<void>
   /** Records one turn and shows the words in settings, changing nothing else. */
   startTest: () => Promise<void>
   clearTest: () => void
   setConversation: (on: boolean) => Promise<void>
+  /** Opt in or out of standalone LFM3 tool calling. On by default with LFM3. */
+  setStandaloneTools: (on: boolean) => Promise<void>
+  /** "New conversation": LFM3 forgets the history. */
+  clearChat: () => Promise<void>
+  /** Hides the conversation and ends a continuous conversation. */
+  closeChat: () => void
   endTurn: () => Promise<void>
   toggleTurn: (mode: VoiceTurnMode) => Promise<void>
   cancel: () => Promise<void>
@@ -150,7 +203,78 @@ export function selectVoiceReady(state: {
   runtime: VoiceRuntimeStatus
   engine: VoiceEngineStatus
 }): boolean {
-  return state.available && state.enabled && state.runtime.installed && state.engine.state === 'ready'
+  if (!state.available || !state.enabled || state.engine.state !== 'ready') return false
+  // LFM3 Audio runs in its own Python runtime and does not use the optional
+  // Node speech runtime, so a ready LFM3 engine is enough. Requiring the other
+  // runtime hid the top-right microphone with LFM3 selected.
+  return state.runtime.installed || isLfm3Engine(state.engine)
+}
+
+/**
+ * What the top-bar microphone shows.
+ *
+ * - `ready`: voice works; the normal microphone.
+ * - `setup`: voice is on and LFM3 Audio is the selected model, but LFM3 cannot
+ *   run yet (usually its Python runtime is missing). The microphone stays in
+ *   the bar, marked, and opens Voice settings, instead of disappearing.
+ * - `hidden`: voice is off or unavailable.
+ */
+export type VoiceMicAvailability = 'ready' | 'setup' | 'hidden'
+
+export function selectVoiceMicAvailability(state: {
+  available: boolean
+  enabled: boolean
+  runtime: VoiceRuntimeStatus
+  engine: VoiceEngineStatus
+  models: VoiceModelState[]
+}): VoiceMicAvailability {
+  if (selectVoiceReady(state)) return 'ready'
+  if (!state.available || !state.enabled) return 'hidden'
+  return selectLfm3Selected(state) ? 'setup' : 'hidden'
+}
+
+/** LFM3 Audio is downloaded and chosen as the speech model. */
+export function selectLfm3Selected(state: { models: VoiceModelState[] }): boolean {
+  return state.models.some((m) => m.active && m.installed && isLfm3VoiceModelId(m.id))
+}
+
+/** Main has not looked for the LFM3 Python yet: every finished look is ready or has an error. */
+export function isLfm3RuntimeUnchecked(status: VoiceLfm3RuntimeStatus | null): boolean {
+  return status !== null && !status.ready && !status.installing && status.error === null
+}
+
+/** Why the LFM3 microphone cannot start yet, in one sentence. */
+export function selectLfm3Problem(state: {
+  engine: VoiceEngineStatus
+  lfm3Runtime: VoiceLfm3RuntimeStatus | null
+}): string {
+  if (state.lfm3Runtime?.installing) return 'The LFM3 runtime is being set up.'
+  if (state.engine.state === 'loading' || isLfm3RuntimeUnchecked(state.lfm3Runtime)) return 'LFM3 is loading.'
+  if (state.lfm3Runtime && !state.lfm3Runtime.ready) {
+    return 'LFM3 needs its Python runtime.'
+  }
+  if (state.engine.state === 'engine_missing' || state.engine.state === 'error' || state.engine.state === 'model_missing') {
+    return state.engine.message
+  }
+  return 'LFM3 is not ready yet.'
+}
+
+/** The fields of a snapshot the store mirrors. */
+function snapshotFields(snapshot: VoiceSnapshot): Partial<VoiceStoreState> {
+  return {
+    enabled: snapshot.enabled,
+    runtime: snapshot.runtime ?? RUNTIME_ABSENT,
+    state: snapshot.state,
+    engine: snapshot.engine,
+    models: snapshot.models,
+    shortcut: snapshot.shortcut,
+    standalone: snapshot.standalone === true,
+    ...(snapshot.lfm3Runtime ? { lfm3Runtime: snapshot.lfm3Runtime } : {}),
+  }
+}
+
+function isLfm3Engine(engine: VoiceEngineStatus): boolean {
+  return engine.state === 'ready' && engine.engine === 'lfm3-audio-mlx'
 }
 
 /** True when the runtime and a speech model are both in place. */
@@ -159,7 +283,7 @@ export function selectVoiceSetupComplete(state: {
   models: VoiceModelState[]
   engine: VoiceEngineStatus
 }): boolean {
-  if (!state.runtime.installed) return false
+  if (!state.runtime.installed) return isLfm3Engine(state.engine)
   return state.engine.state === 'ready' || state.models.some((m) => m.installed)
 }
 
@@ -240,6 +364,130 @@ const bargeInGate = new BargeInGate({
   },
 })
 
+// ── Listening while LFM3 replies ────────────────────────────
+
+/** Decides whether the microphone hears the user or LFM3's own voice. */
+const interruptDetector = new InterruptDetector((ms) => voicePlayback.recentOutput(ms, ECHO_REFERENCE_RATE))
+
+/** Audio for a turn main has not opened yet, when the microphone was open already. */
+let openingAudio: Uint8Array[] | null = null
+/** Counts the turns asked for, so one the user stopped meanwhile is dropped. */
+let openings = 0
+/** The count of main's state changes when the open turn began. */
+let turnSeq = 0
+let replyMicOpenings = 0
+let replyMicTimer: ReturnType<typeof setTimeout> | null = null
+/** The microphone stays open this long after a reply: the last word may overlap it. */
+const REPLY_TAIL_MS = 300
+
+const micHandlers: VoiceCaptureHandlers = {
+  onAudio: (chunk) => {
+    const s = useVoiceStore.getState()
+    if (openingAudio) {
+      openingAudio.push(chunk)
+      return
+    }
+    if (s.turnId) {
+      // Nothing reaches the recogniser while 20x is talking, so an answer can
+      // never be transcribed as if the user had said it.
+      for (const frame of bargeInGate.push(chunk)) void voiceApi.pushAudio(s.turnId, frame)
+      return
+    }
+    if (!s.replyMic) return
+    if (!s.speaking && (s.state === 'transcribing' || s.state === 'executing')) {
+      // Nothing to interrupt yet. Somebody still talking when the reply begins
+      // interrupts it, with the words they had already said.
+      interruptDetector.keep(chunk)
+      return
+    }
+    const words = interruptDetector.push(chunk)
+    if (!words) return
+    const playedMs = voicePlayback.isPlaying ? voicePlayback.playedMs : undefined
+    console.info('[voice] the user is talking over the LFM3 reply, stopping', { playedMs })
+    void s.startTurn('command', { words, ...(playedMs === undefined ? {} : { playedMs }) })
+  },
+  onLevel: (level) => useVoiceStore.setState({ level }),
+  onSilent: (micSilent) => useVoiceStore.setState({ micSilent }),
+  onReport: (report) => voiceApi.noteCapture(report),
+  onError: (message) => {
+    useVoiceStore.setState({ result: { kind: 'error', message, at: Date.now() } })
+    // Without a turn the microphone only listened for an interruption. The
+    // reply itself is fine.
+    if (useVoiceStore.getState().turnId) void useVoiceStore.getState().cancel()
+  },
+}
+
+/** A reply that began without a turn (a confirmed card) opens the microphone itself. */
+async function openReplyMic(): Promise<void> {
+  const s = useVoiceStore.getState()
+  if (!s.standalone || !s.enabled || s.turnId || s.replyMic || openingAudio) return
+  const opening = ++replyMicOpenings
+  interruptDetector.reset()
+  useVoiceStore.setState({ replyMic: true })
+  const ok = await voiceCapture.start(micHandlers)
+  if (!ok && opening === replyMicOpenings) useVoiceStore.setState({ replyMic: false })
+}
+
+/** The turn is over but the microphone stays open for the reply. */
+function keepMicForReply(): Partial<VoiceStoreState> {
+  replyMicOpenings += 1
+  interruptDetector.reset()
+  return { replyMic: true }
+}
+
+/** Closes the microphone soon after there is no reply left to interrupt. */
+function closeReplyMicWhenDone(): void {
+  const done = (): boolean => {
+    const s = useVoiceStore.getState()
+    const working = s.state === 'listening' || s.state === 'transcribing' || s.state === 'executing' || s.state === 'speaking'
+    return s.replyMic && !openingAudio && !s.speaking && !working
+  }
+  if (replyMicTimer || !done()) return
+  replyMicTimer = setTimeout(() => {
+    replyMicTimer = null
+    // "Keep talking" takes the open microphone over for the next turn.
+    if (!done() || continueChat || continueTimer) return
+    voiceCapture.stop()
+    useVoiceStore.setState({ replyMic: false, level: 0 })
+  }, REPLY_TAIL_MS)
+}
+
+/** Set when a reply arrived in a continuous LFM3 conversation. */
+let continueChat = false
+/** "Keep talking" is about to open a turn. */
+let reopening = false
+/** The user did not press anything for this turn, so silence needs no message. */
+let unasked = false
+/** Turns in a row in which no words were heard. A noisy room must not go on for ever. */
+let emptyTurns = 0
+const MAX_EMPTY_TURNS = 2
+let continueTimer: ReturnType<typeof setTimeout> | null = null
+
+function continueChatAfterReply(): void {
+  if (!useVoiceStore.getState().chatSession) return
+  continueChat = true
+  maybeContinueChat()
+}
+
+function maybeContinueChat(): void {
+  if (!continueChat || continueTimer) return
+  const s = useVoiceStore.getState()
+  if (!s.chatSession || !s.standalone || !s.conversation || !s.enabled) {
+    continueChat = false
+    return
+  }
+  // Still talking, still listening, or a card is waiting for the user.
+  if (s.speaking || s.turnId || s.confirmation || s.state !== 'idle') return
+  continueChat = false
+  continueTimer = setTimeout(() => {
+    continueTimer = null
+    const now = useVoiceStore.getState()
+    if (!now.chatSession || now.turnId || now.speaking || now.confirmation) return
+    reopening = true
+    void now.startTurn('command')
+  }, 300)
+}
+
 /** True when a voice is loaded and something can actually be spoken. */
 export function selectSpeechReady(state: { tts: VoiceTtsSnapshot | null }): boolean {
   return state.tts?.status.state === 'ready'
@@ -265,7 +513,16 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
   testTranscript: '',
   conversation: true,
   sentSentences: [],
+  standalone: false,
+  chat: { entries: [] },
+  chatUpdatedAt: 0,
+  chatSession: false,
+  replyMic: false,
+  micSilent: false,
+  micOpening: false,
+  modelLoading: false,
   contextProvider: null,
+  lfm3Runtime: null,
   tts: null,
   speaking: false,
   speechText: '',
@@ -284,14 +541,31 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
       // Conversational is the default; only an explicit 'false' turns it off.
       conversation: conversation !== 'false',
       available: true,
-      enabled: snapshot.enabled,
-      runtime: snapshot.runtime ?? RUNTIME_ABSENT,
-      state: snapshot.state,
-      engine: snapshot.engine,
-      models: snapshot.models,
-      shortcut: snapshot.shortcut,
+      ...snapshotFields(snapshot),
       permission: permission.status,
     })
+  },
+
+  detectLfm3Runtime: async () => {
+    if (!hasVoiceBridge()) return
+    set({ lfm3Runtime: await voiceApi.detectLfm3Runtime() })
+    await get().refresh()
+  },
+
+  setLfm3Python: async (path) => {
+    if (!hasVoiceBridge()) return
+    set({ lfm3Runtime: await voiceApi.setLfm3Python(path) })
+    await get().refresh()
+  },
+
+  installLfm3Runtime: async () => {
+    if (!hasVoiceBridge()) return
+    try {
+      set({ lfm3Runtime: await voiceApi.installLfm3Runtime() })
+    } catch {
+      // The error is in the runtime status main sent with the failure.
+    }
+    await get().refresh()
   },
 
   refreshRuntime: async () => {
@@ -340,49 +614,71 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
       }
     } else {
       void voiceCapture.release()
+      set({ replyMic: false })
     }
     const snapshot = await voiceApi.setEnabled(enabled)
-    set({
-      enabled: snapshot.enabled,
-      runtime: snapshot.runtime ?? get().runtime,
-      state: snapshot.state,
-      engine: snapshot.engine,
-      models: snapshot.models,
-      shortcut: snapshot.shortcut,
-    })
+    set({ ...snapshotFields(snapshot), runtime: snapshot.runtime ?? get().runtime })
   },
 
   setContextProvider: (contextProvider) => set({ contextProvider }),
 
-  startTurn: async (mode) => {
-    const { enabled, turnId, contextProvider } = get()
-    if (!enabled || turnId) return
+  startTurn: async (mode, interruption) => {
+    const { enabled, turnId, contextProvider, replyMic, micOpening } = get()
+    // A second press while the first is still opening would throw that turn away
+    // and begin again, so an impatient user never got a microphone.
+    if (!enabled || turnId || openingAudio || micOpening) return
+    const opening = ++openings
+    if (!replyMic) set({ micOpening: true })
+    unasked = reopening || interruption !== undefined
+    if (!reopening) emptyTurns = 0
+    reopening = false
+    if (replyMic) {
+      // The microphone is open already. What it hears from now on belongs to
+      // the new turn, starting with the words that interrupted the reply.
+      openingAudio = interruption?.words ?? (mode === 'command' && interruptDetector.undecided ? interruptDetector.take() : [])
+    }
     // Barge-in. Playback stops here, in the same tick as the press, instead of
     // waiting for main to answer. Main stops producing the rest.
     stopPlaybackForUser()
-    const started = await voiceApi.startTurn(mode, contextProvider?.() ?? {})
-    if ('error' in started) {
-      set({ result: { kind: 'error', message: started.error, at: Date.now() } })
+    const started = await voiceApi
+      .startTurn(
+        mode,
+        contextProvider?.() ?? {},
+        interruption && (interruption.playedMs === undefined ? {} : { playedMs: interruption.playedMs })
+      )
+      .catch((err: unknown) => ({ error: err instanceof Error ? err.message : String(err) }))
+    if (opening !== openings) {
+      // Stopped while main was opening the turn.
+      if (!('error' in started)) await voiceApi.cancelTurn(started.turnId)
       return
     }
-    set({ turnId: started.turnId, mode, partial: '', final: '', result: null, sentSentences: [] })
+    const heard = openingAudio ?? []
+    openingAudio = null
+    if ('error' in started) {
+      if (replyMic) voiceCapture.stop()
+      set({ replyMic: false, micOpening: false, result: { kind: 'error', message: started.error, at: Date.now() } })
+      return
+    }
+    turnSeq = started.seq ?? 0
+    continueChat = false
+    set({
+      replyMic: false,
+      turnId: started.turnId,
+      mode,
+      partial: '',
+      final: '',
+      result: null,
+      sentSentences: [],
+      // Talking to LFM3 with "Keep talking" on is a conversation: the
+      // microphone reopens after each reply.
+      chatSession: mode === 'command' && get().standalone && get().conversation,
+    })
 
     bargeInGate.reset()
-    const ok = await voiceCapture.start({
-      onAudio: (chunk) => {
-        const id = get().turnId
-        if (!id) return
-        // Nothing reaches the recogniser while 20x is talking, so an answer can
-        // never be transcribed as if the user had said it.
-        for (const frame of bargeInGate.push(chunk)) void voiceApi.pushAudio(id, frame)
-      },
-      onLevel: (level) => set({ level }),
-      onError: (message) => {
-        set({ result: { kind: 'error', message, at: Date.now() } })
-        void get().cancel()
-      },
-    })
-    if (!ok) {
+    for (const chunk of heard) void voiceApi.pushAudio(started.turnId, chunk)
+    const ok = await voiceCapture.start(micHandlers)
+    if (opening === openings) set({ micOpening: false })
+    if (!ok && get().turnId === started.turnId) {
       await voiceApi.cancelTurn(started.turnId)
       set({ turnId: null })
     }
@@ -403,15 +699,25 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
     await settingsApi.set(VOICE_SETTING_KEYS.conversation, on ? 'true' : 'false')
   },
 
+  setStandaloneTools: async (on) => {
+    await settingsApi.set(VOICE_SETTING_KEYS.standaloneTools, on ? 'true' : 'false')
+    // Main decides whether the mode is in effect (it also needs LFM3 active),
+    // so the answer comes back from it rather than being guessed here.
+    await get().refresh()
+  },
+
   endTurn: async () => {
-    const { turnId } = get()
+    const { turnId, mode, standalone } = get()
     if (!turnId) return
-    voiceCapture.stop()
+    // LFM3 listens while it replies. The other turns close the microphone.
+    const lfm3 = mode === 'command' && standalone
+    if (lfm3) voiceCapture.flush()
+    else voiceCapture.stop()
     bargeInGate.reset()
     // The turn is closed here and now. Waiting for an answer from main would
     // leave the control stuck on "Stop" whenever main has already dropped the
     // turn — for example after the worker ended it at a pause.
-    set({ turnId: null, level: 0, partial: '' })
+    set({ turnId: null, level: 0, partial: '', ...(lfm3 ? keepMicForReply() : {}) })
     await voiceApi.endTurn(turnId)
   },
 
@@ -420,15 +726,28 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
       await get().endTurn()
       return
     }
+    if (get().replyMic) {
+      await get().cancel()
+      return
+    }
     await get().startTurn(mode)
   },
 
   cancel: async () => {
-    const { turnId } = get()
+    const { turnId, standalone, speaking } = get()
+    openings += 1
+    openingAudio = null
     voiceCapture.stop()
     bargeInGate.reset()
-    set({ turnId: null, partial: '', level: 0 })
-    if (turnId) await voiceApi.cancelTurn(turnId)
+    interruptDetector.reset()
+    continueChat = false
+    if (standalone && speaking) {
+      stopPlaybackForUser()
+      void voiceTtsApi.stop()
+    }
+    set({ turnId: null, partial: '', level: 0, chatSession: false, replyMic: false, micOpening: false })
+    // Without a turn, main stops the LFM3 reply it is preparing or speaking.
+    if (turnId || standalone) await voiceApi.cancelTurn(turnId ?? undefined)
   },
 
   confirm: async (choice) => {
@@ -447,17 +766,20 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
 
   clearResult: () => set({ result: null }),
 
+  clearChat: async () => {
+    const chat = await voiceApi.clearConversation()
+    set({ chat, chatUpdatedAt: Date.now() })
+  },
+
+  closeChat: () => {
+    continueChat = false
+    set({ chatSession: false, chatUpdatedAt: 0 })
+  },
+
   refresh: async () => {
     if (!hasVoiceBridge()) return
     const snapshot = await voiceApi.getSnapshot()
-    set({
-      enabled: snapshot.enabled,
-      runtime: snapshot.runtime ?? RUNTIME_ABSENT,
-      state: snapshot.state,
-      engine: snapshot.engine,
-      models: snapshot.models,
-      shortcut: snapshot.shortcut,
-    })
+    set(snapshotFields(snapshot))
   },
 
   requestPermission: async () => {
@@ -494,7 +816,12 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
 
   setCustomModelDir: async (dir) => {
     const snapshot = await voiceApi.setCustomModelDir(dir)
-    set({ engine: snapshot.engine, state: snapshot.state, models: snapshot.models })
+    set({
+      engine: snapshot.engine,
+      state: snapshot.state,
+      models: snapshot.models,
+      standalone: snapshot.standalone === true,
+    })
   },
 
   setShortcut: async (accelerator) => {
@@ -555,16 +882,18 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
 
 if (hasVoiceBridge()) {
   voiceApi.onState((event) => {
+    // From before the open turn began, and only delivered after it.
+    if (useVoiceStore.getState().turnId && event.seq !== undefined && event.seq < turnSeq) return
     // Main owns the state machine, so it is the authority on whether a turn is
     // open. When it reports idle, any turn the renderer still holds is gone —
     // release the microphone and clear it. Without this, one stranded turn
     // disables every microphone button in the app for ever.
     if (event.state === 'idle' && useVoiceStore.getState().turnId) {
       voiceCapture.stop()
-      useVoiceStore.setState({ state: event.state, turnId: null, level: 0, partial: '' })
+      useVoiceStore.setState({ modelLoading: false, state: event.state, turnId: null, level: 0, partial: '' })
       return
     }
-    useVoiceStore.setState({ state: event.state })
+    useVoiceStore.setState({ state: event.state, modelLoading: event.detail === 'loading' })
   })
 
   voiceApi.onPartial((event) => {
@@ -592,13 +921,19 @@ if (hasVoiceBridge()) {
     // A turn also ends by itself: the worker closes it when the speaker pauses.
     // Release the microphone here too, or it would stay open with no way to
     // stop it from the user interface.
-    if (useVoiceStore.getState().turnId === event.turnId) {
-      voiceCapture.stop()
-      useVoiceStore.setState({ turnId: null, level: 0 })
+    const { turnId, mode, standalone } = useVoiceStore.getState()
+    if (turnId === event.turnId) {
+      // LFM3 has something to answer, and listens while it does.
+      const replying = mode === 'command' && standalone && Boolean(event.text.trim())
+      if (!replying) voiceCapture.stop()
+      useVoiceStore.setState({ turnId: null, level: 0, ...(replying ? keepMicForReply() : {}) })
     }
   })
 
   voiceApi.onOutcome((outcome: VoiceActionOutcome) => {
+    // The end of an older turn says nothing about the one that is open now.
+    const { turnId: openTurn, standalone: lfm3 } = useVoiceStore.getState()
+    if (lfm3 && openTurn && outcome.turnId !== openTurn) return
     if (outcome.status === 'needs_confirmation') {
       useVoiceStore.setState({
         confirmation: {
@@ -611,19 +946,47 @@ if (hasVoiceBridge()) {
       })
       return
     }
+    // An LFM3 reply is shown in the conversation, not as a separate notice.
+    const chatReply = outcome.status === 'executed' && outcome.intent === 'lfm3_tool'
     if (outcome.status === 'executed') {
       useVoiceStore.setState({
-        result: { kind: 'ok', message: outcome.message, at: Date.now() },
+        ...(chatReply ? {} : { result: { kind: 'ok' as const, message: outcome.message, at: Date.now() } }),
         turnId: null,
       })
+      emptyTurns = 0
+      if (chatReply) continueChatAfterReply()
       return
     }
     if (outcome.status === 'rejected') {
+      const standalone = useVoiceStore.getState().standalone
+      // LFM3 says what went wrong in the conversation, except that it heard no
+      // words: then the conversation has nothing to show.
+      const nothingHeard = outcome.reason === 'unrecognized'
       useVoiceStore.setState({
-        result: { kind: 'error', message: outcome.message, at: Date.now() },
+        ...(standalone && !(nothingHeard && !unasked)
+          ? {}
+          : { result: { kind: 'error' as const, message: outcome.message, at: Date.now() } }),
         turnId: null,
       })
+      if (!standalone) return
+      emptyTurns = nothingHeard ? emptyTurns + 1 : 0
+      if (emptyTurns >= MAX_EMPTY_TURNS) useVoiceStore.setState({ chatSession: false })
+      else continueChatAfterReply()
       return
+    }
+    if (outcome.status === 'cancelled') {
+      // Escape, the stop button, or nobody spoke after the microphone reopened.
+      continueChat = false
+      const message =
+        outcome.reason === 'no_sound'
+          ? 'No sound from the microphone.'
+          : outcome.reason === 'no_speech' && !unasked
+            ? 'Nothing was heard.'
+            : null
+      useVoiceStore.setState({
+        chatSession: false,
+        ...(message ? { result: { kind: 'error' as const, message, at: Date.now() } } : {}),
+      })
     }
     // `completed` closes a conversation whose sentences were already sent. It
     // is a normal ending, so it shows nothing.
@@ -643,6 +1006,8 @@ if (hasVoiceBridge()) {
       enabled: event.enabled ?? state.enabled,
       shortcut: event.shortcut ?? state.shortcut,
       runtime: event.runtime ?? state.runtime,
+      standalone: event.standalone ?? state.standalone,
+      lfm3Runtime: event.lfm3Runtime ?? state.lfm3Runtime,
     }))
     if (event.model) {
       useVoiceStore.setState((state) => ({
@@ -650,6 +1015,8 @@ if (hasVoiceBridge()) {
       }))
     }
   })
+
+  voiceApi.onLfm3Runtime?.((lfm3Runtime) => useVoiceStore.setState({ lfm3Runtime }))
 
   voiceApi.onRuntimeProgress((event) => {
     useVoiceStore.setState((state) => ({
@@ -662,6 +1029,22 @@ if (hasVoiceBridge()) {
       },
     }))
   })
+
+  voiceApi.onConversation((chat) => {
+    useVoiceStore.setState({ chat, chatUpdatedAt: Date.now() })
+  })
+  void Promise.resolve()
+    .then(() => voiceApi.getConversation())
+    .then((chat) => {
+      if (chat?.entries.length) useVoiceStore.setState({ chat })
+    })
+    .catch(() => undefined)
+
+  // "Keep talking" with LFM3: reopen the microphone once the reply has been
+  // heard. Waiting for the playback to drain matters: opening it earlier would
+  // stop the reply (barge-in) or record it.
+  useVoiceStore.subscribe(() => maybeContinueChat())
+  useVoiceStore.subscribe(() => closeReplyMicWhenDone())
 
   voiceApi.onError((event) => {
     useVoiceStore.setState({ result: { kind: 'error', message: event.message, at: Date.now() } })
@@ -682,12 +1065,13 @@ if (hasTtsBridge()) {
     if (voicePlayback.currentSpeechId !== event.speechId) {
       console.info('[voice] reading aloud', {
         speechId: event.speechId,
-        microphoneOpen: Boolean(useVoiceStore.getState().turnId),
+        microphoneOpen: Boolean(useVoiceStore.getState().turnId) || useVoiceStore.getState().replyMic,
       })
     }
     openPassageId = event.speechId
     useVoiceStore.setState({ speaking: true, speechText: event.text })
     bargeInGate.setSpeaking(true)
+    if (event.source === 'voice_chat') void openReplyMic()
 
     // Main announces the start on every push, not once per passage. Opening a
     // passage that is already open does nothing, so the sentence sounding now

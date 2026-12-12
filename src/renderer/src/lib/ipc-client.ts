@@ -24,12 +24,16 @@ import type { AgentWorkspaceEvent } from '@shared/agent-workspace-events'
 import type {
   MicrophonePermission,
   VoiceActionOutcome,
+  VoiceCaptureReport,
+  VoiceConversationEvent,
   VoiceModelState,
   VoiceRuntimeProgressEvent,
+  VoiceLfm3RuntimeStatus,
   VoiceRuntimeStatus,
   VoiceSnapshot,
   VoiceStateEvent,
   VoiceTurnMode,
+  VoiceInterruption,
   VoiceUiContext,
   VoiceViewName
 } from '@shared/voice'
@@ -937,10 +941,20 @@ export const voiceApi = {
   getPermission: (): Promise<{ status: MicrophonePermission }> => window.electronAPI.voice.getPermission(),
   requestPermission: (): Promise<{ status: MicrophonePermission }> =>
     window.electronAPI.voice.requestPermission(),
-  startTurn: (mode: VoiceTurnMode, context: VoiceUiContext): Promise<{ turnId: string } | { error: string }> =>
-    window.electronAPI.voice.startTurn(mode, context),
+  startTurn: (
+    mode: VoiceTurnMode,
+    context: VoiceUiContext,
+    interruption?: VoiceInterruption
+  ): Promise<{ turnId: string; seq?: number } | { error: string }> =>
+    interruption
+      ? window.electronAPI.voice.startTurn(mode, context, interruption)
+      : window.electronAPI.voice.startTurn(mode, context),
   pushAudio: (turnId: string, chunk: Uint8Array): Promise<void> =>
     window.electronAPI.voice.pushAudio(turnId, chunk),
+  /** For the voice log. Never holds a turn up. */
+  noteCapture: (report: VoiceCaptureReport): void => {
+    void window.electronAPI?.voice?.noteCapture?.(report)?.catch(() => undefined)
+  },
   endTurn: (turnId: string): Promise<void> => window.electronAPI.voice.endTurn(turnId),
   cancelTurn: (turnId?: string): Promise<void> => window.electronAPI.voice.cancelTurn(turnId),
   confirm: (turnId: string, choice?: { taskId?: string; agentName?: string }): Promise<{ success: boolean }> =>
@@ -956,6 +970,14 @@ export const voiceApi = {
   removeAllModels: (): Promise<{ success: boolean }> => window.electronAPI.voice.removeAllModels(),
   setCustomModelDir: (dir: string): Promise<VoiceSnapshot> => window.electronAPI.voice.setCustomModelDir(dir),
   pickModelDir: (): Promise<{ dir: string | null }> => window.electronAPI.voice.pickModelDir(),
+  getLfm3Runtime: (): Promise<VoiceLfm3RuntimeStatus | null> =>
+    window.electronAPI?.voice?.getLfm3Runtime?.() ?? Promise.resolve(null),
+  detectLfm3Runtime: (): Promise<VoiceLfm3RuntimeStatus> => window.electronAPI.voice.detectLfm3Runtime(),
+  setLfm3Python: (path: string): Promise<VoiceLfm3RuntimeStatus> => window.electronAPI.voice.setLfm3Python(path),
+  pickLfm3Python: (): Promise<{ path: string | null }> => window.electronAPI.voice.pickLfm3Python(),
+  installLfm3Runtime: (): Promise<VoiceLfm3RuntimeStatus> => window.electronAPI.voice.installLfm3Runtime(),
+  onLfm3Runtime: (callback: (event: VoiceLfm3RuntimeStatus) => void): (() => void) =>
+    window.electronAPI?.voice?.onLfm3Runtime?.(callback) ?? (() => undefined),
   setEndpointSilence: (seconds: number): Promise<{ success: boolean }> =>
     window.electronAPI.voice.setEndpointSilence(seconds),
   setShortcut: (accelerator: string): Promise<VoiceSnapshot> => window.electronAPI.voice.setShortcut(accelerator),
@@ -986,7 +1008,13 @@ export const voiceApi = {
   onRuntimeProgress: (callback: (event: VoiceRuntimeProgressEvent) => void): (() => void) =>
     window.electronAPI.voice.onRuntimeProgress(callback),
   onHotkey: (callback: (event: { action: string }) => void): (() => void) =>
-    window.electronAPI.voice.onHotkey(callback)
+    window.electronAPI.voice.onHotkey(callback),
+  getConversation: (): Promise<VoiceConversationEvent> =>
+    window.electronAPI?.voice?.getConversation?.() ?? Promise.resolve({ entries: [] }),
+  clearConversation: (): Promise<VoiceConversationEvent> =>
+    window.electronAPI?.voice?.clearConversation?.() ?? Promise.resolve({ entries: [] }),
+  onConversation: (callback: (event: VoiceConversationEvent) => void): (() => void) =>
+    window.electronAPI?.voice?.onConversation?.(callback) ?? (() => undefined)
 }
 
 /** Spoken answers. Main produces the audio; the renderer only plays it. */

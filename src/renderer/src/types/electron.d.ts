@@ -60,12 +60,16 @@ import type {
 } from '@shared/harness-maintenance'
 import type {
   VoiceActionOutcome,
+  VoiceCaptureReport,
+  VoiceConversationEvent,
   VoiceModelState,
   VoiceRuntimeProgressEvent,
+  VoiceLfm3RuntimeStatus,
   VoiceRuntimeStatus,
   VoiceSnapshot,
   VoiceStateEvent,
   VoiceTurnMode,
+  VoiceInterruption,
   VoiceUiContext,
   VoiceViewName,
   MicrophonePermission
@@ -651,9 +655,11 @@ interface ElectronAPI {
     requestPermission: () => Promise<{ status: MicrophonePermission }>
     startTurn: (
       mode: VoiceTurnMode,
-      context: VoiceUiContext
-    ) => Promise<{ turnId: string } | { error: string }>
+      context: VoiceUiContext,
+      interruption?: VoiceInterruption
+    ) => Promise<{ turnId: string; seq?: number } | { error: string }>
     pushAudio: (turnId: string, chunk: Uint8Array) => Promise<void>
+    noteCapture: (report: VoiceCaptureReport) => Promise<void>
     endTurn: (turnId: string) => Promise<void>
     cancelTurn: (turnId?: string) => Promise<void>
     confirm: (turnId: string, choice?: { taskId?: string; agentName?: string }) => Promise<{ success: boolean }>
@@ -668,6 +674,13 @@ interface ElectronAPI {
     removeAllModels: () => Promise<{ success: boolean }>
     setCustomModelDir: (dir: string) => Promise<VoiceSnapshot>
     pickModelDir: () => Promise<{ dir: string | null }>
+    /** The LFM3 Audio Python runtime. Null without voice. */
+    getLfm3Runtime: () => Promise<VoiceLfm3RuntimeStatus | null>
+    detectLfm3Runtime: () => Promise<VoiceLfm3RuntimeStatus>
+    setLfm3Python: (path: string) => Promise<VoiceLfm3RuntimeStatus>
+    pickLfm3Python: () => Promise<{ path: string | null }>
+    installLfm3Runtime: () => Promise<VoiceLfm3RuntimeStatus>
+    onLfm3Runtime: (callback: (event: VoiceLfm3RuntimeStatus) => void) => () => void
     setEndpointSilence: (seconds: number) => Promise<{ success: boolean }>
     setShortcut: (accelerator: string) => Promise<VoiceSnapshot>
     expectAnswer: (turnId: string, taskId?: string) => Promise<void>
@@ -683,6 +696,10 @@ interface ElectronAPI {
     onDictate: (callback: (event: { turnId: string; text: string }) => void) => () => void
     onRuntimeProgress: (callback: (event: VoiceRuntimeProgressEvent) => void) => () => void
     onHotkey: (callback: (event: { action: string }) => void) => () => void
+    /** The LFM3 voice conversation (your words and the replies). */
+    getConversation: () => Promise<VoiceConversationEvent>
+    clearConversation: () => Promise<VoiceConversationEvent>
+    onConversation: (callback: (event: VoiceConversationEvent) => void) => () => void
     /** Spoken answers. Main produces the audio; the renderer only plays it. */
     tts: {
       getSnapshot: () => Promise<VoiceTtsSnapshot>

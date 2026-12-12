@@ -117,6 +117,14 @@ export type VoiceIntent =
   | { type: 'navigate'; destination: VoiceViewName; taskRef?: VoiceTargetRef }
   | { type: 'read_last_answer'; taskRef: VoiceTargetRef }
   | { type: 'cancel' }
+  /**
+   * A task-management MCP tool call chosen by the local LFM3 model in
+   * standalone mode. It is never produced by the deterministic parser, and
+   * `isVoiceIntent` refuses it, so the agent-backed action service can never
+   * run it. Only `VoiceStandaloneToolLoop` executes it, after re-validating the
+   * tool name against its allow-list and the arguments against the schema.
+   */
+  | { type: 'lfm3_tool'; tool: string; arguments: Record<string, unknown> }
 
 export type VoiceIntentType = VoiceIntent['type']
 
@@ -152,9 +160,11 @@ export interface VoiceIntentProposal {
   /** 0..1. Below `VOICE_CONFIRM_CONFIDENCE` the action always asks first. */
   confidence: number
   transcript: string
-  source: 'deterministic' | 'classifier'
+  source: 'deterministic' | 'classifier' | 'lfm3'
   /** One short line shown on the confirmation card. */
   summary: string
+  /** Title of the task an LFM3 tool call is about. */
+  target?: string
 }
 
 export const VOICE_CONFIRM_CONFIDENCE = 0.8
@@ -181,7 +191,21 @@ export type VoiceActionOutcome =
    * must not be shown as one.
    */
   | { status: 'completed'; turnId: string; segments: number }
-  | { status: 'cancelled'; turnId: string }
+  | { status: 'cancelled'; turnId: string; reason?: VoiceCancelReason }
+
+/** Why 20x ended a turn itself. Absent when the user did. */
+export type VoiceCancelReason =
+  /** There was sound, but nobody spoke. */
+  | 'no_speech'
+  /** No audio arrived, or only digital silence. */
+  | 'no_sound'
+
+/** What the renderer saw of the microphone. Goes to the voice log. */
+export interface VoiceCaptureReport {
+  event: 'open' | 'error' | 'silent' | 'sound' | 'lost' | 'late'
+  device?: string
+  detail?: string
+}
 
 export interface VoiceCandidate {
   id: string
@@ -238,6 +262,56 @@ export interface VoiceRuntimeStatus {
   /** 0..1 */
   progress?: number
   error?: string
+}
+
+// ── LFM3 Audio Python runtime ───────────────────────────────
+
+/** Where the LFM3 Python runtime was found. */
+export type VoiceLfm3RuntimeSource =
+  /** The path the user set in Voice settings. */
+  | 'setting'
+  /** The `VOICE_LFM3_PYTHON` environment variable. */
+  | 'env'
+  /** The environment one-click setup creates in the app data directory. */
+  | 'app-data'
+  /** A `lfm3-audio/.venv312` checkout next to the app (development). */
+  | 'dev'
+  /** A `lfm3-audio/.venv312` inside a 20x task workspace. */
+  | 'workspace'
+  /** `~/lfm3-audio/.venv312`. */
+  | 'home'
+
+/**
+ * LFM3 Audio runs in a Python environment with MLX and mlx-vlm, not in the
+ * optional Node speech runtime. 20x looks for one in the usual places and can
+ * create one in the app data directory.
+ */
+export interface VoiceLfm3RuntimeStatus {
+  /** True when a Python with mlx-vlm was found and works. */
+  ready: boolean
+  /** The Python that runs LFM3. Null until one is found. */
+  pythonPath: string | null
+  source: VoiceLfm3RuntimeSource | null
+  pythonVersion: string | null
+  mlxVlmVersion: string | null
+  /** The path stored in settings, even when it does not work. Empty when unset. */
+  customPath: string
+  /** Why no runtime is usable. Null when ready. */
+  error: string | null
+  /** Paths that were checked, for the settings page. */
+  checked: string[]
+  /** Where one-click setup creates the environment. */
+  managedDir: string
+  /** The packages one-click setup installs, e.g. `mlx-vlm==0.8.4`. */
+  packages: string[]
+  /** LFM3 Audio needs an Apple Silicon Mac. */
+  platformSupported: boolean
+  /** One-click setup is running. */
+  installing: boolean
+  /** 0..100 */
+  percent: number
+  /** Tail of the setup log. */
+  log: string
 }
 
 export interface VoiceRuntimeProgressEvent {
@@ -316,6 +390,17 @@ export const VOICE_SETTING_KEYS = {
   conversation: 'voice_conversation',
   /** Seconds of silence that end a sentence. */
   endpointSilence: 'voice_endpoint_silence',
+  /**
+   * Push-to-talk commands are handled by the local LFM3 model, which calls the
+   * allow-listed task-management MCP tools directly. No coding-agent session is
+   * started or required. A message to one is sent only from its card.
+   *
+   * An opt-out: it is on whenever LFM3 Audio is the active speech model, unless
+   * the user stored 'false'. See `isVoiceStandaloneActive`.
+   */
+  standaloneTools: 'voice_lfm3_standalone_tools',
+  /** Python executable that runs LFM3 Audio. Empty: found automatically. */
+  lfm3Python: 'voice_lfm3_python',
   /** Whether each half of the voice settings page shows its extra controls. */
   advancedStt: 'voice_advanced_stt',
   advancedTts: 'voice_advanced_tts',
@@ -323,9 +408,43 @@ export const VOICE_SETTING_KEYS = {
 
 export const VOICE_DEFAULT_SHORTCUT = 'CommandOrControl+Shift+Space'
 
+/** Catalogue ids of the LFM3 Audio (voice-to-voice) models start with this. */
+export const VOICE_LFM3_MODEL_PREFIX = 'lfm3-'
+
+export function isLfm3VoiceModelId(modelId: string | null | undefined): boolean {
+  return typeof modelId === 'string' && modelId.startsWith(VOICE_LFM3_MODEL_PREFIX)
+}
+
+/**
+ * Whether a command turn goes to the standalone LFM3 tool loop.
+ *
+ * Selecting LFM3 Audio is enough: the mode is on by default with LFM3 and the
+ * stored setting is only an opt-out ('false'). With any other model it is off,
+ * whatever the setting says, so the top-bar microphone keeps dictating.
+ *
+ * Main and the renderer must agree on this, or a command turn would fall
+ * through to the agent-backed command path; main computes it and sends it in
+ * the snapshot as `standalone`.
+ */
+export function isVoiceStandaloneActive(options: {
+  activeModelId: string | null | undefined
+  setting: string | null | undefined
+  customModelDir?: string | null
+}): boolean {
+  // A hand-installed directory overrides the catalogue choice and is never LFM3.
+  if (options.customModelDir) return false
+  return isLfm3VoiceModelId(options.activeModelId) && options.setting !== 'false'
+}
+
 /** Seconds of silence that end a sentence in a conversation. */
 export const VOICE_DEFAULT_ENDPOINT_SILENCE = 1.2
-export const VOICE_ENDPOINT_SILENCE_CHOICES = [0.8, 1.2, 2] as const
+/**
+ * The same for talking to LFM3. Longer, because the turn is over then: there is
+ * no next segment that takes the rest of a sentence. People pause for up to
+ * about a second while they think.
+ */
+export const VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE = 1.6
+export const VOICE_ENDPOINT_SILENCE_CHOICES = [0.8, 1.2, 1.6, 2] as const
 
 /** A sentence shorter than this is treated as noise and is not sent. */
 export const VOICE_MIN_SEGMENT_CHARS = 2
@@ -355,12 +474,64 @@ export const VOICE_EVENTS = {
   hotkey: 'voice:hotkey',
   /** Progress of the optional runtime install. */
   runtimeProgress: 'voice:runtimeProgress',
+  /** The LFM3 voice conversation: `VoiceConversationEvent`. */
+  conversation: 'voice:conversation',
+  /** The LFM3 Python runtime changed or its setup made progress: `VoiceLfm3RuntimeStatus`. */
+  lfm3Runtime: 'voice:lfm3Runtime',
 } as const
+
+/** One line of the LFM3 voice conversation, as the overlay shows it. */
+export interface VoiceConversationEntry {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  /** The reply is still being generated (and spoken). */
+  pending?: boolean
+  /** Task tools the reply used, by name. */
+  tools?: string[]
+  /** A failure, shown differently. */
+  error?: boolean
+  /**
+   * The reply was cut short: the user talked over it, or stopped it. `text` is
+   * then what was spoken, as best known.
+   */
+  cut?: VoiceReplyCut
+}
+
+export type VoiceReplyCut = 'interrupted' | 'stopped'
+
+/** The user started talking while LFM3 was speaking. */
+export interface VoiceInterruption {
+  /** How much of the reply had been heard, when the speaker knows it. */
+  playedMs?: number
+}
+
+/** Per-turn timings, measured from the end of the user's speech. */
+export interface VoiceTurnLatency {
+  /** Speech recognition. */
+  asrMs: number
+  /** Until the first sound of the reply was sent to the speaker. Null if nothing was spoken. */
+  firstAudioMs: number | null
+  /** Until the whole reply was generated. */
+  totalMs: number
+}
+
+export interface VoiceConversationEvent {
+  entries: VoiceConversationEntry[]
+  latency?: VoiceTurnLatency
+}
 
 export interface VoiceStateEvent {
   state: VoiceState
   turnId?: string | null
+  /** `loading`: the words wait for the LFM3 model to load. */
   detail?: string
+  /**
+   * Counts up with every state change. `startTurn` returns the count its turn
+   * began at, so a state that belongs to the turn before it is recognised even
+   * when it arrives later than that answer.
+   */
+  seq?: number
 }
 
 export interface VoiceStatusEvent {
@@ -377,6 +548,14 @@ export interface VoiceSnapshot extends VoiceStatusEvent {
   turnId: string | null
   partial: string
   final: string
+  /**
+   * True when command turns go to the standalone LFM3 tool loop. The top-bar
+   * microphone and the global shortcut then start a `command` turn instead of
+   * dictating into Mastermind.
+   */
+  standalone?: boolean
+  /** The LFM3 Python runtime. Present on desktop builds that know LFM3. */
+  lfm3Runtime?: VoiceLfm3RuntimeStatus
 }
 
 /** Microphone access as the operating system reports it. */

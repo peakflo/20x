@@ -165,7 +165,7 @@ export const VOICE_MODEL_MANIFEST: VoiceModelManifestEntry[] = [
     id: 'lfm3-audio-2b-mlx-4bit',
     family: 'lfm3-audio-mlx',
     label: 'LFM3 Audio 2B — Apple Silicon',
-    description: 'Unified speech input and speech output. Hold to speak; answers can control task-management tools.',
+    description: 'One model that listens and answers out loud.',
     languages: ['ar', 'da', 'de', 'el', 'en', 'fi', 'fr', 'he', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'es', 'sv', 'tr', 'zh'],
     license: 'LFM Open License v1.0',
     licenseUrl: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/blob/main/LICENSE',

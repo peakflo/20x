@@ -839,6 +839,27 @@ describe('Triage lifecycle with output_fields', () => {
   })
 })
 
+describe('/list_tasks summary', () => {
+  it('counts every match but returns a few columns, open tasks first', async () => {
+    for (let i = 0; i < 4; i++) db.createTask(makeTask({ title: `Open ${i}` }))
+    const done = db.createTask(makeTask({ title: 'Done' }))!
+    db.updateTask(done.id, { status: TaskStatus.Completed })
+
+    const all = (await handleRoute(db, '/list_tasks', { summary: true, limit: 2 })) as { total: number; tasks: Record<string, unknown>[] }
+    expect(all).toMatchObject({ total: 5, by_status: { not_started: 4, completed: 1 } })
+    expect(all.tasks).toHaveLength(2)
+    expect(Object.keys(all.tasks[0])).toEqual(['id', 'title', 'status', 'priority'])
+    expect(all.tasks.every((task) => task.status === 'not_started')).toBe(true)
+
+    expect(await handleRoute(db, '/list_tasks', { summary: true, status: 'completed' })).toMatchObject({ total: 1, tasks: [{ title: 'Done' }] })
+  })
+
+  it('leaves the normal answer as it was', async () => {
+    db.createTask(makeTask({ title: 'Open' }))
+    expect(await handleRoute(db, '/list_tasks', {})).not.toHaveProperty('by_status')
+  })
+})
+
 describe('/list_tasks - excludes recurring parent templates', () => {
   it('excludes recurring parent template tasks from list_tasks results', () => {
     // Create a normal task
