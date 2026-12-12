@@ -7,7 +7,8 @@
  */
 
 import { app, globalShortcut, systemPreferences } from 'electron'
-import { join } from 'path'
+import { dirname, join } from 'path'
+import { existsSync } from 'fs'
 import { createId } from '@paralleldrive/cuid2'
 import {
   VOICE_DEFAULT_ENDPOINT_SILENCE,
@@ -40,7 +41,8 @@ import {
   removeVoiceRuntime,
 } from './voice-runtime-installer'
 import { VoiceSpeechService, type VoiceAnswerPart } from './voice-speech-service'
-import type { VoiceTtsEngineId, VoiceTtsSnapshot } from '../../shared/voice-tts'
+import { VOICE_TTS_SETTING_KEYS, type VoiceTtsEngineId, type VoiceTtsSnapshot } from '../../shared/voice-tts'
+import type { ToolCallResult } from '../mcp-servers/task-management-core'
 
 export interface VoiceSessionManagerOptions {
   db: VoiceActionDb & { setSetting: (key: string, value: string) => void }
@@ -62,6 +64,7 @@ export interface VoiceSessionManagerOptions {
   models?: VoiceModelManager
   /** Injected in tests so no synthesis worker starts. */
   speech?: VoiceSpeechService
+  taskMcpCall?: (name: string, args: Record<string, unknown>) => Promise<ToolCallResult>
 }
 
 /** The runtime install is the first part of the combined setup progress. */
@@ -110,6 +113,7 @@ export class VoiceSessionManager {
   private runtime: VoiceRuntimeStatus = RUNTIME_ABSENT
   private setupPhase: 'model' | null = null
   private readonly runtimeRootDir: string
+  private readonly lfm3PythonPath: string | null
 
   private readonly models: VoiceModelManager
   private readonly worker: VoiceWorkerClient
@@ -126,11 +130,18 @@ export class VoiceSessionManager {
         onProgress: (state) => this.onModelProgress(state),
       })
     this.runtimeRootDir = options.runtimeRootDir ?? join(app.getPath('userData'), 'voice-runtime')
+    const appPath = typeof app.getAppPath === 'function' ? app.getAppPath() : null
+    const devPython = appPath ? join(dirname(appPath), 'lfm3-audio', '.venv312', 'bin', 'python') : null
+    this.lfm3PythonPath =
+      process.env.VOICE_LFM3_PYTHON || (devPython && existsSync(devPython) ? devPython : null)
     this.worker = options.worker ?? new VoiceWorkerClient()
+    // Injected workers in tests and embedders may not expose the optional MLX path setter.
+    this.worker.setLfm3PythonPath?.(this.lfm3PythonPath)
     this.actions = new VoiceActionService({
       db: options.db,
       agents: options.agents,
       notify: options.notify,
+      ...(options.taskMcpCall ? { taskMcpCall: options.taskMcpCall } : {}),
     })
 
     this.worker.on('status', (status: VoiceEngineStatus) => this.onEngineStatus(status))
@@ -211,6 +222,25 @@ export class VoiceSessionManager {
 
   /** Loads the selected model when the runtime and a model are both present. */
   async prepareEngine(): Promise<void> {
+    const resolved = await this.resolveModel()
+    if (resolved?.family === 'lfm3-audio-mlx') {
+      if (!this.lfm3PythonPath) {
+        this.engine = { state: 'engine_missing', message: 'LFM3 needs the MLX Python runtime on Apple Silicon.' }
+        this.setState('model_needed')
+        void this.broadcastStatus()
+        return
+      }
+      this.speech.setLfm3Model(this.lfm3PythonPath, resolved.dir)
+      if (this.options.db.getSetting(VOICE_TTS_SETTING_KEYS.engine) !== 'lfm3') {
+        await this.speech.setEngine('lfm3')
+      }
+      await this.worker.load(resolved, this.endpointSilenceSeconds())
+      return
+    }
+    if (this.options.db.getSetting(VOICE_TTS_SETTING_KEYS.engine) === 'lfm3') {
+      this.options.db.setSetting(VOICE_TTS_SETTING_KEYS.engine, 'system')
+      await this.speech.prepare()
+    }
     if (!this.runtime.installed) {
       this.engine = {
         state: 'engine_missing',
@@ -220,7 +250,6 @@ export class VoiceSessionManager {
       void this.broadcastStatus()
       return
     }
-    const resolved = await this.resolveModel()
     if (!resolved) {
       this.engine = { state: 'model_missing', message: 'No speech model is installed yet.' }
       this.setState('model_needed')

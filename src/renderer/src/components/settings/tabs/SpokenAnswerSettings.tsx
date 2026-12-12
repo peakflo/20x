@@ -277,6 +277,11 @@ export function SpokenAnswerSettings() {
                     id: 'local' as const,
                     title: 'Downloaded voice',
                     detail: 'More natural. It needs the speech runtime and a model on disk.'
+                  },
+                  {
+                    id: 'lfm3' as const,
+                    title: 'LFM3 Audio',
+                    detail: 'Use the selected LFM3 model for speech input and spoken feedback.'
                   }
                 ] satisfies Array<{ id: VoiceTtsEngineId; title: string; detail: string }>
               ).map((option) => (

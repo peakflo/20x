@@ -59,6 +59,7 @@ let tts = null
 let loaded = null
 let currentSpeech = null
 let child = null
+let lfm3 = null
 
 /**
  * Sends one control message.
@@ -129,8 +130,17 @@ function loadLocal(message) {
 
 const handlers = {
   load(message) {
-    engineKind = message.engine === 'local' ? 'local' : 'system'
+    engineKind = message.engine === 'local' ? 'local' : message.engine === 'lfm3' ? 'lfm3' : 'system'
     try {
+      if (engineKind === 'lfm3') {
+        if (!message.lfm3 || !message.lfm3.pythonPath || !message.lfm3.modelDir) {
+          throw new Error('The LFM3 Python runtime or model directory is missing.')
+        }
+        lfm3 = message.lfm3
+        loaded = { modelId: 'lfm3-audio-2b-mlx-4bit' }
+        send({ t: 'status', state: 'ready', engine: 'lfm3-audio-mlx', modelId: loaded.modelId, sampleRate: 24000, numSpeakers: 1 })
+        return
+      }
       if (engineKind === 'system') {
         const command = systemCommand()
         if (!command) {
@@ -311,8 +321,33 @@ function step() {
 }
 
 function synthesize(speech, sentence) {
+  if (engineKind === 'lfm3') return synthesizeLfm3(sentence)
   if (engineKind === 'local') return Promise.resolve(synthesizeLocal(speech, sentence))
   return synthesizeSystem(speech, sentence)
+}
+
+function synthesizeLfm3(sentence) {
+  const dir = mkdtempSync(join(tmpdir(), '20x-lfm3-tts-'))
+  const wavPath = join(dir, 'speech.wav')
+  const args = [
+    '-m', 'mlx_vlm.generate', '--model', lfm3.modelDir,
+    '--system', 'Perform TTS in American English using a female voice.',
+    '--prompt', sentence, '--output-modality', 'audio', '--output', wavPath,
+    '--max-tokens', '1024', '--no-verbose',
+  ]
+  return new Promise((resolve, reject) => {
+    child = execFile(lfm3.pythonPath, args, { timeout: SENTENCE_TIMEOUT_MS * 4, maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (err, _stdout, stderr) => {
+      child = null
+      try {
+        if (err) throw new Error((stderr || err.message).trim().slice(-3000))
+        resolve(readWavAsPcm16(wavPath))
+      } catch (error) {
+        reject(error)
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  })
 }
 
 function synthesizeLocal(speech, sentence) {

@@ -30,6 +30,7 @@ import {
 export interface ResolvedModel {
   id: string
   dir: string
+  family?: 'sherpa-onnx' | 'lfm3-audio-mlx'
   encoder: string
   decoder: string
   joiner: string
@@ -104,13 +105,15 @@ export class VoiceModelManager {
     if (!entry) return null
     if (!(await this.isInstalled(entry))) return null
     const dir = this.modelDir(entry.id)
+    const roles = entry.roles
     return {
       id: entry.id,
       dir,
-      encoder: join(dir, entry.roles.encoder),
-      decoder: join(dir, entry.roles.decoder),
-      joiner: join(dir, entry.roles.joiner),
-      tokens: join(dir, entry.roles.tokens),
+      family: entry.family ?? 'sherpa-onnx',
+      encoder: roles ? join(dir, roles.encoder) : '',
+      decoder: roles ? join(dir, roles.decoder) : '',
+      joiner: roles ? join(dir, roles.joiner) : '',
+      tokens: roles ? join(dir, roles.tokens) : '',
     }
   }
 
@@ -132,6 +135,7 @@ export class VoiceModelManager {
     return {
       id: 'custom',
       dir,
+      family: 'sherpa-onnx',
       encoder: join(dir, encoder),
       decoder: join(dir, decoder),
       joiner: join(dir, joiner),
@@ -166,6 +170,7 @@ export class VoiceModelManager {
     try {
       for (const file of entry.files) {
         const target = join(dir, file.name)
+        await mkdir(join(target, '..'), { recursive: true })
         const existing = await stat(target).catch(() => null)
         if (existing?.isFile() && (await sha256OfFile(target)) === file.sha256) {
           done += file.sizeBytes
@@ -227,6 +232,13 @@ export class VoiceModelManager {
     const headers: Record<string, string> = already > 0 ? { Range: `bytes=${already}-` } : {}
 
     const response = await this.fetchImpl(url, { headers, signal })
+    // 416: the partial file already holds every byte (the app stopped before
+    // it could verify it). Start again from zero instead of failing every retry.
+    if (response.status === 416 && already > 0) {
+      await response.body?.cancel()
+      await rm(partial, { force: true })
+      return this.downloadFile(url, target, expectedSha256, signal, onBytes)
+    }
     if (!response.ok || !response.body) {
       throw new Error(`Download failed (${response.status}) for ${url}`)
     }
@@ -244,8 +256,11 @@ export class VoiceModelManager {
 
     const digest = await sha256OfFile(partial)
     if (digest !== expectedSha256) {
+      const size = (await stat(partial).catch(() => null))?.size ?? 0
       await rm(partial, { force: true })
-      throw new Error(`Checksum mismatch for ${url}`)
+      throw new Error(
+        `Checksum mismatch for ${url} (expected ${expectedSha256}, got ${digest}, ${size} bytes)`
+      )
     }
     await rename(partial, target)
   }

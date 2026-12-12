@@ -258,6 +258,8 @@ export interface VoiceModelFile {
 
 export interface VoiceModelManifestEntry {
   id: string
+  /** Inference runtime for this checkpoint. */
+  family?: 'sherpa-onnx' | 'lfm3-audio-mlx'
   label: string
   /** One line telling the user what this model is good for. */
   description: string
@@ -277,8 +279,8 @@ export interface VoiceModelManifestEntry {
    * with an empty checksum, so an unverified model can never reach a user.
    */
   files: VoiceModelFile[]
-  /** Role of each file for the worker. Values are `files[].name` entries. */
-  roles: { encoder: string; decoder: string; joiner: string; tokens: string }
+  /** File roles for the streaming Sherpa models. Unified audio models do not use these. */
+  roles?: { encoder: string; decoder: string; joiner: string; tokens: string }
 }
 
 export interface VoiceModelState {
