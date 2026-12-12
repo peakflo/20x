@@ -72,7 +72,8 @@ describe('Codex next-prompt suggestion', () => {
       prompt: NEXT_PROMPT_SAMPLE_PROMPT,
       effort: 'low'
     })
-    expect(got).toEqual([{ sessionId: 'task-1', text: 'run the tests' }])
+    // A new session: the manager knows it by thread id, not by the task id.
+    expect(got).toEqual([{ sessionId: 'thread-1', text: 'run the tests' }])
   })
 
   it.each(['failed', 'interrupted', 'inProgress'])('does not sample after a %s turn', async (status) => {

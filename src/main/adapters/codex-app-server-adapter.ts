@@ -918,7 +918,9 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       if (!text) return
       // A newer turn started while sampling: the text answers a stale conversation.
       if ((session.turnSeq ?? 0) !== seq || session.activeTurnId) return
-      this.onPromptSuggestion?.({ sessionId: session.sessionId, text })
+      // session.sessionId stays the task id for a new thread; agent-manager
+      // tracks the session by thread id.
+      this.onPromptSuggestion?.({ sessionId: session.threadId || session.sessionId, text })
     } catch (error) {
       console.debug('[CodexAppServerAdapter] next-prompt sample failed:', error instanceof Error ? error.message : error)
     }

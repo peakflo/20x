@@ -1433,7 +1433,9 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       if (!session.sawResult || session.resultTurnSeq !== session.turnSeq) return
       // Nobody typed the prompt of a wake-up turn.
       if (session.wakeupTurn) return
-      this.onPromptSuggestion?.({ sessionId, text })
+      // A new session is streamed under its temporary id, but agent-manager
+      // tracks it under the real one.
+      this.onPromptSuggestion?.({ sessionId: session.sessionId || sessionId, text })
     } catch {
       // A suggestion must never affect the session.
     }

@@ -65,6 +65,12 @@ describe('ClaudeCodeAdapter prompt suggestions', () => {
     expect(session.messageBuffer.some((m: any) => m.type === 'prompt_suggestion')).toBe(false)
   })
 
+  it('reports a new session under its real id, not the temporary stream id', async () => {
+    // The stream was started under 'claude-1'; the CLI then assigned the real id.
+    const { got } = await run([result, suggestion('run the tests')], makeSession({ sessionId: 'real-id' }))
+    expect(got).toEqual([{ sessionId: 'real-id', text: 'run the tests' }])
+  })
+
   it('drops empty or non-string suggestions', async () => {
     const { got } = await run([result, suggestion('   '), suggestion(undefined)], makeSession())
     expect(got).toEqual([])
