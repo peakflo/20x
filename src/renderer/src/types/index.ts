@@ -120,10 +120,12 @@ export const CLAUDE_MODELS: { id: ClaudeModel; name: string }[] = [
 ]
 
 export enum CodexModel {
+  GPT_6_3_ASTRA = 'gpt-6.3-astra',
   GPT_6_2_ASTRA = 'gpt-6.2-astra',
   GPT_6_2_SOL = 'gpt-6.2-sol',
   GPT_6_ASTRA = 'gpt-6-astra',
   GPT_6_1_SOL = 'gpt-6.1-sol',
+  GPT_6_1_TERRA = 'gpt-6.1-terra',
   GPT_6_SOL = 'gpt-6-sol',
   GPT_6_LUNA = 'gpt-6-luna',
   GPT_5_6_SOL = 'gpt-5.6-sol',
@@ -136,10 +138,12 @@ export enum CodexModel {
 }
 
 export const CODEX_MODELS: { id: CodexModel; name: string }[] = [
-  { id: CodexModel.GPT_6_2_ASTRA, name: 'GPT-6.2 Astra (Recommended)' },
+  { id: CodexModel.GPT_6_3_ASTRA, name: 'GPT-6.3 Astra (Recommended)' },
+  { id: CodexModel.GPT_6_2_ASTRA, name: 'GPT-6.2 Astra' },
   { id: CodexModel.GPT_6_2_SOL, name: 'GPT-6.2 Sol' },
   { id: CodexModel.GPT_6_ASTRA, name: 'GPT-6 Astra' },
   { id: CodexModel.GPT_6_1_SOL, name: 'GPT-6.1 Sol' },
+  { id: CodexModel.GPT_6_1_TERRA, name: 'GPT-6.1 Terra' },
   { id: CodexModel.GPT_6_SOL, name: 'GPT-6 Sol' },
   { id: CodexModel.GPT_6_LUNA, name: 'GPT-6 Luna' },
   { id: CodexModel.GPT_5_6_SOL, name: 'GPT-5.6 Sol' },
