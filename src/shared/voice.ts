@@ -189,7 +189,21 @@ export type VoiceActionOutcome =
    * must not be shown as one.
    */
   | { status: 'completed'; turnId: string; segments: number }
-  | { status: 'cancelled'; turnId: string }
+  | { status: 'cancelled'; turnId: string; reason?: VoiceCancelReason }
+
+/** Why 20x ended a turn itself. Absent when the user did. */
+export type VoiceCancelReason =
+  /** There was sound, but nobody spoke. */
+  | 'no_speech'
+  /** No audio arrived, or only digital silence. */
+  | 'no_sound'
+
+/** What the renderer saw of the microphone. Goes to the voice log. */
+export interface VoiceCaptureReport {
+  event: 'open' | 'error' | 'silent' | 'sound' | 'lost' | 'late'
+  device?: string
+  detail?: string
+}
 
 export interface VoiceCandidate {
   id: string
@@ -422,7 +436,13 @@ export function isVoiceStandaloneActive(options: {
 
 /** Seconds of silence that end a sentence in a conversation. */
 export const VOICE_DEFAULT_ENDPOINT_SILENCE = 1.2
-export const VOICE_ENDPOINT_SILENCE_CHOICES = [0.8, 1.2, 2] as const
+/**
+ * The same for talking to LFM3. Longer, because the turn is over then: there is
+ * no next segment that takes the rest of a sentence. People pause for up to
+ * about a second while they think.
+ */
+export const VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE = 1.6
+export const VOICE_ENDPOINT_SILENCE_CHOICES = [0.8, 1.2, 1.6, 2] as const
 
 /** A sentence shorter than this is treated as noise and is not sent. */
 export const VOICE_MIN_SEGMENT_CHARS = 2
@@ -502,6 +522,7 @@ export interface VoiceConversationEvent {
 export interface VoiceStateEvent {
   state: VoiceState
   turnId?: string | null
+  /** `loading`: the words wait for the LFM3 model to load. */
   detail?: string
   /**
    * Counts up with every state change. `startTurn` returns the count its turn

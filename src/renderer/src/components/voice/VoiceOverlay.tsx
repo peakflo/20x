@@ -33,7 +33,6 @@ export function VoiceOverlay() {
   const partial = useVoiceStore((s) => s.partial)
   const final = useVoiceStore((s) => s.final)
   const mode = useVoiceStore((s) => s.mode)
-  const level = useVoiceStore((s) => s.level)
   const confirmation = useVoiceStore((s) => s.confirmation)
   const result = useVoiceStore((s) => s.result)
   const confirm = useVoiceStore((s) => s.confirm)
@@ -45,6 +44,8 @@ export function VoiceOverlay() {
   const speaking = useVoiceStore((s) => s.speaking)
   const stopSpeaking = useVoiceStore((s) => s.stopSpeaking)
   const replyMic = useVoiceStore((s) => s.replyMic)
+  const micSilent = useVoiceStore((s) => s.micSilent)
+  const modelLoading = useVoiceStore((s) => s.modelLoading)
 
   // Escape cancels the current turn or the open confirmation.
   useEffect(() => {
@@ -93,7 +94,7 @@ export function VoiceOverlay() {
     mode === 'command' && (state === 'executing' || (transcribing && Boolean(final)))
   const replying = replyMic && speaking
   const micOpen = listening || replyMic
-  const loudness = Math.min(Math.max(level, 0), 1)
+  const waiting = !listening && !replying && (transcribing || working)
   const showBubble = listening || replying || transcribing || working || Boolean(partial)
   const showChat =
     standalone &&
@@ -110,23 +111,7 @@ export function VoiceOverlay() {
 
       {showBubble && (
         <div className="pointer-events-auto flex max-w-xl items-center gap-3 rounded-2xl border border-border bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur">
-          {/* The halo follows the voice in both light and size. The size was
-              damped right down at one point and the movement became
-              invisible, which is worse than restless. */}
-          <span className="relative flex h-6 w-6 items-center justify-center" data-testid="voice-level">
-            <span
-              className="absolute inset-0 rounded-full bg-primary transition-all duration-75"
-              style={{
-                transform: `scale(${micOpen ? 0.7 + loudness * 1.0 : 0.7})`,
-                opacity: micOpen ? 0.12 + loudness * 0.68 : 0.12,
-              }}
-              aria-hidden
-            />
-            <Mic
-              className="relative h-3.5 w-3.5 text-primary transition-opacity duration-75"
-              style={{ opacity: micOpen ? 0.5 + loudness * 0.5 : 1 }}
-            />
-          </span>
+          <MicLevel open={micOpen} />
           <div className="min-w-0 flex-1">
             <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
               {/* One word for one state. "Listening — pause to send" read as
@@ -146,7 +131,13 @@ export function VoiceOverlay() {
                 sent is in the transcript above, and repeating it here says
                 the same thing twice. */}
             <p className="truncate text-sm text-foreground" data-testid="voice-transcript">
-              {replying ? 'Talk to interrupt' : working ? final || 'One moment…' : partial || (transcribing ? 'One moment…' : 'Speak now')}
+              {replying ? (
+                'Talk to interrupt'
+              ) : waiting ? (
+                (working && final) || partial || <WaitingText loading={modelLoading} />
+              ) : (
+                partial || (micSilent ? 'No sound from the microphone.' : 'Speak now')
+              )}
             </p>
           </div>
           {micOpen && (
@@ -235,6 +226,54 @@ export function VoiceOverlay() {
       )}
     </div>
   )
+}
+
+/** Where a room ends and a shout begins, in dBFS. */
+const QUIET_DB = -55
+const LOUD_DB = -15
+
+/**
+ * The microphone, with a halo that follows the voice in both light and size.
+ *
+ * In decibels, as the ear hears it: a quiet voice is 1 % of full scale, and on a
+ * linear halo that is no movement at all, so the user could not tell whether
+ * they were heard. It is its own component because it renders for every batch of
+ * audio, and nothing else has to.
+ */
+function MicLevel({ open }: { open: boolean }) {
+  const loudness = useVoiceStore((s) => (open ? loudnessOf(s.level) : 0))
+  return (
+    <span className="relative flex h-6 w-6 items-center justify-center" data-testid="voice-level">
+      <span
+        className="absolute inset-0 rounded-full bg-primary transition-all duration-100"
+        style={{ transform: `scale(${0.7 + loudness})`, opacity: 0.12 + loudness * 0.68 }}
+        aria-hidden
+      />
+      <Mic
+        className="relative h-3.5 w-3.5 text-primary transition-opacity duration-100"
+        style={{ opacity: open ? 0.5 + loudness * 0.5 : 1 }}
+      />
+    </span>
+  )
+}
+
+function loudnessOf(level: number): number {
+  if (level <= 0) return 0
+  const share = (20 * Math.log10(level) - QUIET_DB) / (LOUD_DB - QUIET_DB)
+  // Steps of 5 %: smaller ones cannot be seen and cost a render each.
+  return Math.round(Math.min(Math.max(share, 0), 1) * 20) / 20
+}
+
+const SLOW_MS = 10_000
+
+/** Says more the longer the user waits, so a slow model does not look like a dead one. */
+function WaitingText({ loading }: { loading: boolean }) {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_MS)
+    return () => clearTimeout(timer)
+  }, [])
+  return <>{loading ? 'Loading LFM3…' : slow ? 'Still working…' : 'One moment…'}</>
 }
 
 /**

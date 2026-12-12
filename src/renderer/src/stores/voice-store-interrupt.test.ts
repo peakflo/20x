@@ -348,3 +348,59 @@ describe('when the microphone closes', () => {
     expect(mic.open).toBe(false)
   })
 })
+
+describe('a turn that ends without words', () => {
+  const result = (): string | undefined => store.getState().result?.message
+  beforeEach(() => store.setState({ result: null }))
+
+  it('says that there is no sound, and that nothing was heard', async () => {
+    await store.getState().startTurn('command')
+    onOutcome({ status: 'cancelled', turnId: store.getState().turnId!, reason: 'no_sound' })
+    expect(result()).toBe('No sound from the microphone.')
+    expect(store.getState()).toMatchObject({ turnId: null, chatSession: false })
+
+    await store.getState().startTurn('command')
+    expect(result()).toBeUndefined()
+    onOutcome({ status: 'cancelled', turnId: store.getState().turnId!, reason: 'no_speech' })
+    expect(result()).toBe('Nothing was heard.')
+
+    await store.getState().startTurn('command')
+    onOutcome({ status: 'cancelled', turnId: store.getState().turnId! })
+    expect(result()).toBeUndefined()
+  })
+
+  it('follows the microphone and the model while it waits', async () => {
+    await store.getState().startTurn('command')
+    mic.handlers?.onSilent?.(true)
+    expect(store.getState().micSilent).toBe(true)
+    mic.handlers?.onSilent?.(false)
+    expect(store.getState().micSilent).toBe(false)
+    onState({ state: 'transcribing', detail: 'loading' })
+    expect(store.getState().modelLoading).toBe(true)
+    onState({ state: 'transcribing' })
+    expect(store.getState().modelLoading).toBe(false)
+  })
+
+  it('"Keep talking" stops after two turns without words, so noise cannot hold the microphone', async () => {
+    vi.useFakeTimers()
+    store.setState({ conversation: true })
+    bridge.startTurn.mockClear()
+    const empty = async (): Promise<void> => {
+      const turnId = store.getState().turnId!
+      onState({ state: 'transcribing' })
+      onFinal({ turnId, text: '' })
+      onState({ state: 'idle' })
+      onOutcome({ status: 'rejected', turnId, reason: 'unrecognized', message: 'Nothing was heard.' })
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    await store.getState().startTurn('command')
+    onState({ state: 'listening' })
+    await empty()
+    expect(bridge.startTurn).toHaveBeenCalledTimes(2)
+    onState({ state: 'listening' })
+    await empty()
+    expect(bridge.startTurn).toHaveBeenCalledTimes(2)
+    expect(store.getState()).toMatchObject({ turnId: null, chatSession: false })
+    vi.useRealTimers()
+  })
+})

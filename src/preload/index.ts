@@ -729,6 +729,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // Raw 16-bit PCM, batched by the renderer. Never base64.
     pushAudio: (turnId: string, chunk: Uint8Array): Promise<void> =>
       ipcRenderer.invoke('voice:pushAudio', { turnId, chunk }),
+    noteCapture: (report: unknown): Promise<void> => ipcRenderer.invoke('voice:noteCapture', report),
     endTurn: (turnId: string): Promise<void> => ipcRenderer.invoke('voice:endTurn', { turnId }),
     cancelTurn: (turnId?: string): Promise<void> => ipcRenderer.invoke('voice:cancelTurn', { turnId }),
     confirm: (turnId: string, choice?: { taskId?: string; agentName?: string }): Promise<unknown> =>

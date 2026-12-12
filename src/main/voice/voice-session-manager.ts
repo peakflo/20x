@@ -14,6 +14,7 @@ import {
   VOICE_DEFAULT_ENDPOINT_SILENCE,
   VOICE_DEFAULT_SHORTCUT,
   VOICE_EVENTS,
+  VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE,
   VOICE_MIN_SEGMENT_CHARS,
   VOICE_SETTING_KEYS,
   canTransition,
@@ -22,6 +23,8 @@ import {
   type VoiceConversationEvent,
   type VoiceTurnLatency,
   type VoiceActionOutcome,
+  type VoiceCancelReason,
+  type VoiceCaptureReport,
   type VoiceEngineStatus,
   type VoiceIntent,
   type VoiceIntentProposal,
@@ -73,6 +76,8 @@ import {
 } from './voice-lfm3-runtime'
 import { VoiceChatMemory } from './voice-lfm3-conversation'
 import { heardPart, isReplyEcho } from './voice-lfm3-interruption'
+import { VoiceTurnDetector } from './voice-turn-detector'
+import { formatVoiceLogLine, type VoiceLog } from './voice-log'
 
 export interface VoiceSessionManagerOptions {
   db: VoiceActionDb & { setSetting: (key: string, value: string) => void }
@@ -108,28 +113,30 @@ export interface VoiceSessionManagerOptions {
   detectLfm3Runtime?: (settingPath: string) => Promise<VoiceLfm3RuntimeStatus>
   /** Injected in tests: one-click setup of the LFM3 Python runtime. Returns the new Python. */
   installLfm3Runtime?: (onProgress: (progress: Lfm3InstallProgress) => void) => Promise<string>
+  /** Where the steps of a turn are written. The console by default. */
+  log?: VoiceLog
 }
 
 /** Audio kept for one LFM3 turn: 60 s of 16 kHz 16-bit mono. */
 const LFM3_MAX_TURN_BYTES = 60 * 16000 * 2
 /** The warm LFM3 worker is stopped after this long without a turn (it holds ~2 GB). */
 export const LFM3_IDLE_STOP_MS = 15 * 60 * 1000
-/** In a continuous conversation, a re-opened microphone that hears nothing closes after this. */
+/** A turn in which nobody speaks ends after this much audio. */
 export const LFM3_NO_SPEECH_TIMEOUT_MS = 10_000
-/** Loudness (RMS of 16-bit samples, 0..1) that counts as speech for the end-of-turn detector. */
-const LFM3_VAD_MIN_RMS = 0.012
+/** A turn whose audio never starts, or stops arriving, ends after this long. */
+export const LFM3_NO_AUDIO_TIMEOUT_MS = 10_000
+/** A recognition that takes longer than this is hung. The worker is restarted. */
+const LFM3_ASR_TIMEOUT_MS = 60_000
 
-/** State of the end-of-turn detector of one LFM3 turn. */
+/** The audio of one LFM3 turn. */
 interface Lfm3TurnAudio {
   turnId: string
   frames: Buffer[]
   bytes: number
-  /** Ends the turn by itself after a pause ("Keep talking"). */
+  /** Ends the turn by itself after a pause. */
   autoEnd: boolean
-  speechMs: number
-  silenceMs: number
-  noiseFloor: number
-  startedAt: number
+  detector: VoiceTurnDetector
+  lastAudioAt: number
   /** What LFM3 was saying when the user talked over it. */
   interrupted?: string
 }
@@ -156,23 +163,6 @@ interface Lfm3Reply {
   /** The reply states what a tool did. That stays true however little was heard. */
   factual: boolean
   cut?: { reason: VoiceReplyCut; heard: string }
-}
-
-/**
- * A simple energy VAD for LFM3 turns. The noise floor adapts only on frames
- * that are not speech, starting from a quiet default. Seeding it from the
- * first non-zero frame broke when the microphone began with exact digital
- * silence (noise suppression does that): the first word became the "noise"
- * and no speech was ever detected, so a reopened microphone timed out.
- */
-export function lfm3FrameIsSpeech(turn: { noiseFloor: number }, rms: number): boolean {
-  const floor = turn.noiseFloor > 0 ? turn.noiseFloor : LFM3_VAD_MIN_RMS / 3
-  const speaking = rms > Math.max(LFM3_VAD_MIN_RMS, floor * 3)
-  // Quick to follow quiet frames, slow during "speech", so steady loud noise
-  // is learned within a few seconds while real words stay above it.
-  const rate = speaking ? 0.005 : 0.05
-  turn.noiseFloor = Math.max(floor * (1 - rate) + rms * rate, 0.0005)
-  return speaking
 }
 
 /** The runtime install is the first part of the combined setup progress. */
@@ -234,6 +224,8 @@ export class VoiceSessionManager {
   private lfm3IdleTimer: NodeJS.Timeout | null = null
   /** Audio of the open LFM3 turn. Recognised in one pass when it ends. */
   private lfm3Turn: Lfm3TurnAudio | null = null
+  /** Notices that no audio arrives. Nothing else runs then. */
+  private lfm3AudioTimer: NodeJS.Timeout | null = null
   /** Cancels whatever the LFM3 worker is doing for the current turn. */
   private lfm3Abort: AbortController | null = null
   /** The turn `lfm3Abort` belongs to. */
@@ -253,7 +245,10 @@ export class VoiceSessionManager {
   /** Stops `waiting_for_agent` lasting for ever when no answer arrives. */
   private answerTimer: NodeJS.Timeout | null = null
 
+  private readonly log: VoiceLog
+
   constructor(private options: VoiceSessionManagerOptions) {
+    this.log = options.log ?? ((event, fields) => console.info(`[voice] ${formatVoiceLogLine(event, fields)}`))
     this.models =
       options.models ??
       new VoiceModelManager({
@@ -429,9 +424,14 @@ export class VoiceSessionManager {
   }
 
   /** How long a pause must be to end a sentence. */
-  private endpointSilenceSeconds(): number {
+  private endpointSilenceSeconds(fallback = VOICE_DEFAULT_ENDPOINT_SILENCE): number {
     const raw = Number(this.options.db.getSetting(VOICE_SETTING_KEYS.endpointSilence))
-    return Number.isFinite(raw) && raw > 0 ? raw : VOICE_DEFAULT_ENDPOINT_SILENCE
+    return Number.isFinite(raw) && raw > 0 ? raw : fallback
+  }
+
+  /** How long a pause must be to end a turn with LFM3. */
+  private lfm3PauseMs(): number {
+    return this.endpointSilenceSeconds(VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE) * 1000
   }
 
   /** Applies a new pause length by reloading the model with it. */
@@ -495,6 +495,10 @@ export class VoiceSessionManager {
     interruption?: VoiceInterruption
   ): Promise<{ turnId: string; seq?: number } | { error: string }> {
     if (!this.isEnabled()) return { error: 'Voice is switched off.' }
+    if (this.getMicrophonePermission() === 'denied') {
+      this.log('turn refused', { reason: 'microphone permission denied' })
+      return { error: VOICE_MIC_BLOCKED }
+    }
     const interrupted = this.reply?.text
     this.abandonLfm3Reply('interrupted', interruption?.playedMs)
     // Barge-in (design §5.7). The moment the user speaks, 20x stops speaking.
@@ -510,6 +514,7 @@ export class VoiceSessionManager {
     // after a model change.
     if (this.engine.state === 'loading') await this.awaitEngineReady()
     if (this.engine.state !== 'ready') {
+      this.log('turn refused', { reason: `engine ${this.engine.state}` })
       return { error: engineMessage(this.engine) }
     }
     if (this.turnId) this.cancelTurn(this.turnId)
@@ -533,19 +538,27 @@ export class VoiceSessionManager {
         turnId,
         frames: [],
         bytes: 0,
-        // Somebody who talks over the reply pressed nothing to start, so they
-        // need not press anything to finish either.
-        autoEnd: standalone && (this.keepTalking() || Boolean(interruption)),
-        speechMs: 0,
-        silenceMs: 0,
-        noiseFloor: 0,
-        startedAt: Date.now(),
+        // Talking to LFM3 ends with a pause. "Keep talking" only decides
+        // whether the microphone opens again after the reply.
+        autoEnd: standalone,
+        detector: new VoiceTurnDetector(),
+        lastAudioAt: Date.now(),
         ...(interruption && interrupted ? { interrupted } : {}),
       }
     } else {
       this.worker.startTurn(turnId, mode)
     }
+    this.watchLfm3Audio()
     this.setState('listening')
+    this.log('turn start', {
+      turn: turnId,
+      mode,
+      keepTalking: this.keepTalking(),
+      ...(this.lfm3Turn
+        ? { autoEnd: this.lfm3Turn.autoEnd, pauseMs: this.lfm3PauseMs(), worker: this.lfm3?.state }
+        : {}),
+      interruption: interruption ? true : undefined,
+    })
     return { turnId, seq: this.stateSeq }
   }
 
@@ -560,13 +573,14 @@ export class VoiceSessionManager {
     this.worker.pushAudio(frame)
   }
 
-  endTurn(turnId: string): void {
+  endTurn(turnId: string, reason: 'user' | 'pause' | 'limit' | 'unsure' | 'audio stopped' = 'user'): void {
     if (turnId !== this.turnId) return
+    this.log('turn end', { turn: turnId, reason, ...this.lfm3Turn?.detector.stats() })
     // The user has stopped listening, so 20x stops talking. Speaking follows
     // listening: an answer read to a closed microphone talks over whatever the
     // user turned to next.
     this.stopSpeaking()
-    this.setState('transcribing')
+    this.setState('transcribing', this.lfm3Turn && this.isLfm3Loading() ? 'loading' : undefined)
     if (this.lfm3Turn) {
       void this.recogniseLfm3Turn(turnId)
       return
@@ -578,13 +592,14 @@ export class VoiceSessionManager {
    * Cancels a turn. Without an ID: the open turn, or else the LFM3 reply that
    * is being prepared or spoken.
    */
-  cancelTurn(turnId?: string): void {
+  cancelTurn(turnId?: string, reason?: VoiceCancelReason): void {
     const id = turnId ?? this.turnId
     if (!id) {
       if (this.abandonLfm3Reply('stopped')) this.speech.interrupt()
       return
     }
     if (this.turnId === id) {
+      this.log('turn cancelled', { turn: id, reason: reason ?? 'user', ...this.lfm3Turn?.detector.stats() })
       this.turnId = null
       this.partial = ''
       this.segmentsSent = 0
@@ -603,7 +618,7 @@ export class VoiceSessionManager {
     }
     this.pending.delete(id)
     this.worker.cancelTurn(id)
-    this.options.notify(VOICE_EVENTS.outcome, { status: 'cancelled', turnId: id } satisfies VoiceActionOutcome)
+    this.options.notify(VOICE_EVENTS.outcome, { status: 'cancelled', turnId: id, ...(reason ? { reason } : {}) } satisfies VoiceActionOutcome)
   }
 
   /**
@@ -805,6 +820,7 @@ export class VoiceSessionManager {
   }
 
   private onWorkerError(message: string, code?: string): void {
+    this.log('error', { turn: this.turnId ?? undefined, code, message })
     if (this.turnId) {
       this.options.notify(VOICE_EVENTS.outcome, {
         status: 'rejected',
@@ -1329,47 +1345,59 @@ export class VoiceSessionManager {
     this.lfm3IdleTimer = null
   }
 
-  /**
-   * Keeps the turn's audio and, in a continuous conversation, ends the turn at
-   * the first pause after some speech — the job the streaming recogniser's
-   * endpointing does for the other models.
-   */
+  /** Keeps the turn's audio, and ends the turn when the user has finished speaking. */
   private pushLfm3Audio(turnId: string, frame: Buffer): void {
     const turn = this.lfm3Turn
     if (!turn) return
-    if (turn.bytes + frame.length <= LFM3_MAX_TURN_BYTES) {
-      turn.frames.push(Buffer.from(frame))
-      turn.bytes += frame.length
-    } else {
+    turn.lastAudioAt = Date.now()
+    if (turn.bytes + frame.length > LFM3_MAX_TURN_BYTES) {
       // A minute is the limit, as for the other models.
-      this.endTurn(turnId)
+      this.endTurn(turnId, 'limit')
       return
     }
+    turn.frames.push(Buffer.from(frame))
+    turn.bytes += frame.length
+    const { detector } = turn
+    if (detector.push(frame)) this.log('speech start', { turn: turnId, ...detector.stats() })
     if (!turn.autoEnd) return
-    const samples = Math.floor(frame.length / 2)
-    if (samples === 0) return
-    let sum = 0
-    for (let i = 0; i < samples; i++) {
-      const v = frame.readInt16LE(i * 2) / 32768
-      sum += v * v
-    }
-    const rms = Math.sqrt(sum / samples)
-    const ms = (samples / 16000) * 1000
-    const speaking = lfm3FrameIsSpeech(turn, rms)
-    if (speaking) {
-      turn.speechMs += ms
-      turn.silenceMs = 0
-    } else {
-      turn.silenceMs += ms
-    }
-    if (turn.speechMs >= 250 && turn.silenceMs >= this.endpointSilenceSeconds() * 1000) {
-      this.endTurn(turnId)
+    if (detector.heard) {
+      if (detector.silenceMs >= this.lfm3PauseMs()) this.endTurn(turnId, 'pause')
       return
     }
-    if (turn.speechMs < 250 && Date.now() - turn.startedAt > LFM3_NO_SPEECH_TIMEOUT_MS) {
-      // Nobody spoke: the conversation is over. Close quietly.
-      this.cancelTurn(turnId)
-    }
+    // Counted in audio, not on the clock: when the window is busy the audio
+    // arrives late, and the words of somebody who did speak are still coming.
+    if (detector.audioMs < LFM3_NO_SPEECH_TIMEOUT_MS) return
+    if (detector.hasSound) this.endTurn(turnId, 'unsure')
+    else this.cancelTurn(turnId, detector.isDigitalSilence ? 'no_sound' : 'no_speech')
+  }
+
+  /** Ends the LFM3 turn when its audio never arrives or stops. */
+  private watchLfm3Audio(): void {
+    if (this.lfm3AudioTimer) clearInterval(this.lfm3AudioTimer)
+    this.lfm3AudioTimer = null
+    if (!this.lfm3Turn) return
+    const timer = setInterval(() => {
+      const turn = this.lfm3Turn
+      if (!turn || turn.turnId !== this.turnId) {
+        clearInterval(timer)
+        return
+      }
+      if (Date.now() - turn.lastAudioAt < LFM3_NO_AUDIO_TIMEOUT_MS) return
+      clearInterval(timer)
+      if (turn.detector.heard) this.endTurn(turn.turnId, 'audio stopped')
+      else this.cancelTurn(turn.turnId, 'no_sound')
+    }, 1000)
+    timer.unref?.()
+    this.lfm3AudioTimer = timer
+  }
+
+  /** The renderer owns the microphone; this puts what it saw next to the turn in the log. */
+  noteCapture(report: VoiceCaptureReport): void {
+    this.log(`mic ${report.event}`, { turn: this.turnId ?? undefined, device: report.device, detail: report.detail })
+  }
+
+  private isLfm3Loading(): boolean {
+    return this.lfm3?.state === 'starting' || this.lfm3?.state === 'stopped'
   }
 
   /** Recognises the finished LFM3 turn and hands the words on. */
@@ -1389,14 +1417,22 @@ export class VoiceSessionManager {
     this.lfm3AbortTurnId = turnId
     let text = ''
     try {
-      const result = await client.asr(Buffer.concat(turn.frames), { signal: abort.signal })
+      const loading = this.isLfm3Loading()
+      this.log('submit', { turn: turnId, audioMs: Math.round(turn.bytes / 32), worker: client.state })
+      await client.start()
+      // `setState` drops a repeated state, and only the detail changes here.
+      if (loading && turnId === this.turnId) {
+        this.options.notify(VOICE_EVENTS.state, { state: this.state, turnId, seq: this.stateSeq })
+      }
+      const result = await client.asr(Buffer.concat(turn.frames), { signal: abort.signal, timeoutMs: LFM3_ASR_TIMEOUT_MS })
       text = result.text
+      this.log('recognised', { turn: turnId, ms: Date.now() - this.lfm3TurnEndedAt, chars: text.length })
     } catch (err) {
       if (this.lfm3Abort === abort) this.lfm3Abort = null
       if (abort.signal.aborted || (err instanceof Lfm3WorkerError && err.code === 'cancelled')) return
       if (turnId !== this.turnId) return
       const message = `LFM3 could not hear that: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300)
-      console.warn('[voice]', message)
+      this.log('error', { turn: turnId, message })
       this.turnId = null
       this.chat.addEntry({ role: 'assistant', text: message, error: true })
       this.emitConversation()
@@ -1408,7 +1444,7 @@ export class VoiceSessionManager {
     this.lfm3AsrMs = Date.now() - this.lfm3TurnEndedAt
     if (abort.signal.aborted) return
     if (turn.interrupted && isReplyEcho(text, turn.interrupted)) {
-      console.warn('[voice] LFM3 heard itself; ignored:', JSON.stringify(text))
+      this.log('ignored', { turn: turnId, reason: 'LFM3 heard itself' })
       text = ''
     }
     await this.onFinal(turnId, text)
@@ -1935,6 +1971,9 @@ function applyChoice(
   }
   return { ...proposal, intent, confidence: 1 }
 }
+
+/** The microphone is blocked by the operating system. */
+export const VOICE_MIC_BLOCKED = 'Microphone blocked. Allow it in System Settings, Privacy.'
 
 function engineMessage(engine: VoiceEngineStatus): string {
   switch (engine.state) {

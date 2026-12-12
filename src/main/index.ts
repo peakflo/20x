@@ -27,6 +27,7 @@ import { registerDataTransferHandlers } from './data-transfer-handlers'
 import { panelBrowserBroker } from './panel-browser-broker'
 import { getAgentBrowserSession } from './agent-browser-session'
 import { VoiceSessionManager } from './voice/voice-session-manager'
+import { createVoiceLog } from './voice/voice-log'
 import { assistantTextParts } from './voice/voice-answer-parts'
 import { EnterpriseAuth } from './enterprise-auth'
 import { RecurrenceScheduler } from './recurrence-scheduler'
@@ -1114,6 +1115,7 @@ app.whenReady().then(async () => {
     agents: agentManager,
     notify: broadcastVoiceEvent,
     notifyRenderer: sendVoiceEventToRenderer,
+    log: createVoiceLog(join(app.getPath('userData'), 'logs', 'voice.log')),
     taskMcpCall: (name, args) => callToolForScope(name, args, FULL_ACCESS_SCOPE, (route, params) => handleRoute(db!, route, params))
   })
   void voiceSessionManager.initialize()

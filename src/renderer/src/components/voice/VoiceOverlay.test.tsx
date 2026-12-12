@@ -27,6 +27,8 @@ function reset(partial: Partial<ReturnType<typeof useVoiceStore.getState>> = {})
     level: 0,
     confirmation: null,
     result: null,
+    micSilent: false,
+    modelLoading: false,
     ...partial,
   })
 }
@@ -88,6 +90,34 @@ describe('VoiceOverlay', () => {
     // Both must move: light alone was hard to read, size alone was missed.
     expect(Number(halo().style.opacity)).toBeGreaterThan(Number(quiet) * 3)
     expect(halo().style.transform).toBe('scale(1.7)')
+  })
+
+  it('moves for a quiet voice too', () => {
+    reset({ state: 'listening', turnId: 'turn-1', level: 0.01 })
+    render(<VoiceOverlay />)
+    const halo = screen.getByTestId('voice-level').firstElementChild as HTMLElement
+    expect(Number(/scale\((.*)\)/.exec(halo.style.transform)?.[1])).toBeGreaterThan(1)
+  })
+
+  it('says that the microphone delivers no sound, until it does', () => {
+    reset({ state: 'listening', turnId: 'turn-1', micSilent: true })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-transcript')).toHaveTextContent('No sound from the microphone.')
+    act(() => useVoiceStore.setState({ micSilent: false }))
+    expect(screen.getByTestId('voice-transcript')).toHaveTextContent('Speak now')
+  })
+
+  it('tells a loading model from a slow one', () => {
+    vi.useFakeTimers()
+    reset({ state: 'transcribing', turnId: 'turn-1', modelLoading: true })
+    render(<VoiceOverlay />)
+    const text = screen.getByTestId('voice-transcript')
+    expect(text).toHaveTextContent('Loading LFM3…')
+    act(() => useVoiceStore.setState({ modelLoading: false }))
+    expect(text).toHaveTextContent('One moment…')
+    act(() => void vi.advanceTimersByTime(10_000))
+    expect(text).toHaveTextContent('Still working…')
+    vi.useRealTimers()
   })
 
   it('offers a cross that stops listening', async () => {

@@ -152,6 +152,20 @@ Guards:
 - **Settings → Voice → Keep talking** switches the loop off; the words are then
   written into the box for you to send yourself.
 
+### LFM3 turns
+
+An LFM3 turn ends by itself after a pause, with Keep talking on or off. Keep
+talking only decides whether the microphone opens again after the reply. A
+click on the microphone sends at once.
+
+- The pause is 1.6 s by default. A value chosen in Voice settings wins.
+- `voice-turn-detector.ts` compares the voice with the room, not with a fixed
+  level.
+- With no speech for 10 s of audio, or no audio for 10 s, the turn ends with a
+  message. Two empty turns in a row stop Keep talking.
+- Each turn is logged to `<userData>/logs/voice.log`: turn, microphone, levels,
+  speech start, end and errors. Never audio or words.
+
 ### The listening bubble
 
 While a turn is open, a bubble sits at the bottom of the window with three

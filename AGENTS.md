@@ -301,6 +301,7 @@ sent to the desktop window only, never to a mobile client.
 | `voice:requestPermission` | renderer -> main | — | `{ status }` |
 | `voice:startTurn` | renderer -> main | `{ mode, context, interruption? }` — `interruption` means the user talked over the LFM3 reply | `{ turnId, seq }` or `{ error }` |
 | `voice:pushAudio` | renderer -> main | `{ turnId, chunk }` — 16 kHz mono PCM | — |
+| `voice:noteCapture` | renderer -> main | `{ event, device?, detail? }` — microphone state for the voice log; never audio or words | — |
 | `voice:endTurn` | renderer -> main | `{ turnId }` | — |
 | `voice:cancelTurn` | renderer -> main | `{ turnId? }` — without an ID it stops the LFM3 reply | — |
 | `voice:confirm` | renderer -> main | `{ turnId, choice? }` | `{ success }` |
@@ -323,7 +324,7 @@ sent to the desktop window only, never to a mobile client.
 | `voice:state` | `{ state, turnId?, detail?, seq? }` — state machine transitions |
 | `voice:partial` | `{ turnId, text }` — live transcript |
 | `voice:final` | `{ turnId, text }` — final transcript |
-| `voice:outcome` | `VoiceActionOutcome` — confirm, executed, rejected, cancelled |
+| `voice:outcome` | `VoiceActionOutcome` — confirm, executed, rejected, cancelled (`reason`: `no_speech` or `no_sound`) |
 | `voice:status` | engine and model status |
 | `voice:error` | `{ message, code? }` |
 | `voice:navigate` | `{ destination, taskId }` — validated navigation request |

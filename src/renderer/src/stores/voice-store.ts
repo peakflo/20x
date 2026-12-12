@@ -102,6 +102,10 @@ interface VoiceStoreState {
    * user can interrupt by talking. No turn is open then (`turnId` is null).
    */
   replyMic: boolean
+  /** The open microphone delivers no frames, or only zeros. */
+  micSilent: boolean
+  /** The words are in, and wait for the LFM3 model to load. */
+  modelLoading: boolean
   /** Set by the component that should receive dictated text. */
   contextProvider: (() => VoiceUiContext) | null
   /**
@@ -401,6 +405,8 @@ const micHandlers: VoiceCaptureHandlers = {
     void s.startTurn('command', { words, ...(playedMs === undefined ? {} : { playedMs }) })
   },
   onLevel: (level) => useVoiceStore.setState({ level }),
+  onSilent: (micSilent) => useVoiceStore.setState({ micSilent }),
+  onReport: (report) => voiceApi.noteCapture(report),
   onError: (message) => {
     useVoiceStore.setState({ result: { kind: 'error', message, at: Date.now() } })
     // Without a turn the microphone only listened for an interruption. The
@@ -446,6 +452,13 @@ function closeReplyMicWhenDone(): void {
 
 /** Set when a reply arrived in a continuous LFM3 conversation. */
 let continueChat = false
+/** "Keep talking" is about to open a turn. */
+let reopening = false
+/** The user did not press anything for this turn, so silence needs no message. */
+let unasked = false
+/** Turns in a row in which no words were heard. A noisy room must not go on for ever. */
+let emptyTurns = 0
+const MAX_EMPTY_TURNS = 2
 let continueTimer: ReturnType<typeof setTimeout> | null = null
 
 function continueChatAfterReply(): void {
@@ -468,6 +481,7 @@ function maybeContinueChat(): void {
     continueTimer = null
     const now = useVoiceStore.getState()
     if (!now.chatSession || now.turnId || now.speaking || now.confirmation) return
+    reopening = true
     void now.startTurn('command')
   }, 300)
 }
@@ -502,6 +516,8 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
   chatUpdatedAt: 0,
   chatSession: false,
   replyMic: false,
+  micSilent: false,
+  modelLoading: false,
   contextProvider: null,
   lfm3Runtime: null,
   tts: null,
@@ -607,6 +623,9 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
     const { enabled, turnId, contextProvider, replyMic } = get()
     if (!enabled || turnId || openingAudio) return
     const opening = ++openings
+    unasked = reopening || interruption !== undefined
+    if (!reopening) emptyTurns = 0
+    reopening = false
     if (replyMic) {
       // The microphone is open already. What it hears from now on belongs to
       // the new turn, starting with the words that interrupted the reply.
@@ -864,10 +883,10 @@ if (hasVoiceBridge()) {
     // disables every microphone button in the app for ever.
     if (event.state === 'idle' && useVoiceStore.getState().turnId) {
       voiceCapture.stop()
-      useVoiceStore.setState({ state: event.state, turnId: null, level: 0, partial: '' })
+      useVoiceStore.setState({ modelLoading: false, state: event.state, turnId: null, level: 0, partial: '' })
       return
     }
-    useVoiceStore.setState({ state: event.state })
+    useVoiceStore.setState({ state: event.state, modelLoading: event.detail === 'loading' })
   })
 
   voiceApi.onPartial((event) => {
@@ -927,22 +946,40 @@ if (hasVoiceBridge()) {
         ...(chatReply ? {} : { result: { kind: 'ok' as const, message: outcome.message, at: Date.now() } }),
         turnId: null,
       })
+      emptyTurns = 0
       if (chatReply) continueChatAfterReply()
       return
     }
     if (outcome.status === 'rejected') {
       const standalone = useVoiceStore.getState().standalone
+      // LFM3 says what went wrong in the conversation, except that it heard no
+      // words: then the conversation has nothing to show.
+      const nothingHeard = outcome.reason === 'unrecognized'
       useVoiceStore.setState({
-        ...(standalone ? {} : { result: { kind: 'error' as const, message: outcome.message, at: Date.now() } }),
+        ...(standalone && !(nothingHeard && !unasked)
+          ? {}
+          : { result: { kind: 'error' as const, message: outcome.message, at: Date.now() } }),
         turnId: null,
       })
-      if (standalone) continueChatAfterReply()
+      if (!standalone) return
+      emptyTurns = nothingHeard ? emptyTurns + 1 : 0
+      if (emptyTurns >= MAX_EMPTY_TURNS) useVoiceStore.setState({ chatSession: false })
+      else continueChatAfterReply()
       return
     }
     if (outcome.status === 'cancelled') {
       // Escape, the stop button, or nobody spoke after the microphone reopened.
       continueChat = false
-      useVoiceStore.setState({ chatSession: false })
+      const message =
+        outcome.reason === 'no_sound'
+          ? 'No sound from the microphone.'
+          : outcome.reason === 'no_speech' && !unasked
+            ? 'Nothing was heard.'
+            : null
+      useVoiceStore.setState({
+        chatSession: false,
+        ...(message ? { result: { kind: 'error' as const, message, at: Date.now() } } : {}),
+      })
     }
     // `completed` closes a conversation whose sentences were already sent. It
     // is a normal ending, so it shows nothing.

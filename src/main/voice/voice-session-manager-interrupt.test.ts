@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'events'
 import { VoiceSessionManager } from './voice-session-manager'
+import { formatVoiceLogLine } from './voice-log'
 import { VoiceSpeechService } from './voice-speech-service'
 import type { VoiceWorkerClient } from './voice-worker-client'
 import type { VoiceTtsWorkerClient } from './voice-tts-worker-client'
@@ -63,6 +64,7 @@ function setup(settings: Record<string, string> = {}) {
   const client = {
     start: vi.fn(async () => undefined),
     stop: vi.fn(),
+    state: 'ready' as string,
     asr: vi.fn(async (_pcm: Buffer) => ({ text: heard.shift() ?? '', ms: 1 })),
     chat: vi.fn(
       (request: Lfm3ChatRequest, handlers: Lfm3StreamHandlers) =>
@@ -82,7 +84,9 @@ function setup(settings: Record<string, string> = {}) {
     listVoices: async () => [],
   })
   const taskMcpCall = vi.fn(async (_name: string): Promise<ToolCallResult> => MCP_TASKS)
+  const logs: string[] = []
   const manager = new VoiceSessionManager({
+    log: (event, fields) => void logs.push(formatVoiceLogLine(event, fields)),
     db: db as never,
     agents: {} as never,
     notify,
@@ -115,7 +119,19 @@ function setup(settings: Record<string, string> = {}) {
   const outcomes = (): VoiceActionOutcome[] =>
     events.filter((e) => e.channel === 'voice:outcome').map((e) => e.data as unknown as VoiceActionOutcome)
   const count = (channel: string): number => events.filter((e) => e.channel === channel).length
-  return { manager, client, chats, heard, events, taskMcpCall, start, say, entries, outcomes, count }
+  return { logs, manager, client, chats, heard, events, taskMcpCall, start, say, entries, outcomes, count }
+}
+
+/** 100 ms batches of sound at `level` (RMS, 0..1), over a faint room. */
+const batch = (level: number): Buffer => {
+  const pcm = Buffer.alloc(3200)
+  for (let i = 0; i < pcm.length; i += 2) pcm.writeInt16LE(Math.round((i % 4 ? 1 : -1) * 32767 * level), i)
+  return pcm
+}
+const ROOM = 0.0008
+const talk = (manager: VoiceSessionManager, turnId: string, level = 0.2, pauseBatches = 18): void => {
+  const say = [...Array(5).fill(ROOM), ...Array(5).fill(level), ...Array(pauseBatches).fill(ROOM)] as number[]
+  for (const l of say) manager.pushAudio(turnId, batch(l))
 }
 
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
@@ -223,25 +239,6 @@ describe('talking over an LFM3 reply', () => {
     const listening = states[states.length - 1]
     expect(listening).toMatchObject({ state: 'listening', seq: (started as { seq: number }).seq })
     expect(states[states.length - 2]).toMatchObject({ state: 'idle', seq: (listening.seq as number) - 1 })
-  })
-
-  it('ends the interrupting turn at a pause, also with "Keep talking" off', async () => {
-    const loud = Buffer.alloc(3200)
-    for (let i = 0; i < loud.length; i += 2) loud.writeInt16LE(i % 4 ? 8000 : -8000, i)
-    const talk = (ctx: ReturnType<typeof setup>, turnId: string): void => {
-      for (let i = 0; i < 4; i++) ctx.manager.pushAudio(turnId, loud)
-      for (let i = 0; i < 14; i++) ctx.manager.pushAudio(turnId, Buffer.alloc(3200))
-    }
-    const ctx = setup({ voice_conversation: 'false' })
-    await ctx.say('Tell me a story')
-    ctx.chats[0].handlers.onAudio?.({ pcm: SECOND, sampleRate: 24000, index: 0 })
-    talk(ctx, await ctx.start({ playedMs: 500 }))
-    expect(ctx.client.asr).toHaveBeenCalledTimes(2)
-
-    // A turn the user clicked open still waits for the second click.
-    const clicked = setup({ voice_conversation: 'false' })
-    talk(clicked, await clicked.start())
-    expect(clicked.client.asr).not.toHaveBeenCalled()
   })
 
   it('ignores an interruption that is only its own voice', async () => {
@@ -415,5 +412,153 @@ describe('stopping and reloading', () => {
     await ctx.manager.confirm(asked)
     expect(ctx.taskMcpCall).not.toHaveBeenCalled()
     expect(ctx.manager.getState()).toBe('idle')
+  })
+})
+
+describe('ending a turn by talking', () => {
+  beforeEach(() => void vi.spyOn(console, 'info').mockImplementation(() => undefined))
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it.each(['true', 'false'])('sends after a pause with "Keep talking" = %s', async (keepTalking) => {
+    const ctx = setup({ voice_conversation: keepTalking })
+    const turnId = await ctx.start()
+    talk(ctx.manager, turnId, 0.2, 14)
+    expect(ctx.client.asr).not.toHaveBeenCalled()
+    for (let i = 0; i < 4; i++) ctx.manager.pushAudio(turnId, batch(ROOM))
+    await vi.waitFor(() => expect(ctx.client.asr).toHaveBeenCalledTimes(1))
+    expect(ctx.logs.find((l) => l.startsWith('turn end'))).toContain('reason=pause')
+  })
+
+  it('sends a quiet voice, and at once when the user clicks', async () => {
+    const ctx = setup({ voice_conversation: 'false' })
+    talk(ctx.manager, await ctx.start(), 0.008)
+    await vi.waitFor(() => expect(ctx.client.asr).toHaveBeenCalledTimes(1))
+
+    const clicked = setup({ voice_conversation: 'false' })
+    const turnId = await clicked.start()
+    talk(clicked.manager, turnId, 0.2, 2)
+    clicked.manager.endTurn(turnId)
+    await vi.waitFor(() => expect(clicked.client.asr).toHaveBeenCalledTimes(1))
+  })
+
+  it('ends a dictation into a message box only when asked', async () => {
+    const ctx = setup({ voice_conversation: 'false' })
+    const started = await ctx.manager.startTurn('dictation', {})
+    if ('error' in started) throw new Error(started.error)
+    talk(ctx.manager, started.turnId, 0.2, 40)
+    expect(ctx.client.asr).not.toHaveBeenCalled()
+  })
+
+  it('works on the second turn: after a reply, after an interruption, after a reload', async () => {
+    const ctx = setup({ voice_conversation: 'false' })
+    talk(ctx.manager, await ctx.start())
+    await vi.waitFor(() => expect(ctx.client.asr).toHaveBeenCalledTimes(1))
+    const asked = async (n: number): Promise<void> => {
+      await vi.waitFor(() => expect(ctx.client.asr).toHaveBeenCalledTimes(n))
+      await settle()
+    }
+    ctx.heard.push('And of Spain?')
+    const second = await ctx.start()
+    // Late audio of the first turn counts for nothing.
+    for (let i = 0; i < 30; i++) ctx.manager.pushAudio('old-turn', batch(0.3))
+    talk(ctx.manager, second)
+    await asked(2)
+    await vi.waitFor(() => expect(ctx.chats).toHaveLength(1))
+    ctx.chats[0].handlers.onAudio?.({ pcm: SECOND, sampleRate: 24000, index: 0 })
+
+    const third = await ctx.start({ playedMs: 400 })
+    talk(ctx.manager, third)
+    await asked(3)
+
+    const lost = await ctx.start()
+    talk(ctx.manager, lost, 0.2, 2)
+    ctx.manager.rendererGone()
+    for (let i = 0; i < 30; i++) ctx.manager.pushAudio(lost, batch(ROOM))
+    expect(ctx.client.asr).toHaveBeenCalledTimes(3)
+    talk(ctx.manager, await ctx.start())
+    await asked(4)
+  })
+
+  it('waits for late audio instead of giving up on the clock', async () => {
+    vi.useFakeTimers()
+    const ctx = setup()
+    const turnId = await ctx.start()
+    // A busy window: a second of audio every four seconds.
+    for (let i = 0; i < 5; i++) {
+      for (let j = 0; j < 5; j++) ctx.manager.pushAudio(turnId, batch(ROOM))
+      await vi.advanceTimersByTimeAsync(4000)
+    }
+    expect(ctx.outcomes()).toHaveLength(0)
+    talk(ctx.manager, turnId)
+    await vi.waitFor(() => expect(ctx.client.asr).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([
+    ['only zeros', 0, 'no_sound'],
+    ['a room where nobody speaks', ROOM, 'no_speech'],
+  ])('ends on %s, and says why', async (_name, level, reason) => {
+    const ctx = setup({ voice_conversation: 'false' })
+    const turnId = await ctx.start()
+    for (let i = 0; i < 101; i++) ctx.manager.pushAudio(turnId, batch(level))
+    expect(ctx.outcomes()).toEqual([{ status: 'cancelled', turnId, reason }])
+    expect(ctx.manager.getState()).toBe('idle')
+  })
+
+  it('lets the model decide about clear sound that was not recognised as speech', async () => {
+    const ctx = setup()
+    const turnId = await ctx.start()
+    for (let i = 0; i < 101; i++) ctx.manager.pushAudio(turnId, batch(i === 50 ? 0.1 : ROOM))
+    await vi.waitFor(() => expect(ctx.client.asr).toHaveBeenCalledTimes(1))
+    expect(ctx.logs.join('\n')).toContain('reason=unsure')
+  })
+
+  it('ends when no frame ever arrives, and submits when they stop after speech', async () => {
+    vi.useFakeTimers()
+    const ctx = setup({ voice_conversation: 'false' })
+    const turnId = await ctx.start()
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(ctx.outcomes()).toEqual([{ status: 'cancelled', turnId, reason: 'no_sound' }])
+
+    talk(ctx.manager, await ctx.start(), 0.2, 2)
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(ctx.client.asr).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a turn when the system blocks the microphone', async () => {
+    const ctx = setup()
+    vi.spyOn(ctx.manager, 'getMicrophonePermission').mockReturnValue('denied')
+    expect(await ctx.manager.startTurn('command', {})).toEqual({ error: expect.stringContaining('Microphone blocked') })
+  })
+
+  it('says that the model is loading, and stops saying so', async () => {
+    const ctx = setup()
+    ctx.client.state = 'starting'
+    let loaded: () => void = () => undefined
+    ctx.client.start.mockImplementation(() => new Promise<undefined>((resolve) => (loaded = () => resolve(undefined))))
+    const states = (): unknown[] =>
+      ctx.events.filter((e) => e.channel === 'voice:state' && e.data.state === 'transcribing').map((e) => e.data.detail)
+    talk(ctx.manager, await ctx.start())
+    expect(states()).toEqual(['loading'])
+    expect(ctx.client.asr).not.toHaveBeenCalled()
+    loaded()
+    await vi.waitFor(() => expect(ctx.client.asr).toHaveBeenCalledTimes(1))
+    expect(states()[1]).toBeUndefined()
+  })
+
+  it('logs levels, timings and the device, and never the words', async () => {
+    const ctx = setup()
+    ctx.heard.push('my secret words')
+    const turnId = await ctx.start()
+    ctx.manager.noteCapture({ event: 'open', device: 'USB Mic', detail: 'context running' })
+    talk(ctx.manager, turnId)
+    await vi.waitFor(() => expect(ctx.chats).toHaveLength(1))
+    const text = ctx.logs.join('\n')
+    for (const part of ['turn start', `turn=${turnId}`, 'mode=command', 'device="USB Mic"', 'speech start', 'peakDb=-14', 'submit', 'recognised', 'chars=15']) {
+      expect(text).toContain(part)
+    }
+    expect(text).not.toContain('secret')
   })
 })

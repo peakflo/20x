@@ -15,6 +15,7 @@ import {
   VOICE_DEFAULT_ENDPOINT_SILENCE,
   VOICE_DEFAULT_SHORTCUT,
   VOICE_ENDPOINT_SILENCE_CHOICES,
+  VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE,
   VOICE_SETTING_KEYS,
   isLfm3VoiceModelId
 } from '@shared/voice'
@@ -49,7 +50,8 @@ export function VoiceSettings() {
   const voiceState = useVoiceStore((s) => s.state)
   const turnId = useVoiceStore((s) => s.turnId)
   const partial = useVoiceStore((s) => s.partial)
-  const level = useVoiceStore((s) => s.level)
+  // The page is large: it follows the loudness only while the meter is shown.
+  const level = useVoiceStore((s) => (s.turnId ? s.level : 0))
   const testTranscript = useVoiceStore((s) => s.testTranscript)
   const startTest = useVoiceStore((s) => s.startTest)
   const endTurn = useVoiceStore((s) => s.endTurn)
@@ -68,7 +70,7 @@ export function VoiceSettings() {
 
   const conversation = useVoiceStore((s) => s.conversation)
   const setConversation = useVoiceStore((s) => s.setConversation)
-  const [endpointSilence, setEndpointSilence] = useState(VOICE_DEFAULT_ENDPOINT_SILENCE)
+  const [endpointSilence, setEndpointSilence] = useState<number | null>(null)
   const [quickCreate, setQuickCreate] = useState(false)
   // An opt-out: on unless the user stored 'false'. It only takes effect with
   // LFM3 Audio as the active model.
@@ -92,7 +94,7 @@ export function VoiceSettings() {
     })
     void settingsApi
       .get(VOICE_SETTING_KEYS.endpointSilence)
-      .then((v) => setEndpointSilence(Number(v) || VOICE_DEFAULT_ENDPOINT_SILENCE))
+      .then((v) => setEndpointSilence(Number(v) || null))
   }, [initialize])
 
   useEffect(() => setShortcutDraft(shortcut || VOICE_DEFAULT_SHORTCUT), [shortcut])
@@ -396,7 +398,7 @@ export function VoiceSettings() {
                 />
               </div>
 
-              {conversation && (
+              {(conversation || standaloneActive) && (
                 <div className="flex items-center justify-between gap-3">
                   <Label htmlFor="voice-endpoint" className="text-xs font-normal text-muted-foreground">
                     A pause this long ends a sentence
@@ -404,7 +406,10 @@ export function VoiceSettings() {
                   <select
                     id="voice-endpoint"
                     className="rounded-md border border-border bg-input px-2 py-1 text-xs text-foreground"
-                    value={endpointSilence}
+                    value={
+                      endpointSilence ??
+                      (standaloneActive ? VOICE_LFM3_DEFAULT_ENDPOINT_SILENCE : VOICE_DEFAULT_ENDPOINT_SILENCE)
+                    }
                     onChange={(e) => {
                       const seconds = Number(e.target.value)
                       setEndpointSilence(seconds)

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'events'
-import { VoiceSessionManager, lfm3FrameIsSpeech } from './voice-session-manager'
+import { VoiceSessionManager } from './voice-session-manager'
 import type { VoiceWorkerClient } from './voice-worker-client'
 import type { VoiceSpeechService } from './voice-speech-service'
 import type { VoiceActionOutcome } from '../../shared/voice'
@@ -265,25 +265,6 @@ describe('standalone LFM3 tool calling', () => {
   it('stays off when a hand-installed model directory overrides the choice', () => {
     const ctx = makeManager({ voice_model_id: LFM3, voice_custom_model_dir: '/tmp/custom' }, ['unused'])
     expect(ctx.manager.isStandaloneMode()).toBe(false)
-  })
-})
-
-describe('LFM3 turn VAD', () => {
-  it('hears speech that follows exact digital silence', () => {
-    const turn = { noiseFloor: 0 }
-    for (let i = 0; i < 20; i++) expect(lfm3FrameIsSpeech(turn, 0)).toBe(false)
-    expect(lfm3FrameIsSpeech(turn, 0.17)).toBe(true)
-    expect(lfm3FrameIsSpeech(turn, 0.15)).toBe(true)
-  })
-
-  it('does not take steady background noise for speech', () => {
-    const turn = { noiseFloor: 0 }
-    let heard = 0
-    for (let i = 0; i < 200; i++) if (lfm3FrameIsSpeech(turn, 0.02)) heard++
-    // The floor rises to the noise within a short while.
-    expect(heard).toBeLessThan(60)
-    expect(lfm3FrameIsSpeech(turn, 0.02)).toBe(false)
-    expect(lfm3FrameIsSpeech(turn, 0.2)).toBe(true)
   })
 })
 

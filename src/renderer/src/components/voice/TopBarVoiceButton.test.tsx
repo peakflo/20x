@@ -10,6 +10,7 @@ vi.mock('@/lib/voice-capture', () => ({
   },
 }))
 
+import { Profiler } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MASTERMIND_COMPOSER_KEY, TopBarVoiceButton } from './TopBarVoiceButton'
 import { VoiceMicButton } from './VoiceMicButton'
@@ -62,6 +63,24 @@ beforeEach(() => {
   clearDictationTarget()
   useUIStore.setState({ showOrchestrator: false })
   voiceReady()
+})
+
+describe('loudness', () => {
+  it('renders only the microphone that listens, however many composers are open', async () => {
+    const renders = vi.fn()
+    await act(async () => {
+      render(
+        <Profiler id="idle" onRender={renders}>
+          <VoiceMicButton />
+          <VoiceMicButton />
+        </Profiler>
+      )
+    })
+    act(() => useVoiceStore.setState({ turnId: 't1', state: 'listening', mode: 'command' }))
+    renders.mockClear()
+    for (let i = 1; i <= 20; i++) act(() => useVoiceStore.setState({ level: i / 20 }))
+    expect(renders).not.toHaveBeenCalled()
+  })
 })
 
 describe('TopBarVoiceButton', () => {

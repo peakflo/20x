@@ -24,6 +24,7 @@ import type { AgentWorkspaceEvent } from '@shared/agent-workspace-events'
 import type {
   MicrophonePermission,
   VoiceActionOutcome,
+  VoiceCaptureReport,
   VoiceConversationEvent,
   VoiceModelState,
   VoiceRuntimeProgressEvent,
@@ -950,6 +951,10 @@ export const voiceApi = {
       : window.electronAPI.voice.startTurn(mode, context),
   pushAudio: (turnId: string, chunk: Uint8Array): Promise<void> =>
     window.electronAPI.voice.pushAudio(turnId, chunk),
+  /** For the voice log. Never holds a turn up. */
+  noteCapture: (report: VoiceCaptureReport): void => {
+    void window.electronAPI?.voice?.noteCapture?.(report)?.catch(() => undefined)
+  },
   endTurn: (turnId: string): Promise<void> => window.electronAPI.voice.endTurn(turnId),
   cancelTurn: (turnId?: string): Promise<void> => window.electronAPI.voice.cancelTurn(turnId),
   confirm: (turnId: string, choice?: { taskId?: string; agentName?: string }): Promise<{ success: boolean }> =>

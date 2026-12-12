@@ -69,7 +69,6 @@ export function VoiceMicButton({
   const state = useVoiceStore((s) => s.state)
   const engineState = useVoiceStore((s) => s.engine.state)
   const turnId = useVoiceStore((s) => s.turnId)
-  const level = useVoiceStore((s) => s.level)
   const startTurn = useVoiceStore((s) => s.startTurn)
   const endTurn = useVoiceStore((s) => s.endTurn)
   const cancel = useVoiceStore((s) => s.cancel)
@@ -101,6 +100,11 @@ export function VoiceMicButton({
   const replyMic = useVoiceStore((s) => s.replyMic)
   const replying = mode === 'command' && replyMic
   const listening = replying || (mine && turnId !== null && state === 'listening')
+
+  // Only the listening button follows the loudness. There is one button per open
+  // composer, and all of them rendering for every batch of audio kept a busy
+  // window from handling the audio itself.
+  const level = useVoiceStore((s) => (listening ? s.level : 0))
 
   const toggle = useCallback(() => {
     // Either button can stop the turn it shares: the one that started it, and

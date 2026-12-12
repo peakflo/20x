@@ -60,6 +60,7 @@ import type {
 } from '@shared/harness-maintenance'
 import type {
   VoiceActionOutcome,
+  VoiceCaptureReport,
   VoiceConversationEvent,
   VoiceModelState,
   VoiceRuntimeProgressEvent,
@@ -658,6 +659,7 @@ interface ElectronAPI {
       interruption?: VoiceInterruption
     ) => Promise<{ turnId: string; seq?: number } | { error: string }>
     pushAudio: (turnId: string, chunk: Uint8Array) => Promise<void>
+    noteCapture: (report: VoiceCaptureReport) => Promise<void>
     endTurn: (turnId: string) => Promise<void>
     cancelTurn: (turnId?: string) => Promise<void>
     confirm: (turnId: string, choice?: { taskId?: string; agentName?: string }) => Promise<{ success: boolean }>
