@@ -286,25 +286,25 @@ export type ToolCallCheck =
 /** The one gate every model-produced call passes before it can run. */
 export function checkStandaloneToolCall(name: unknown, args: unknown): ToolCallCheck {
   if (typeof name !== 'string' || !name.trim()) {
-    return { ok: false, reason: 'unknown_tool', message: 'The model did not name a tool.' }
+    return { ok: false, reason: 'unknown_tool', message: 'I did not understand that. Nothing was changed.' }
   }
   if (isAgentControlTool(name)) {
     return {
       ok: false,
       reason: 'blocked_agent_tool',
-      message: 'Standalone voice mode cannot start or message a coding agent.',
+      message: 'I cannot start or message a coding agent.',
     }
   }
   const tool = TOOL_BY_NAME.get(name)
   if (!tool) {
-    return { ok: false, reason: 'unknown_tool', message: `The tool ${name} is not available to voice commands.` }
+    return { ok: false, reason: 'unknown_tool', message: 'I cannot do that by voice.' }
   }
   const checked = validateArguments(tool.inputSchema, args ?? {})
   if (!checked.ok) {
     return {
       ok: false,
       reason: 'invalid_arguments',
-      message: `The request for ${name} was not valid: ${checked.errors[0]}.`,
+      message: `That request was not valid: ${checked.errors[0]}.`,
       errors: checked.errors,
     }
   }

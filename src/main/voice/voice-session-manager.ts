@@ -350,7 +350,7 @@ export class VoiceSessionManager {
       if (!this.lfm3PythonPath) {
         this.engine = {
           state: 'engine_missing',
-          message: this.lfm3Runtime.error ?? 'LFM3 needs its Python runtime. Set it up in Voice settings.',
+          message: this.lfm3Runtime.error ?? 'LFM3 needs its Python runtime.',
         }
         this.setState('model_needed')
         void this.broadcastStatus()
@@ -891,12 +891,12 @@ export class VoiceSessionManager {
    */
   private standaloneLoop(turnId: string, abort: AbortController | null): VoiceStandaloneToolLoop | { error: string } {
     const mcp = this.options.taskMcpCall
-    if (!mcp) return { error: 'Task tools are not available to voice commands in this build.' }
+    if (!mcp) return { error: 'Task tools are not available.' }
     let generate = this.options.standaloneGenerate
     if (!generate) {
       const client = this.lfm3
       if (!client) {
-        return { error: 'Talking to LFM3 needs the LFM3 Audio model and its Python runtime. Select it in Voice settings.' }
+        return { error: 'LFM3 is not ready. Check Voice settings.' }
       }
       generate = (request) => this.generateWithLfm3(client, turnId, request, abort)
     }

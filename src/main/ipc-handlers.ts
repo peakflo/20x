@@ -2912,7 +2912,7 @@ else:
 
   ipcMain.handle('voice:lfm3:pickPython', async () => {
     const result = await dialog.showOpenDialog({
-      title: 'Choose the Python that has mlx-vlm',
+      title: 'Choose Python for LFM3',
       properties: ['openFile', 'showHiddenFiles', 'treatPackageAsDirectory'],
     })
     if (result.canceled || result.filePaths.length === 0) return { path: null }

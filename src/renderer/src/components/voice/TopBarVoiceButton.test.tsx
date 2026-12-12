@@ -292,7 +292,7 @@ describe('TopBarVoiceButton', () => {
         render(<TopBarVoiceButton />)
       })
       const button = screen.getByTestId('voice-mic-button')
-      expect(button).toHaveAttribute('title', expect.stringContaining('Talk to LFM3'))
+      expect(button).toHaveAttribute('title', 'Talk to LFM3')
 
       await act(async () => {
         fireEvent.click(button)
@@ -355,7 +355,7 @@ describe('TopBarVoiceButton', () => {
       })
       expect(screen.queryByTestId('voice-mic-button')).not.toBeInTheDocument()
       const setup = screen.getByTestId('voice-mic-setup')
-      expect(setup.getAttribute('title')).toMatch(/Python runtime/)
+      expect(setup).toHaveAttribute('title', 'LFM3 needs its Python runtime. Open Voice settings.')
     })
 
     it('opens Voice settings when clicked', async () => {
@@ -378,7 +378,7 @@ describe('TopBarVoiceButton', () => {
         })
       })
       expect(screen.queryByTestId('voice-mic-setup')).not.toBeInTheDocument()
-      expect(screen.getByTestId('voice-mic-button').getAttribute('title')).toMatch(/Talk to LFM3/)
+      expect(screen.getByTestId('voice-mic-button')).toHaveAttribute('title', 'Talk to LFM3')
     })
 
     it('shows nothing while voice is switched off', async () => {

@@ -56,7 +56,7 @@ export function TopBarVoiceButton(): React.JSX.Element | null {
           openSettings()
         }}
         className="relative h-7 w-7 shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
-        title={`${lfm3Problem} Click to set it up in Voice settings.`}
+        title={`${lfm3Problem} Open Voice settings.`}
         aria-label="LFM3 needs setup. Open Voice settings."
         data-testid="voice-mic-setup"
       >
@@ -72,7 +72,7 @@ export function TopBarVoiceButton(): React.JSX.Element | null {
         mode="command"
         emphasis="strong"
         className="h-7 w-7"
-        title="Talk to LFM3: chat, ask questions or manage tasks. It answers out loud."
+        title="Talk to LFM3"
       />
     )
   }

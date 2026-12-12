@@ -3,17 +3,7 @@ import { AlertTriangle, Check, Download, FolderOpen, Loader2, RefreshCw } from '
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { voiceApi } from '@/lib/ipc-client'
-import { useVoiceStore } from '@/stores/voice-store'
-import type { VoiceLfm3RuntimeSource } from '@shared/voice'
-
-const SOURCE_LABEL: Record<VoiceLfm3RuntimeSource, string> = {
-  setting: 'chosen in settings',
-  env: 'from VOICE_LFM3_PYTHON',
-  'app-data': 'set up by 20x',
-  dev: 'next to the app checkout',
-  workspace: 'found in a 20x workspace',
-  home: 'found in your home folder',
-}
+import { isLfm3RuntimeUnchecked, useVoiceStore } from '@/stores/voice-store'
 
 /**
  * The Python runtime LFM3 Audio runs in, shown inside the LFM3 model card.
@@ -41,7 +31,7 @@ export function Lfm3RuntimeRow(): React.JSX.Element | null {
 
   useEffect(() => setDraft(status?.customPath ?? ''), [status?.customPath])
 
-  if (!status) return null
+  if (!status || isLfm3RuntimeUnchecked(status)) return null
 
   const run = async (fn: () => Promise<void>): Promise<void> => {
     setBusy(true)
@@ -63,12 +53,12 @@ export function Lfm3RuntimeRow(): React.JSX.Element | null {
     <div className="mt-2 flex items-center gap-2" data-testid="voice-lfm3-python-editor">
       <Input
         value={draft}
-        placeholder="Python path, e.g. ~/lfm3-audio/.venv312/bin/python (empty: find automatically)"
+        placeholder="Python path (empty: find automatically)"
         onChange={(e) => setDraft(e.target.value)}
         className="h-8 text-xs"
         data-testid="voice-lfm3-python-input"
       />
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void pick()} title="Choose a Python file">
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void pick()} title="Choose Python">
         <FolderOpen className="h-3.5 w-3.5" />
       </Button>
       <Button
@@ -88,7 +78,7 @@ export function Lfm3RuntimeRow(): React.JSX.Element | null {
       <div className="mt-3 rounded-md border border-border p-2 text-xs" data-testid="voice-lfm3-runtime">
         <p className="flex items-center gap-1.5 text-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          Setting up the LFM3 runtime… {Math.round(status.percent)}%
+          Setting up… {Math.round(status.percent)}%
         </p>
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
           <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${status.percent}%` }} />
@@ -105,16 +95,14 @@ export function Lfm3RuntimeRow(): React.JSX.Element | null {
   if (status.ready) {
     return (
       <div className="mt-3 rounded-md border border-border p-2 text-xs" data-testid="voice-lfm3-runtime">
-        <div className="flex items-start justify-between gap-2">
-          <p className="min-w-0 text-muted-foreground" data-testid="voice-lfm3-runtime-ready">
-            <span className="inline-flex items-center gap-1 text-green-500">
-              <Check className="h-3 w-3" />
-              Python runtime ready
-            </span>{' '}
-            — mlx-vlm {status.mlxVlmVersion}, Python {status.pythonVersion}
-            {status.source ? `, ${SOURCE_LABEL[status.source]}` : ''}.
-            <br />
-            <span className="break-all font-mono text-[10px]">{status.pythonPath}</span>
+        <div className="flex items-center justify-between gap-2">
+          <p
+            className="inline-flex items-center gap-1 text-green-500"
+            title={status.pythonPath ?? undefined}
+            data-testid="voice-lfm3-runtime-ready"
+          >
+            <Check className="h-3 w-3" />
+            Python runtime ready
           </p>
           <Button
             size="sm"
@@ -136,10 +124,9 @@ export function Lfm3RuntimeRow(): React.JSX.Element | null {
       <p className="flex items-start gap-1.5 text-foreground" data-testid="voice-lfm3-runtime-missing">
         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-yellow-500" />
         <span>
-          LFM3 needs its Python runtime (Python 3.12 with {status.packages.join(', ')}), so the microphone cannot talk to
-          it yet.
-          {status.platformSupported &&
-            ` “Set up” creates it in ${status.managedDir} (about 700 MB download), or choose a Python that already has mlx-vlm.`}
+          {status.platformSupported
+            ? 'LFM3 needs its Python runtime (about 700 MB).'
+            : 'LFM3 Audio runs on Apple Silicon Macs only.'}
         </span>
       </p>
       {/* With nothing found at all, the text above already says it all. */}
@@ -155,7 +142,7 @@ export function Lfm3RuntimeRow(): React.JSX.Element | null {
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button size="sm" disabled={busy} onClick={() => void run(install)} data-testid="voice-lfm3-runtime-install">
             <Download className="mr-1.5 h-3.5 w-3.5" />
-            Set up LFM3 runtime
+            Set up
           </Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(detect)} data-testid="voice-lfm3-runtime-detect">
             <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
@@ -164,9 +151,6 @@ export function Lfm3RuntimeRow(): React.JSX.Element | null {
         </div>
       )}
       {status.platformSupported && pathEditor}
-      {status.checked.length > 0 && (
-        <p className="mt-1 break-all text-[10px] text-muted-foreground">Checked: {status.checked.join(' · ')}</p>
-      )}
     </div>
   )
 }

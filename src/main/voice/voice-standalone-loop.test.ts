@@ -143,7 +143,7 @@ describe('VoiceStandaloneToolLoop', () => {
     expect(callTool).not.toHaveBeenCalled()
     expect(outcome).toMatchObject({
       status: 'rejected',
-      message: 'Standalone voice mode cannot start or message a coding agent.',
+      message: 'I cannot start or message a coding agent.',
     })
   })
 
@@ -152,7 +152,7 @@ describe('VoiceStandaloneToolLoop', () => {
     const outcome = await loop.run('t1', 'list')
     expect(callTool).not.toHaveBeenCalled()
     expect(outcome).toMatchObject({ status: 'rejected', reason: 'unrecognized' })
-    if (outcome.status === 'rejected') expect(outcome.message).toContain('malformed JSON')
+    if (outcome.status === 'rejected') expect(outcome.message).toBe('I did not understand that. Nothing was changed.')
   })
 
   it('rejects bad arguments before execution', async () => {
@@ -181,7 +181,7 @@ describe('VoiceStandaloneToolLoop', () => {
     expect(await failing.run('t1', 'x')).toMatchObject({
       status: 'rejected',
       reason: 'failed',
-      message: 'The local LFM3 model could not answer: MLX crashed',
+      message: 'LFM3 could not answer: MLX crashed',
     })
 
     const { loop } = makeLoop([nativeCall('get_task', { task_id: 'nope' })], {
@@ -252,7 +252,7 @@ describe('VoiceStandaloneToolLoop', () => {
       const { loop, callTool } = makeLoop([nativeCall('send_message', { task_id: 'x', text: 'hi' })])
       const outcome = await loop.run('t1', 'tell the agent hi', [{ role: 'user', content: 'hello' }], { speak: true })
       expect(callTool).not.toHaveBeenCalled()
-      expect(outcome).toMatchObject({ status: 'rejected', message: 'Standalone voice mode cannot start or message a coding agent.' })
+      expect(outcome).toMatchObject({ status: 'rejected', message: 'I cannot start or message a coding agent.' })
     })
 
     it('still asks before a change, and remembers nothing until it is confirmed', async () => {

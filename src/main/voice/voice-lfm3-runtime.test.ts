@@ -76,12 +76,11 @@ describe('probeLfm3Python', () => {
     expect(await probeLfm3Python(py)).toEqual(ok)
   })
 
-  it('explains a Python without mlx-vlm, with the command that fixes it', async () => {
+  it('explains a Python without mlx-vlm', async () => {
     const py = fakePython(join(root, 'bare', 'python'), { python: '3.12.1', mlx_vlm: null, mlx: false })
     const result = await probeLfm3Python(py)
     expect(result.ok).toBe(false)
     expect(result.error).toContain('has no mlx-vlm')
-    expect(result.error).toContain(`pip install ${LFM3_RUNTIME_PACKAGES.join(' ')}`)
   })
 
   it('reports a path that does not exist or does not run', async () => {
@@ -141,7 +140,7 @@ describe('detectLfm3Runtime', () => {
     const status = await detectLfm3Runtime({ userDataDir: join(root, 'empty'), home: join(root, 'home'), platformSupported: true })
     expect(status.ready).toBe(false)
     expect(status.checked).toEqual([])
-    expect(status.error).toMatch(/Set up LFM3 runtime/)
+    expect(status.error).toBe('LFM3 needs its Python runtime.')
     expect(status.packages).toEqual(LFM3_RUNTIME_PACKAGES)
   })
 

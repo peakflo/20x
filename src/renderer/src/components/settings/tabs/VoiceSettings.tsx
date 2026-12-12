@@ -6,7 +6,7 @@ import { Switch } from '@/components/ui/Switch'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { settingsApi, voiceApi } from '@/lib/ipc-client'
-import { selectVoiceSetupComplete, useVoiceStore } from '@/stores/voice-store'
+import { isLfm3RuntimeUnchecked, selectVoiceSetupComplete, useVoiceStore } from '@/stores/voice-store'
 import { VoiceRuntimeRow } from '@/components/voice/VoiceRuntimeRow'
 import { Lfm3RuntimeRow } from '@/components/voice/Lfm3RuntimeRow'
 import { AdvancedDisclosure } from '../AdvancedDisclosure'
@@ -118,8 +118,8 @@ export function VoiceSettings() {
   }
 
   const lfm3Active = models.some((m) => m.active && m.installed && isLfm3VoiceModelId(m.id))
-  // LFM3 is selected but cannot run: say so instead of claiming the mic talks to it.
-  const lfm3NeedsRuntime = lfm3Active && lfm3Runtime !== null && !lfm3Runtime.ready
+  // LFM3 is selected but cannot run: say so.
+  const lfm3NeedsRuntime = lfm3Active && lfm3Runtime !== null && !lfm3Runtime.ready && !isLfm3RuntimeUnchecked(lfm3Runtime)
 
   // Say what is wrong, and nothing when nothing is wrong.
   const listeningProblem =
@@ -160,35 +160,19 @@ export function VoiceSettings() {
           <div className="space-y-0.5">
             <Label className="flex items-center gap-2">
               <Sparkles className="h-4 w-4" />
-              Talk to LFM3 directly (no coding agent)
+              Talk to LFM3
             </Label>
             <p className="text-xs text-muted-foreground">
-              With LFM3 Audio selected as the speech model, the microphone in the top-right corner (and the global
-              shortcut) is a voice conversation with LFM3 instead of dictation to Mastermind. Chat with it, ask it
-              anything and ask follow-up questions; it answers out loud and remembers the last few turns. When you ask
-              about your tasks it lists, reads, searches, creates and updates them through the task-management tools.
-              It never starts or messages a coding agent, and changes still ask for a confirmation. With “Keep
-              talking” on, the microphone reopens after each reply. Microphones inside message boxes keep dictating.
+              The top-right mic chats with LFM3 and can manage your tasks.
             </p>
             {lfm3NeedsRuntime && standaloneActive && (
               <p className="text-xs text-yellow-500" data-testid="voice-standalone-needs-runtime">
-                LFM3 needs its Python runtime before the top-right microphone can talk to it. Set it up in the LFM3 Audio
-                model below.
-              </p>
-            )}
-            {lfm3Active && !lfm3NeedsRuntime && standaloneActive && (
-              <p className="text-xs text-primary" data-testid="voice-standalone-active">
-                On: the top-right microphone talks to LFM3. Chat, ask questions or manage tasks.
-              </p>
-            )}
-            {lfm3Active && !standaloneTools && (
-              <p className="text-xs text-muted-foreground" data-testid="voice-standalone-off">
-                Off: the top-right microphone dictates to Mastermind.
+                LFM3 needs its Python runtime. Set it up below.
               </p>
             )}
             {!lfm3Active && (
               <p className="text-xs text-yellow-500" data-testid="voice-standalone-needs-lfm3">
-                Select and download LFM3 Audio below to use this mode.
+                Select LFM3 Audio below to use this.
               </p>
             )}
           </div>

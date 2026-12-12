@@ -230,7 +230,7 @@ export function VoiceOverlay() {
 
 /**
  * The LFM3 voice conversation: what the user said and what LFM3 answered,
- * newest last, with the timings of the last turn.
+ * newest last. The timings of the last turn and the tools used are tooltips.
  */
 function VoiceChatPanel({ entries, latency }: { entries: VoiceConversationEntry[]; latency?: VoiceTurnLatency }) {
   const clearChat = useVoiceStore((s) => s.clearChat)
@@ -249,22 +249,20 @@ function VoiceChatPanel({ entries, latency }: { entries: VoiceConversationEntry[
       aria-label="Conversation with LFM3"
     >
       <div className="mb-2 flex items-center gap-2">
-        <p className="text-[11px] uppercase tracking-wide text-muted-foreground">LFM3 conversation</p>
-        {latency && (
-          <p className="text-[11px] text-muted-foreground" data-testid="voice-chat-latency">
-            {/* A confirmed step has no speech to recognise. */}
-            {latency.asrMs > 0 ? `· heard in ${seconds(latency.asrMs)}` : ''}
-            {latency.firstAudioMs !== null ? ` · first audio ${seconds(latency.firstAudioMs)}` : ''} · done{' '}
-            {seconds(latency.totalMs)}
-          </p>
-        )}
+        <p
+          className="text-[11px] uppercase tracking-wide text-muted-foreground"
+          title={latency ? latencyText(latency) : undefined}
+          data-testid="voice-chat-title"
+        >
+          LFM3 conversation
+        </p>
         <div className="ml-auto flex items-center gap-1">
           <Button
             variant="ghost"
             size="icon"
             className="h-6 w-6 rounded-full text-muted-foreground hover:text-foreground"
             onClick={() => void clearChat()}
-            title="New conversation. LFM3 forgets what was said."
+            title="New conversation"
             aria-label="New conversation"
             data-testid="voice-chat-clear"
           >
@@ -278,7 +276,7 @@ function VoiceChatPanel({ entries, latency }: { entries: VoiceConversationEntry[
               closeChat()
               void cancel()
             }}
-            title="Close. Ends the conversation; the microphone stays off."
+            title="Close"
             aria-label="Close the conversation"
             data-testid="voice-chat-close"
           >
@@ -294,6 +292,7 @@ function VoiceChatPanel({ entries, latency }: { entries: VoiceConversationEntry[
             data-testid={`voice-chat-${entry.role}`}
           >
             <p
+              title={entry.tools?.filter(Boolean).join(', ') || undefined}
               className={`max-w-[85%] rounded-xl px-3 py-1.5 ${
                 entry.role === 'user'
                   ? 'bg-primary/15 text-foreground'
@@ -307,11 +306,6 @@ function VoiceChatPanel({ entries, latency }: { entries: VoiceConversationEntry[
               </span>
               {entry.text}
               {entry.pending && <span className="ml-0.5 animate-pulse">▍</span>}
-              {entry.tools && entry.tools.filter(Boolean).length > 0 && (
-                <span className="ml-1.5 text-[11px] text-muted-foreground">
-                  ({entry.tools.filter(Boolean).join(', ')})
-                </span>
-              )}
             </p>
           </div>
         ))}
@@ -319,6 +313,17 @@ function VoiceChatPanel({ entries, latency }: { entries: VoiceConversationEntry[
       </div>
     </div>
   )
+}
+
+function latencyText(latency: VoiceTurnLatency): string {
+  return [
+    // A confirmed step has no speech to recognise.
+    latency.asrMs > 0 ? `heard in ${seconds(latency.asrMs)}` : '',
+    latency.firstAudioMs !== null ? `first audio ${seconds(latency.firstAudioMs)}` : '',
+    `done ${seconds(latency.totalMs)}`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 function seconds(ms: number): string {

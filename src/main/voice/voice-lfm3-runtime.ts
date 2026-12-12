@@ -145,7 +145,7 @@ export const probeLfm3Python: Lfm3ProbeFn = async (pythonPath) => {
         ok: false,
         pythonVersion,
         mlxVlmVersion,
-        error: `${pythonPath} (Python ${pythonVersion ?? '?'}) has no mlx-vlm. Install it with: "${pythonPath}" -m pip install ${LFM3_RUNTIME_PACKAGES.join(' ')}`,
+        error: `${pythonPath} has no mlx-vlm.`,
       }
     }
     return { ok: true, pythonVersion, mlxVlmVersion, error: null }
@@ -211,7 +211,7 @@ export async function detectLfm3Runtime(options: DetectLfm3RuntimeOptions): Prom
     ...base,
     error:
       firstError ??
-      'LFM3 needs its Python runtime (Python 3.12 with mlx-vlm). Click “Set up LFM3 runtime”, or choose a Python that has mlx-vlm.',
+      'LFM3 needs its Python runtime.',
   }
 }
 
@@ -272,7 +272,7 @@ export async function installLfm3Runtime(
   const base = await (deps.findPython ?? findBasePython)()
   if (!base) {
     throw new Error(
-      'Python 3.12 was not found. Install it (for example `brew install python@3.12`, or from python.org), then click “Set up LFM3 runtime” again.'
+      'Python 3.12 was not found. Install it (`brew install python@3.12`) and try again.'
     )
   }
   const venvDir = lfm3ManagedVenvDir(userDataDir)

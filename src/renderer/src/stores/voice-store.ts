@@ -224,13 +224,18 @@ export function selectLfm3Selected(state: { models: VoiceModelState[] }): boolea
   return state.models.some((m) => m.active && m.installed && isLfm3VoiceModelId(m.id))
 }
 
+/** Main has not looked for the LFM3 Python yet: every finished look is ready or has an error. */
+export function isLfm3RuntimeUnchecked(status: VoiceLfm3RuntimeStatus | null): boolean {
+  return status !== null && !status.ready && !status.installing && status.error === null
+}
+
 /** Why the LFM3 microphone cannot start yet, in one sentence. */
 export function selectLfm3Problem(state: {
   engine: VoiceEngineStatus
   lfm3Runtime: VoiceLfm3RuntimeStatus | null
 }): string {
   if (state.lfm3Runtime?.installing) return 'The LFM3 runtime is being set up.'
-  if (state.engine.state === 'loading') return 'LFM3 is loading.'
+  if (state.engine.state === 'loading' || isLfm3RuntimeUnchecked(state.lfm3Runtime)) return 'LFM3 is loading.'
   if (state.lfm3Runtime && !state.lfm3Runtime.ready) {
     return 'LFM3 needs its Python runtime.'
   }

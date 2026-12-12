@@ -314,7 +314,7 @@ describe('top-bar microphone availability', () => {
   const sherpaModel = { ...lfm3Model, id: 'sherpa-streaming-zipformer-en' }
   const runtimeMissing = {
     state: 'engine_missing' as const,
-    message: 'LFM3 needs its Python runtime (Python 3.12 with mlx-vlm).',
+    message: 'LFM3 needs its Python runtime.',
   }
   const lfm3Ready = { state: 'ready' as const, modelId: 'lfm3-audio-2b-mlx-4bit', engine: 'lfm3-audio-mlx' }
 
@@ -352,6 +352,8 @@ describe('top-bar microphone availability', () => {
     expect(selectLfm3Problem({ engine: runtimeMissing, lfm3Runtime: { ...notReady, installing: true } })).toMatch(
       /being set up/
     )
+    // At startup, before main has looked: not "needs its Python runtime".
+    expect(selectLfm3Problem({ engine: runtimeMissing, lfm3Runtime: { ...notReady, error: null } })).toBe('LFM3 is loading.')
   })
 
   it('mirrors the runtime main sends with a status event, so no restart is needed', () => {

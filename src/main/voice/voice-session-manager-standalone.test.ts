@@ -184,7 +184,7 @@ describe('standalone LFM3 tool calling', () => {
 
     expect(ctx.taskMcpCall).not.toHaveBeenCalled()
     expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'rejected' })
-    expect(ctx.speech.spoken[0].text).toBe('Standalone voice mode cannot start or message a coding agent.')
+    expect(ctx.speech.spoken[0].text).toBe('I cannot start or message a coding agent.')
     expectNoAgentCalls(ctx)
   })
 
@@ -218,7 +218,7 @@ describe('standalone LFM3 tool calling', () => {
     const ctx = makeManager(ON, ['{"tool": "list_tasks", '])
     await speak(ctx, 'list')
     expect(ctx.taskMcpCall).not.toHaveBeenCalled()
-    expect(ctx.speech.spoken[0].text).toContain('malformed JSON')
+    expect(ctx.speech.spoken[0].text).toBe('I did not understand that. Nothing was changed.')
   })
 
   it('says why when the task tools are not wired', async () => {

@@ -226,8 +226,10 @@ describe('Settings → Voice', () => {
     })
     render(<VoiceSettings />)
 
-    expect(screen.getByTestId('voice-standalone-tools')).toHaveTextContent('microphone in the top-right corner')
-    expect(screen.getByTestId('voice-standalone-active')).toHaveTextContent('top-right microphone talks to LFM3')
+    // The whole row: one title and one sentence, no status line while all is well.
+    expect(screen.getByTestId('voice-standalone-tools').textContent).toBe(
+      'Talk to LFM3The top-right mic chats with LFM3 and can manage your tasks.'
+    )
     // On by default with LFM3: nothing to switch on separately.
     expect(await screen.findByTestId('voice-standalone-tools-switch')).toHaveAttribute('aria-checked', 'true')
     expect(screen.queryByTestId('voice-standalone-needs-lfm3')).not.toBeInTheDocument()
@@ -240,8 +242,7 @@ describe('Settings → Voice', () => {
   })
 
   /**
-   * The reported bug: LFM3 "In use", "On: the top-right microphone talks to
-   * LFM3", and no microphone. The page must say what is missing, next to the
+   * The reported bug: LFM3 "In use", voice on, and no microphone. The page must say what is missing, next to the
    * model, with a way to fix it.
    */
   describe('LFM3 selected without its Python runtime', () => {
@@ -286,15 +287,15 @@ describe('Settings → Voice', () => {
       render(<VoiceSettings />)
 
       const card = screen.getByTestId('voice-model-lfm3-audio-2b-mlx-4bit')
-      expect(within(card).getByTestId('voice-lfm3-runtime-missing')).toHaveTextContent('LFM3 needs its Python runtime')
-      expect(within(card).getByTestId('voice-lfm3-runtime-install')).toHaveTextContent('Set up LFM3 runtime')
+      expect(within(card).getByTestId('voice-lfm3-runtime-missing')).toHaveTextContent('LFM3 needs its Python runtime (about 700 MB).')
+      expect(within(card).getByTestId('voice-lfm3-runtime-install')).toHaveTextContent('Set up')
       expect(within(card).getByTestId('voice-lfm3-python-input')).toBeInTheDocument()
-      // No more "On: the top-right microphone talks to LFM3" while it cannot.
-      expect(screen.queryByTestId('voice-standalone-active')).not.toBeInTheDocument()
-      expect(screen.getByTestId('voice-standalone-needs-runtime')).toBeInTheDocument()
+      expect(screen.getByTestId('voice-standalone-needs-runtime')).toHaveTextContent(
+        'LFM3 needs its Python runtime. Set it up below.'
+      )
     })
 
-    it('shows where the runtime is once it is found', () => {
+    it('shows only that the runtime is ready once it is found', () => {
       useVoiceStore.setState({
         models: [lfm3Model],
         standalone: true,
@@ -311,8 +312,10 @@ describe('Settings → Voice', () => {
       })
       render(<VoiceSettings />)
 
-      expect(screen.getByTestId('voice-lfm3-runtime-ready')).toHaveTextContent('/data/lfm3-runtime/venv/bin/python')
-      expect(screen.getByTestId('voice-standalone-active')).toBeInTheDocument()
+      const ready = screen.getByTestId('voice-lfm3-runtime-ready')
+      expect(ready.textContent).toBe('Python runtime ready')
+      expect(ready).toHaveAttribute('title', '/data/lfm3-runtime/venv/bin/python')
+      expect(screen.queryByTestId('voice-standalone-needs-runtime')).not.toBeInTheDocument()
     })
   })
 })

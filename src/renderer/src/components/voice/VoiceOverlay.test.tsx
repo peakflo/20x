@@ -216,7 +216,7 @@ describe('VoiceOverlay — LFM3 conversation', () => {
     { id: '4', role: 'assistant' as const, text: 'Fix the login bug.', tools: ['list_tasks'] },
   ]
 
-  it('shows the conversation with the tool used and the turn latency', () => {
+  it('shows the conversation with the tool used and the turn latency as tooltips', () => {
     reset({
       standalone: true,
       chat: { entries, latency: { asrMs: 600, firstAudioMs: 1900, totalMs: 5400 } },
@@ -227,8 +227,8 @@ describe('VoiceOverlay — LFM3 conversation', () => {
       expect.stringContaining('capital of France'),
       expect.stringContaining('high priority'),
     ])
-    expect(screen.getAllByTestId('voice-chat-assistant')[1].textContent).toContain('list_tasks')
-    expect(screen.getByTestId('voice-chat-latency').textContent).toBe('· heard in 0.6 s · first audio 1.9 s · done 5.4 s')
+    expect(screen.getAllByTestId('voice-chat-assistant')[1].querySelector('p')?.title).toBe('list_tasks')
+    expect(screen.getByTestId('voice-chat-title').title).toBe('heard in 0.6 s · first audio 1.9 s · done 5.4 s')
   })
 
   it('leaves out recognition time for a confirmed step, which had no speech', () => {
@@ -238,7 +238,7 @@ describe('VoiceOverlay — LFM3 conversation', () => {
       chatUpdatedAt: Date.now(),
     })
     render(<VoiceOverlay />)
-    expect(screen.getByTestId('voice-chat-latency').textContent).not.toContain('heard')
+    expect(screen.getByTestId('voice-chat-title').title).not.toContain('heard')
   })
 
   it('stays hidden outside LFM3 mode', () => {

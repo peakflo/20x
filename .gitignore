@@ -35,3 +35,6 @@ yarn-error.log*
 package-lock.json
 config.json
 node_modules
+
+# Python
+__pycache__/

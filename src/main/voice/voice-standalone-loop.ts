@@ -126,7 +126,7 @@ export class VoiceStandaloneToolLoop {
         reply = await this.deps.generate({ messages, tools, ...(options.speak ? { speak: true } : {}) })
       } catch (err) {
         if (options.signal?.aborted) return { status: 'cancelled', turnId }
-        return remember(this.rejected(turnId, 'failed', `The local LFM3 model could not answer${errorSuffix(err)}`, steps))
+        return remember(this.rejected(turnId, 'failed', `LFM3 could not answer${errorSuffix(err)}`, steps))
       }
 
       if (typeof reply !== 'string') {
@@ -139,7 +139,8 @@ export class VoiceStandaloneToolLoop {
 
       const parsed = parseModelOutput(raw)
       if (parsed.kind === 'invalid') {
-        return remember(this.rejected(turnId, 'unrecognized', `I could not read the model's request, so nothing ran. ${parsed.error}`, steps))
+        console.warn('[voice] LFM3 reply rejected:', parsed.error)
+        return remember(this.rejected(turnId, 'unrecognized', 'I did not understand that. Nothing was changed.', steps))
       }
 
       if (parsed.kind === 'answer') {
