@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'events'
 import { VoiceSessionManager } from './voice-session-manager'
+import { formatVoiceLogLine } from './voice-log'
 import type { VoiceWorkerClient } from './voice-worker-client'
 import type { VoiceSpeechService } from './voice-speech-service'
 import type { VoiceActionOutcome } from '../../shared/voice'
@@ -112,7 +113,9 @@ function makeManager(settings: Record<string, string>, replies: string[], result
     async (name: string): Promise<ToolCallResult> =>
       results[name] ?? { content: [{ type: 'text', text: '[]' }] }
   )
+  const logs: string[] = []
   const manager = new VoiceSessionManager({
+    log: (event, fields) => void logs.push(formatVoiceLogLine(event, fields)),
     db: db as never,
     agents: agents as never,
     notify,
@@ -133,7 +136,7 @@ function makeManager(settings: Record<string, string>, replies: string[], result
     tokens: 't',
   })
   worker.emit('status', { state: 'ready', modelId: 'test-model', engine: 'fake' })
-  return { manager, worker, speech, notify, db, agents, generate, taskMcpCall }
+  return { manager, worker, speech, notify, db, agents, generate, taskMcpCall, logs }
 }
 
 type Ctx = ReturnType<typeof makeManager>
@@ -166,14 +169,14 @@ describe('standalone LFM3 tool calling', () => {
   it('lists tasks through MCP and speaks the answer, with no agent session', async () => {
     const ctx = makeManager(
       ON,
-      ['<tool_call>\n<function=list_tasks>\n<parameter=status>\nready_for_review\n</parameter>\n</function>\n</tool_call>', 'Two tasks are ready for review.'],
-      { list_tasks: list([{ id: '1', title: 'A' }, { id: '2', title: 'B' }]) }
+      ['<tool_call>\n<function=list_tasks>\n<parameter=status>\nready_for_review\n</parameter>\n</function>\n</tool_call>'],
+      { list_tasks: { content: [{ type: 'text', text: '{"total":2,"by_status":{"ready_for_review":2},"tasks":[{"id":"1","title":"A"},{"id":"2","title":"B"}]}' }] } }
     )
     await speak(ctx, 'What is ready for review?')
 
-    expect(ctx.taskMcpCall).toHaveBeenCalledWith('list_tasks', { status: 'ready_for_review', limit: 10 })
-    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'executed', intent: 'lfm3_tool', message: 'Two tasks are ready for review.' })
-    expect(ctx.speech.spoken[0]).toMatchObject({ text: 'Two tasks are ready for review.', source: 'voice_chat' })
+    expect(ctx.taskMcpCall).toHaveBeenCalledWith('list_tasks', { status: 'ready_for_review', limit: 10, summary: true })
+    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'executed', intent: 'lfm3_tool', message: 'You have 2 tasks ready for review: “A” and “B”.' })
+    expect(ctx.speech.spoken[0]).toMatchObject({ text: 'You have 2 tasks ready for review: “A” and “B”.', source: 'voice_chat' })
     expect(ctx.generate.mock.calls[0][0].messages[1]).toEqual({ role: 'user', content: 'What is ready for review?' })
     expectNoAgentCalls(ctx)
   })
@@ -190,27 +193,39 @@ describe('standalone LFM3 tool calling', () => {
 
   it('does not fall back to the agent-backed command parser', async () => {
     // "reply to the agent" is a deterministic command in the normal mode; in
-    // standalone mode it must go to the model only.
-    const ctx = makeManager(ON, ['I cannot message agents in this mode.'])
+    // standalone mode it is refused before the model is even asked.
+    const ctx = makeManager(ON, [])
     await speak(ctx, 'tell the agent to hurry up')
-    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'executed', message: 'I cannot message agents in this mode.' })
+    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'rejected', message: 'I cannot start or message a coding agent.' })
+    expect(ctx.generate).not.toHaveBeenCalled()
     expectNoAgentCalls(ctx)
   })
 
   it('keeps the confirmation card for a mutating call, then runs it once confirmed', async () => {
     const ctx = makeManager(
       ON,
-      ['{"type":"tool_call","tool":"update_task","arguments":{"task_id":"t1","status":"completed"}}'],
-      { update_task: { content: [{ type: 'text', text: '{"title":"Docs"}' }] } }
+      [
+        '{"type":"tool_call","tool":"find_similar_tasks","arguments":{"title_keywords":"docs"}}',
+        '{"type":"tool_call","tool":"update_task","arguments":{"task_id":"t1","status":"completed"}}',
+      ],
+      { find_similar_tasks: list([{ id: 't1', title: 'Docs' }]), update_task: { content: [{ type: 'text', text: '{"title":"Docs"}' }] } }
     )
-    const turnId = await speak(ctx, 'Mark t1 as done')
+    const turnId = await speak(ctx, 'Mark the docs task as done')
     expect(ctx.manager.getState()).toBe('awaiting_confirmation')
-    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'needs_confirmation', reason: 'policy' })
-    expect(ctx.taskMcpCall).not.toHaveBeenCalled()
+    expect(outcomes(ctx.notify)[0]).toMatchObject({
+      status: 'needs_confirmation',
+      reason: 'policy',
+      proposal: { summary: 'Update “Docs”: completed' },
+    })
+    expect(ctx.taskMcpCall.mock.calls.map(([name]) => name)).toEqual(['find_similar_tasks'])
 
     await ctx.manager.confirm(turnId)
     expect(ctx.taskMcpCall).toHaveBeenCalledWith('update_task', { task_id: 't1', status: 'completed' })
     expect(outcomes(ctx.notify)[1]).toMatchObject({ status: 'executed', message: 'Updated “Docs”. It is now completed.' })
+    expect(ctx.logs.filter((line) => line.startsWith('tool result')).map((line) => line.replace(/turn=\S+ /, ''))).toEqual([
+      'tool result tool=find_similar_tasks result=ok',
+      'tool result tool=update_task result=ok',
+    ])
     expectNoAgentCalls(ctx)
   })
 
@@ -224,7 +239,24 @@ describe('standalone LFM3 tool calling', () => {
   it('says why when the task tools are not wired', async () => {
     const ctx = makeManager(ON, [], {}, false)
     await speak(ctx, 'list my tasks')
-    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'rejected', reason: 'failed' })
+    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'rejected', reason: 'failed', message: 'Task tools are not available.' })
+    expect(ctx.generate).not.toHaveBeenCalled()
+  })
+
+  it('logs what happened to the tools, without words or arguments', async () => {
+    const ctx = makeManager(
+      ON,
+      ['<tool_call>\n<function=find_similar_tasks>\n<parameter=title_keywords>\nsecret plan\n</parameter>\n</function>\n</tool_call>'],
+      { find_similar_tasks: list([{ id: '1', title: 'The secret plan', status: 'not_started' }]) }
+    )
+    await speak(ctx, 'Find the secret plan task')
+    const lines = ctx.logs.filter((line) => line.startsWith('tool'))
+    expect(lines.map((line) => line.replace(/turn=\S+ /, ''))).toEqual([
+      'tools offered count=5 request=read',
+      'tool called tool=find_similar_tasks',
+      'tool result tool=find_similar_tasks result=ok',
+    ])
+    expect(ctx.logs.join('\n')).not.toMatch(/secret|plan/)
   })
 
   it('leaves dictation and the normal mode untouched', async () => {

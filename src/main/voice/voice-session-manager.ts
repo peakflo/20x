@@ -128,6 +128,12 @@ export const LFM3_NO_AUDIO_TIMEOUT_MS = 10_000
 /** A recognition that takes longer than this is hung. The worker is restarted. */
 const LFM3_ASR_TIMEOUT_MS = 60_000
 
+/**
+ * The same while the microphone is still opening. macOS and Chromium start
+ * their audio service for the first turn, which took 14 s in a busy window.
+ */
+export const LFM3_MIC_OPEN_TIMEOUT_MS = 30_000
+
 /** The audio of one LFM3 turn. */
 interface Lfm3TurnAudio {
   turnId: string
@@ -137,6 +143,8 @@ interface Lfm3TurnAudio {
   autoEnd: boolean
   detector: VoiceTurnDetector
   lastAudioAt: number
+  /** The microphone has opened, or sound has arrived. */
+  micOpen: boolean
   /** What LFM3 was saying when the user talked over it. */
   interrupted?: string
 }
@@ -543,6 +551,7 @@ export class VoiceSessionManager {
         autoEnd: standalone,
         detector: new VoiceTurnDetector(),
         lastAudioAt: Date.now(),
+        micOpen: false,
         ...(interruption && interrupted ? { interrupted } : {}),
       }
     } else {
@@ -1053,7 +1062,10 @@ export class VoiceSessionManager {
    */
   private standaloneLoop(turnId: string, abort: AbortController | null, reply: Lfm3Reply): VoiceStandaloneToolLoop | { error: string } {
     const mcp = this.options.taskMcpCall
-    if (!mcp) return { error: 'Task tools are not available.' }
+    if (!mcp) {
+      this.log('tools offered', { turn: turnId, count: 0 })
+      return { error: 'Task tools are not available.' }
+    }
     let generate = this.options.standaloneGenerate
     if (!generate) {
       const client = this.lfm3
@@ -1071,6 +1083,7 @@ export class VoiceSessionManager {
         return mcp(name, args)
       },
       quickCreate: () => this.options.db.getSetting(VOICE_SETTING_KEYS.quickCreate) === 'true',
+      onEvent: (event, fields) => this.log(event, { turn: turnId, ...fields }),
     })
   }
 
@@ -1111,6 +1124,8 @@ export class VoiceSessionManager {
           tools: request.tools,
           speak: Boolean(request.speak),
           speakSystem: STANDALONE_SPEAK_PROMPT,
+          ...(request.prefix ? { prefix: request.prefix } : {}),
+          ...(request.answerOnly ? { answerOnly: true } : {}),
           maxTokens: 600,
           maxSeconds: 30,
         },
@@ -1350,6 +1365,7 @@ export class VoiceSessionManager {
     const turn = this.lfm3Turn
     if (!turn) return
     turn.lastAudioAt = Date.now()
+    turn.micOpen = true
     if (turn.bytes + frame.length > LFM3_MAX_TURN_BYTES) {
       // A minute is the limit, as for the other models.
       this.endTurn(turnId, 'limit')
@@ -1382,7 +1398,8 @@ export class VoiceSessionManager {
         clearInterval(timer)
         return
       }
-      if (Date.now() - turn.lastAudioAt < LFM3_NO_AUDIO_TIMEOUT_MS) return
+      const limit = turn.micOpen ? LFM3_NO_AUDIO_TIMEOUT_MS : LFM3_MIC_OPEN_TIMEOUT_MS
+      if (Date.now() - turn.lastAudioAt < limit) return
       clearInterval(timer)
       if (turn.detector.heard) this.endTurn(turn.turnId, 'audio stopped')
       else this.cancelTurn(turn.turnId, 'no_sound')
@@ -1393,6 +1410,10 @@ export class VoiceSessionManager {
 
   /** The renderer owns the microphone; this puts what it saw next to the turn in the log. */
   noteCapture(report: VoiceCaptureReport): void {
+    if (report.event === 'open' && this.lfm3Turn) {
+      this.lfm3Turn.micOpen = true
+      this.lfm3Turn.lastAudioAt = Date.now()
+    }
     this.log(`mic ${report.event}`, { turn: this.turnId ?? undefined, device: report.device, detail: report.detail })
   }
 

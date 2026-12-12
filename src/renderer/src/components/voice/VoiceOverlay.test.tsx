@@ -28,6 +28,7 @@ function reset(partial: Partial<ReturnType<typeof useVoiceStore.getState>> = {})
     confirmation: null,
     result: null,
     micSilent: false,
+    micOpening: false,
     modelLoading: false,
     ...partial,
   })
@@ -103,7 +104,9 @@ describe('VoiceOverlay', () => {
     reset({ state: 'listening', turnId: 'turn-1', micSilent: true })
     render(<VoiceOverlay />)
     expect(screen.getByTestId('voice-transcript')).toHaveTextContent('No sound from the microphone.')
-    act(() => useVoiceStore.setState({ micSilent: false }))
+    act(() => useVoiceStore.setState({ micSilent: false, micOpening: true }))
+    expect(screen.getByTestId('voice-transcript')).toHaveTextContent('Opening the mic…')
+    act(() => useVoiceStore.setState({ micOpening: false }))
     expect(screen.getByTestId('voice-transcript')).toHaveTextContent('Speak now')
   })
 

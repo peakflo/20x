@@ -74,6 +74,10 @@ export interface Lfm3ChatRequest {
   speak?: boolean
   /** System prompt for the spoken reply (without the tool catalogue). */
   speakSystem?: string
+  /** A tool is required: the reply starts with this text and the model goes on from there. */
+  prefix?: string
+  /** Skip the tool decision and answer. */
+  answerOnly?: boolean
   maxTokens?: number
   /** Upper bound on the spoken reply length. */
   maxSeconds?: number

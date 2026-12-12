@@ -4,6 +4,8 @@ import {
   STANDALONE_VOICE_TOOLS,
   checkStandaloneToolCall,
   clampSpoken,
+  dropUnaskedDetails,
+  alignFilters,
   compactToolResultForModel,
   findStandaloneTool,
   formatToolResultForSpeech,
@@ -182,7 +184,7 @@ describe('spoken result formatting', () => {
 
   it('summarises get, create, update and search', () => {
     expect(formatToolResultForSpeech('get_task', { task_id: 't' }, text({ title: 'Docs', status: 'agent_working', priority: 'low' }))).toBe(
-      '“Docs” is agent working, low priority.'
+      '“Docs” is in progress, low priority.'
     )
     expect(formatToolResultForSpeech('create_task', { title: 'X' }, text({ success: true, task: { id: 't', title: 'X' } }))).toBe(
       'Created “X”.'
@@ -191,6 +193,31 @@ describe('spoken result formatting', () => {
       'Updated “Docs”. It is now completed.'
     )
     expect(formatToolResultForSpeech('find_similar_tasks', { title_keywords: 'z' }, text([]))).toBe('No matching tasks were found.')
+  })
+
+  it('counts from the totals, not from the tasks that were returned', () => {
+    const tasks = ['A', 'B', 'C', 'D'].map((title, i) => ({ id: String(i), title, status: 'not_started' }))
+    const all = text({ total: 712, by_status: { completed: 700, not_started: 10, agent_working: 2 }, tasks })
+    expect(formatToolResultForSpeech('list_tasks', { limit: 10 }, all)).toBe(
+      'You have 12 open tasks: 2 in progress and 10 not started. The newest are “A”, “B” and “C”.'
+    )
+    expect(formatToolResultForSpeech('list_tasks', { limit: 1 }, all)).toContain('The newest is “A”.')
+    const one = text({ total: 1, by_status: { agent_working: 1 }, tasks: [tasks[0]] })
+    expect(formatToolResultForSpeech('list_tasks', { status: 'agent_working', limit: 10 }, one)).toBe('You have 1 task in progress: “A”.')
+    const none = text({ total: 0, by_status: {}, tasks: [] })
+    expect(formatToolResultForSpeech('list_tasks', { status: 'completed', limit: 10 }, none)).toBe('You have no completed tasks.')
+    expect(formatToolResultForSpeech('list_tasks', { priority: 'high', limit: 10 }, none)).toBe('You have no high priority tasks.')
+    expect(JSON.parse(compactToolResultForModel('list_tasks', all))).toMatchObject({ total: 712, tasks: [{ id: '0' }, {}, {}, {}] })
+  })
+
+  it('says the status of what it found, and shortens long titles', () => {
+    const found = [{ id: '1', title: 'Dark mode', status: 'completed', priority: 'low' }]
+    expect(formatToolResultForSpeech('find_similar_tasks', {}, text(found))).toBe('“Dark mode” is completed, low priority.')
+    expect(formatToolResultForSpeech('find_similar_tasks', {}, text([...found, { id: '2', title: 'Modes', status: 'agent_working' }]))).toBe(
+      'The closest match: “Dark mode” is completed. Also found: “Modes” is in progress.'
+    )
+    const long = formatToolResultForSpeech('get_task', {}, text({ title: 'very long title '.repeat(20), status: 'completed' }))
+    expect(long.length).toBeLessThan(120)
   })
 
   it('speaks errors from the MCP result', () => {
@@ -209,5 +236,49 @@ describe('spoken result formatting', () => {
   it('gives the model a compact view of the result', () => {
     const view = compactToolResultForModel('list_tasks', text([{ id: '1', title: 'A', status: 's', priority: 'p', description: 'long' }]))
     expect(JSON.parse(view)).toEqual([{ id: '1', title: 'A', status: 's', priority: 'p' }])
+  })
+})
+
+describe('repairs before validation', () => {
+  const args = (name: string, value: unknown) => {
+    const check = checkStandaloneToolCall(name, value)
+    return check.ok ? check.arguments : check.reason
+  }
+
+  it('fixes near misses of the fixed values', () => {
+    expect(args('list_tasks', { status: 'In progress' })).toEqual({ status: 'agent_working' })
+    expect(args('list_tasks', { status: 'critical' })).toEqual({ priority: 'critical' })
+    expect(args('list_tasks', { status: '', priority: 'High priority' })).toEqual({ priority: 'high' })
+    expect(args('list_tasks', { status: 'null' })).toEqual({})
+    expect(args('update_task', { task_id: 'x', status: 'done' })).toEqual({ task_id: 'x', status: 'completed' })
+  })
+
+  it('still refuses everything else', () => {
+    expect(args('list_tasks', { status: 'bananas' })).toBe('invalid_arguments')
+    // "In progress" is how an agent run is driven; voice cannot set it.
+    expect(args('update_task', { task_id: 'x', status: 'in progress' })).toBe('invalid_arguments')
+    expect(args('list_tasks', { agent_id: 'a' })).toBe('invalid_arguments')
+    // The code asks for totals; the model cannot.
+    expect(args('list_tasks', { summary: true })).toBe('invalid_arguments')
+    expect(args('start_task', { task_id: 'x' })).toBe('blocked_agent_tool')
+  })
+
+  it('makes list filters match the words', () => {
+    const made = { status: 'agent_working', priority: 'critical' }
+    expect(alignFilters(made, 'Any critical tasks right now?')).toEqual({ priority: 'critical' })
+    expect(alignFilters(made, 'What is in progress?')).toEqual({ status: 'agent_working' })
+    expect(alignFilters(made, 'And which ones are critical?', { status: 'ready_for_review' })).toEqual({
+      status: 'ready_for_review',
+      priority: 'critical',
+    })
+    expect(alignFilters({}, 'List the urgent tasks')).toEqual({ priority: 'critical' })
+  })
+
+  it('drops details nobody asked for', () => {
+    const made = { title: 'Fix search', description: 'Ensure compliance.', priority: 'high', labels: ['x'] }
+    expect(dropUnaskedDetails(made, 'Create a task to fix search')).toEqual({ title: 'Fix search' })
+    expect(dropUnaskedDetails(made, 'Create a high priority task to fix search')).toEqual({ title: 'Fix search', priority: 'high' })
+    expect(dropUnaskedDetails({ task_id: 'x', title: 'Docs', status: 'completed' }, 'Mark docs as done')).toEqual({ task_id: 'x', status: 'completed' })
+    expect(dropUnaskedDetails({ task_id: 'x', title: 'Docs' }, 'Rename it to docs')).toEqual({ task_id: 'x', title: 'Docs' })
   })
 })

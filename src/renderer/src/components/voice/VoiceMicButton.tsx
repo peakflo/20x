@@ -72,6 +72,7 @@ export function VoiceMicButton({
   const startTurn = useVoiceStore((s) => s.startTurn)
   const endTurn = useVoiceStore((s) => s.endTurn)
   const cancel = useVoiceStore((s) => s.cancel)
+  const micOpening = useVoiceStore((s) => s.micOpening)
   const buttonRef = useRef<HTMLButtonElement>(null)
   // True only for a turn this button started, so a second button never stops it.
   const owns = useRef(false)
@@ -164,7 +165,8 @@ export function VoiceMicButton({
 
   // A model can take seconds to load, and the click waits for it. Without
   // this the button looked idle and the user thought nothing had happened.
-  const busy = !replying && (state === 'transcribing' || state === 'executing' || engineState === 'loading')
+  const opening = micOpening && owns.current && !turnId
+  const busy = opening || (!replying && (state === 'transcribing' || state === 'executing' || engineState === 'loading'))
   // Idle emphasis is a tint and the accent colour, so the control keeps its
   // size and only its weight changes.
   const accent =

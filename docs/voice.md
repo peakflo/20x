@@ -165,6 +165,11 @@ click on the microphone sends at once.
   message. Two empty turns in a row stop Keep talking.
 - Each turn is logged to `<userData>/logs/voice.log`: turn, microphone, levels,
   speech start, end and errors. Never audio or words.
+- Direct tool calls add `tools offered` (count and request kind), `tool called`
+  (name), `tool rejected` (reason), `tool result` (ok or error) and
+  `direct answer`. Never arguments or reply text.
+- `voice-lfm3-tools.eval.test.ts` runs spoken-style requests through the real
+  model. It is skipped unless `VOICE_LFM3_EVAL=1`; the file lists the variables.
 
 ### The listening bubble
 

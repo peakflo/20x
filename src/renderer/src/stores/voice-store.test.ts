@@ -119,6 +119,28 @@ describe('voice store — turns', () => {
   })
 })
 
+describe('voice store — a slow start', () => {
+  it('opens one turn however often the button is pressed, and can be cancelled', async () => {
+    vi.clearAllMocks()
+    reset()
+    useVoiceStore.setState({ enabled: true })
+    let accept: (started: { turnId: string }) => void = () => undefined
+    vi.mocked(window.electronAPI.voice.startTurn).mockImplementationOnce(() => new Promise((resolve) => (accept = resolve)))
+    const first = useVoiceStore.getState().startTurn('command')
+    expect(useVoiceStore.getState().micOpening).toBe(true)
+    await useVoiceStore.getState().startTurn('command')
+    await useVoiceStore.getState().startTurn('command')
+    expect(window.electronAPI.voice.startTurn).toHaveBeenCalledTimes(1)
+    accept({ turnId: 'turn-1' })
+    await first
+    expect(useVoiceStore.getState().micOpening).toBe(false)
+
+    useVoiceStore.setState({ turnId: null, micOpening: true })
+    await useVoiceStore.getState().cancel()
+    expect(useVoiceStore.getState().micOpening).toBe(false)
+  })
+})
+
 describe('voice store — events from main', () => {
   beforeEach(() => {
     vi.clearAllMocks()

@@ -45,6 +45,7 @@ export function VoiceOverlay() {
   const stopSpeaking = useVoiceStore((s) => s.stopSpeaking)
   const replyMic = useVoiceStore((s) => s.replyMic)
   const micSilent = useVoiceStore((s) => s.micSilent)
+  const micOpening = useVoiceStore((s) => s.micOpening)
   const modelLoading = useVoiceStore((s) => s.modelLoading)
 
   // Escape cancels the current turn or the open confirmation.
@@ -136,7 +137,7 @@ export function VoiceOverlay() {
               ) : waiting ? (
                 (working && final) || partial || <WaitingText loading={modelLoading} />
               ) : (
-                partial || (micSilent ? 'No sound from the microphone.' : 'Speak now')
+                partial || (micOpening ? 'Opening the mic…' : micSilent ? 'No sound from the microphone.' : 'Speak now')
               )}
             </p>
           </div>

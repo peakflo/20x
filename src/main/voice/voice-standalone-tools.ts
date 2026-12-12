@@ -45,7 +45,7 @@ export interface StandaloneToolSpec {
   mutating: boolean
   inputSchema: StandaloneObjectSchema
   /** One line for the confirmation card. */
-  summarize: (args: Record<string, unknown>) => string
+  summarize: (args: Record<string, unknown>, title?: string) => string
   /** Server-side argument shaping after validation (for example a result cap). */
   prepare?: (args: Record<string, unknown>) => Record<string, unknown>
 }
@@ -66,7 +66,10 @@ const LIST_STATUSES = [
  */
 const SETTABLE_STATUSES = ['not_started', 'ready_for_review', 'completed'] as const
 
-/** Spoken lists stay short. */
+/**
+ * Tasks the model sees. The result also carries the exact totals, so a count is
+ * never the number of tasks that happened to fit.
+ */
 export const STANDALONE_LIST_DEFAULT_LIMIT = 10
 export const STANDALONE_LIST_MAX_LIMIT = 25
 
@@ -79,12 +82,18 @@ const quote = (value: unknown): string => `“${String(value ?? '')}”`
 export const STANDALONE_VOICE_TOOLS: readonly StandaloneToolSpec[] = [
   {
     name: 'list_tasks',
-    description: 'List tasks, newest first, optionally filtered by status or priority.',
+    description:
+      "List or count the user's tasks, newest first. Filter by status or priority when the user names one. For a task the user names, use find_similar_tasks.",
     mutating: false,
     inputSchema: {
       type: 'object',
       properties: {
-        status: { type: 'string', enum: LIST_STATUSES, description: 'Only tasks with this status' },
+        status: {
+          type: 'string',
+          enum: LIST_STATUSES,
+          description:
+            'Only tasks with this status: agent_working = in progress, being worked on; ready_for_review = waiting for review; not_started = to do; completed = done',
+        },
         priority: { type: 'string', enum: PRIORITIES, description: 'Only tasks with this priority' },
         limit: { type: 'integer', minimum: 1, maximum: STANDALONE_LIST_MAX_LIMIT, description: 'How many tasks' },
       },
@@ -93,12 +102,14 @@ export const STANDALONE_VOICE_TOOLS: readonly StandaloneToolSpec[] = [
     summarize: (args) => `List tasks${args.status ? ` with status ${String(args.status)}` : ''}`,
     prepare: (args) => ({
       ...args,
+      // Totals and short rows instead of whole records. Set here, not by the model.
+      summary: true,
       limit: Math.min(Number(args.limit ?? STANDALONE_LIST_DEFAULT_LIMIT), STANDALONE_LIST_MAX_LIMIT),
     }),
   },
   {
     name: 'get_task',
-    description: 'Get one task by its ID.',
+    description: 'Read the details of one task by its ID.',
     mutating: false,
     inputSchema: {
       type: 'object',
@@ -110,7 +121,7 @@ export const STANDALONE_VOICE_TOOLS: readonly StandaloneToolSpec[] = [
   },
   {
     name: 'find_similar_tasks',
-    description: 'Search tasks by title keywords.',
+    description: 'Find tasks the user names or describes, by words from the title. Use it to look up the task ID or status of a named task.',
     mutating: false,
     inputSchema: {
       type: 'object',
@@ -129,7 +140,7 @@ export const STANDALONE_VOICE_TOOLS: readonly StandaloneToolSpec[] = [
   },
   {
     name: 'create_task',
-    description: 'Create a new task. It is not assigned to an agent and nothing starts.',
+    description: 'Create a new task, only when the user asks for one. Nothing starts.',
     mutating: true,
     inputSchema: {
       type: 'object',
@@ -147,7 +158,7 @@ export const STANDALONE_VOICE_TOOLS: readonly StandaloneToolSpec[] = [
   },
   {
     name: 'update_task',
-    description: 'Change the title, description, priority, labels or status of one task.',
+    description: 'Change the status, priority, title, description or labels of one task. Needs its ID.',
     mutating: true,
     inputSchema: {
       type: 'object',
@@ -162,9 +173,13 @@ export const STANDALONE_VOICE_TOOLS: readonly StandaloneToolSpec[] = [
       required: ['task_id'],
       additionalProperties: false,
     },
-    summarize: (args) => {
-      const changes = Object.keys(args).filter((key) => key !== 'task_id')
-      return `Update task ${String(args.task_id)}${changes.length ? `: ${changes.join(', ')}` : ''}`
+    summarize: (args, title) => {
+      const changes = Object.entries(args)
+        .filter(([key]) => key !== 'task_id')
+        .map(([key, value]) =>
+          key === 'status' ? humanStatus(value) : key === 'priority' ? `${String(value)} priority` : key === 'title' ? `title ${quote(value)}` : key
+        )
+      return `Update ${title ? quote(title) : `task ${String(args.task_id)}`}${changes.length ? `: ${changes.join(', ')}` : ''}`
     },
   },
 ]
@@ -212,6 +227,126 @@ for (const tool of STANDALONE_VOICE_TOOLS) {
 export function findStandaloneTool(name: string): StandaloneToolSpec | undefined {
   if (isAgentControlTool(name)) return undefined
   return TOOL_BY_NAME.get(name)
+}
+
+// ── Small repairs before validation ─────────────────────────
+
+const STATUS_WORDS: Record<string, string> = {
+  in_progress: 'agent_working',
+  working: 'agent_working',
+  active: 'agent_working',
+  started: 'agent_working',
+  in_review: 'ready_for_review',
+  review: 'ready_for_review',
+  ready: 'ready_for_review',
+  todo: 'not_started',
+  to_do: 'not_started',
+  open: 'not_started',
+  pending: 'not_started',
+  done: 'completed',
+  finished: 'completed',
+  complete: 'completed',
+  closed: 'completed',
+}
+const PRIORITY_WORDS: Record<string, string> = { urgent: 'critical', highest: 'critical', normal: 'medium', lowest: 'low' }
+const NO_VALUE = new Set(['', 'null', 'none', 'any', 'all', 'undefined'])
+
+/**
+ * Fixes slips a small model makes with the fixed values: "in progress" for
+ * `agent_working`, a priority given as a status, an empty filter. Only these
+ * two arguments are touched, and the strict check still follows.
+ */
+export function repairArguments(tool: StandaloneToolSpec, args: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...args }
+  const props = tool.inputSchema.properties
+  const word = (value: unknown): string | null =>
+    typeof value === 'string' ? value.trim().toLowerCase().replace(/[\s-]+/g, '_') : null
+  const priorityOf = (value: string): string | null => {
+    const bare = value.replace(/_priority$/, '')
+    const known = PRIORITY_WORDS[bare] ?? bare
+    return (PRIORITIES as readonly string[]).includes(known) ? known : null
+  }
+  for (const key of ['status', 'priority'] as const) {
+    if (!props[key]) continue
+    const value = word(out[key])
+    if (value === null) continue
+    if (NO_VALUE.has(value)) {
+      delete out[key]
+      continue
+    }
+    const priority = priorityOf(value)
+    if (key === 'priority') {
+      if (priority) out.priority = priority
+    } else if (priority && props.priority) {
+      delete out.status
+      if (out.priority === undefined || NO_VALUE.has(word(out.priority) ?? 'x')) out.priority = priority
+    } else {
+      out.status = STATUS_WORDS[value] ?? value
+    }
+  }
+  return out
+}
+
+/**
+ * Drops details the user did not give. The model likes to fill in a
+ * description or a priority of its own.
+ */
+export function dropUnaskedDetails(args: Record<string, unknown>, transcript: string): Record<string, unknown> {
+  const out = { ...args }
+  const said = (pattern: RegExp): boolean => pattern.test(transcript)
+  if (!said(/\b(?:descri\w+|details?|notes?|saying|says|body|text)\b/i)) delete out.description
+  if (!said(/\b(?:critical|urgent\w*|high\w*|medium|normal|low\w*|priorit\w+|important|asap)\b/i)) delete out.priority
+  if (!said(/\b(?:label\w*|tag\w*)\b/i)) delete out.labels
+  // A new task needs its title; an existing one is renamed only on request.
+  if (out.task_id !== undefined && !said(/\b(?:renam\w+|titles?|names?|call)\b/i)) delete out.title
+  return out
+}
+
+/** Words that stand for a status. Other statuses are never guessed, so they are not listed. */
+const STATUS_HEARD: Record<string, RegExp> = {
+  agent_working: /\b(?:progress|work\w*|active|under ?way|ongoing|doing|running|started)\b/i,
+  ready_for_review: /\b(?:review\w*|ready|check|approv\w+)\b/i,
+  not_started: /\b(?:start\w*|to[- ]?dos?|pending|waiting|backlog|untouched|begun|left)\b/i,
+  completed: /\b(?:complet\w*|done|finish\w*|closed)\b/i,
+}
+
+const PRIORITY_HEARD: Record<string, RegExp> = {
+  critical: /\b(?:critical|urgent\w*|most important|asap)\b/i,
+  high: /\bhigh\w*\b/i,
+  medium: /\b(?:medium|normal)\b/i,
+  low: /\blow\w*\b/i,
+}
+
+/**
+ * Makes the list filters match the words. "Any critical tasks right now?" came
+ * back as critical *and* in progress, so the answer was a wrong "none".
+ * "Which of them are critical?" keeps the filter of the list before it.
+ */
+export function alignFilters(
+  args: Record<string, unknown>,
+  transcript: string,
+  previous: Record<string, unknown> = {}
+): Record<string, unknown> {
+  const out = { ...args }
+  const refersToList = /\b(?:ones|them|those|these)\b/i.test(transcript)
+  const heardPriority = Object.keys(PRIORITY_HEARD).find((key) => PRIORITY_HEARD[key].test(transcript))
+  if (heardPriority) out.priority = heardPriority
+  else if (!/\b(?:priorit\w+|important)\b/i.test(transcript)) delete out.priority
+  const pattern = STATUS_HEARD[String(out.status)]
+  if (pattern && !pattern.test(transcript)) delete out.status
+  if (refersToList) {
+    for (const key of ['status', 'priority'] as const) {
+      if (out[key] === undefined && previous[key] !== undefined) out[key] = previous[key]
+    }
+  }
+  return out
+}
+
+/** The fixed start of a tool call, for a request that must not be answered without one. */
+export function toolCallPrefix(tool?: string): string {
+  if (!tool) return '<tool_call>\n<function='
+  const required = TOOL_BY_NAME.get(tool)?.inputSchema.required?.[0]
+  return `<tool_call>\n<function=${tool}>\n${required ? `<parameter=${required}>\n` : ''}`
 }
 
 // ── Validation ──────────────────────────────────────────────
@@ -299,7 +434,11 @@ export function checkStandaloneToolCall(name: unknown, args: unknown): ToolCallC
   if (!tool) {
     return { ok: false, reason: 'unknown_tool', message: 'I cannot do that by voice.' }
   }
-  const checked = validateArguments(tool.inputSchema, args ?? {})
+  const raw = args ?? {}
+  const checked = validateArguments(
+    tool.inputSchema,
+    typeof raw === 'object' && !Array.isArray(raw) ? repairArguments(tool, raw as Record<string, unknown>) : raw
+  )
   if (!checked.ok) {
     return {
       ok: false,
@@ -434,29 +573,37 @@ export function standaloneToolsForModel(): Array<{
 
 /**
  * The decision prompt, with the tool catalogue. It must not force a tool call:
- * most turns are questions or chat and are answered directly.
+ * many turns are questions or chat and are answered directly. When a tool is
+ * required, the caller says so per request (`voice-standalone-intent.ts`).
  */
 export const STANDALONE_SYSTEM_PROMPT = [
-  'You are the voice assistant inside 20x, a task manager. You talk with the user out loud.',
-  'Answer general questions, chat and follow-ups directly and briefly, in one or two short sentences, without calling any tool.',
-  'Only call a tool when the user asks about their 20x tasks or wants to create or change a task.',
-  'Never call create_task or update_task unless the user clearly asked to create or change a task.',
-  'Never invent task IDs; use list_tasks or find_similar_tasks to find them.',
+  "You are the voice assistant inside 20x, the user's task manager. You have live access to the user's tasks through the tools below.",
+  'When the user asks about their tasks or work, call a tool. Never answer about tasks from memory and never say that you have no access.',
+  'To change a task, first call find_similar_tasks to get its ID, then call update_task.',
+  'Answer chat and general knowledge questions directly, in one or two short sentences, without a tool.',
+  'Only call create_task or update_task when the user clearly asked to create or change a task.',
   'You cannot start, stop or message coding agents.',
 ].join(' ')
 
 /**
  * The prompt for a spoken reply. LFM3 answers in its interleaved text+audio
  * voice-chat mode, which works best with a short prompt and no tool catalogue.
- * Tool results already in the conversation are still visible to it.
+ * It has to know that the tools exist all the same: without that it told users
+ * that it had no access to their tasks, and repeated it on every later turn.
  */
 export const STANDALONE_SPEAK_PROMPT = [
-  'You are the friendly voice assistant in the 20x app.',
-  'You can chat about anything and answer general questions from your own knowledge.',
+  'You are the friendly voice assistant in the 20x task manager app.',
+  "You are connected to the user's 20x tasks: you can list, find, create and update them when asked.",
+  'You can also chat and answer general questions from your own knowledge.',
   'When the conversation contains task data from a tool, answer from that data only and never read out task IDs.',
+  'Never make up tasks, and never say that you created or changed a task.',
   'Keep every reply short: one or two spoken sentences.',
   'Respond with interleaved text and audio.',
 ].join(' ')
+
+/** The answer to "what can you do". Fixed, so that it is always true. */
+export const STANDALONE_CAPABILITIES =
+  'I can list, find, read, create and update your 20x tasks, and answer general questions. I cannot start or message coding agents.'
 
 // ── Spoken results ──────────────────────────────────────────
 
@@ -488,10 +635,77 @@ function readResultJson(result: ToolCallResult): unknown {
   }
 }
 
-const humanStatus = (status: unknown): string => String(status ?? 'unknown').replace(/_/g, ' ')
+const STATUS_SPOKEN: Record<string, string> = { agent_working: 'in progress', triaging: 'being triaged', model_error: 'stopped by an error' }
+const humanStatus = (status: unknown): string =>
+  STATUS_SPOKEN[String(status)] ?? String(status ?? 'unknown').replace(/_/g, ' ')
+
+/** Real titles can be a paragraph. This much is enough to recognise one by ear. */
+const SPOKEN_TITLE_MAX = 60
+function spokenTitle(title: unknown): string {
+  const text = String(title ?? '').trim()
+  if (text.length <= SPOKEN_TITLE_MAX) return quote(text)
+  return quote(`${text.slice(0, SPOKEN_TITLE_MAX).replace(/\s+\S*$/, '')}…`)
+}
+
+/** What matters most is said first. Reversed, so that the rest comes last. */
+const SPOKEN_ORDER = ['not_started', 'ready_for_review', 'agent_working']
+
+/** The totals that `list_tasks` returns in summary mode. */
+interface TaskSummary {
+  total: number
+  by_status: Record<string, number>
+  tasks: Array<Record<string, unknown>>
+}
+
+function asSummary(data: unknown): TaskSummary | null {
+  const record = data as Partial<TaskSummary> | null
+  return record && typeof record === 'object' && typeof record.total === 'number' && Array.isArray(record.tasks)
+    ? { total: record.total, by_status: record.by_status ?? {}, tasks: record.tasks }
+    : null
+}
+
+/** The best matches with their status, so "is X done" is answered too. */
+function speakFound(tasks: Array<Record<string, unknown>>): string {
+  const state = (t: Record<string, unknown>): string =>
+    `${spokenTitle(t.title)}${t.status ? ` is ${humanStatus(t.status)}` : ''}`
+  const first = tasks[0]
+  if (tasks.length === 1) {
+    return clampSpoken(`${state(first)}${first.status && first.priority ? `, ${String(first.priority)} priority` : ''}.`)
+  }
+  return clampSpoken(`The closest match: ${state(first)}. ${tasks.length === 2 ? 'Also found' : 'Others'}: ${tasks.slice(1, 3).map(state).join(', and ')}.`)
+}
+
+/** "You have 701 open tasks: 15 in progress, …" or "You have 2 tasks ready for review: A and B." */
+function speakList({ total, by_status: counts, tasks }: TaskSummary, args: Record<string, unknown>): string {
+  // "The latest five" names five. Otherwise three are enough to hear.
+  const limit = Number(args.limit ?? STANDALONE_LIST_DEFAULT_LIMIT)
+  const named = limit <= 5 ? limit : 3
+  const priority = args.priority ? `${String(args.priority)}${args.priority === 'critical' ? '' : ' priority'} ` : ''
+  const noun = (n: number): string => (n === 1 ? 'task' : 'tasks')
+  const ending = (n: number, list: Array<Record<string, unknown>>): string =>
+    n > named ? `. The newest ${named === 1 ? 'is' : 'are'} ${titlesOf(list, named)}.` : `: ${titlesOf(list, named)}.`
+
+  if (args.status) {
+    const status = humanStatus(args.status)
+    if (args.status === 'completed') {
+      return clampSpoken(total ? `You have ${total} completed ${priority}${noun(total)}${ending(total, tasks)}` : `You have no completed ${priority}tasks.`)
+    }
+    if (!total) return `You have no ${priority}tasks ${status}.`
+    return clampSpoken(`You have ${total} ${priority}${noun(total)} ${status}${ending(total, tasks)}`)
+  }
+  const done = counts.completed ?? 0
+  const open = total - done
+  if (!open) return done ? `You have no open ${priority}tasks. ${done} completed.` : `You have no ${priority}tasks.`
+  const parts = Object.entries(counts)
+    .filter(([status, n]) => status !== 'completed' && n > 0)
+    .sort(([x], [y]) => SPOKEN_ORDER.indexOf(y) - SPOKEN_ORDER.indexOf(x))
+    .map(([status, n]) => `${n} ${humanStatus(status)}`)
+  const split = open > named && parts.length > 1 ? `: ${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : ''
+  return clampSpoken(`You have ${open} open ${priority}${noun(open)}${split}${ending(open, tasks.filter((t) => t.status !== 'completed'))}`)
+}
 
 function titlesOf(tasks: Array<Record<string, unknown>>, max = 3): string {
-  const names = tasks.slice(0, max).map((t) => quote(t.title))
+  const names = tasks.slice(0, max).map((t) => spokenTitle(t.title))
   if (names.length <= 1) return names.join('')
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
@@ -518,6 +732,8 @@ export function formatToolResultForSpeech(
   switch (name) {
     case 'list_tasks':
     case 'find_similar_tasks': {
+      const summary = name === 'list_tasks' ? asSummary(data) : null
+      if (summary) return speakList(summary, args)
       const list = Array.isArray(data)
         ? data
         : data && typeof data === 'object' && Array.isArray((data as Record<string, unknown>).tasks)
@@ -528,18 +744,16 @@ export function formatToolResultForSpeech(
       if (tasks.length === 0) {
         return name === 'find_similar_tasks' ? 'No matching tasks were found.' : `There are no${qualifier} tasks.`
       }
+      if (name === 'find_similar_tasks') return speakFound(tasks)
       const noun = tasks.length === 1 ? 'task' : 'tasks'
-      const lead =
-        name === 'find_similar_tasks'
-          ? `Found ${tasks.length} matching ${noun}`
-          : `There ${tasks.length === 1 ? 'is' : 'are'} ${tasks.length}${qualifier} ${noun}`
+      const lead = `There ${tasks.length === 1 ? 'is' : 'are'} ${tasks.length}${qualifier} ${noun}`
       return clampSpoken(`${lead}: ${titlesOf(tasks)}${tasks.length > 3 ? ', and more' : ''}.`)
     }
     case 'get_task': {
       const task = data && typeof data === 'object' ? (data as Record<string, unknown>) : null
       if (!task?.title) return 'That task was not found.'
       return clampSpoken(
-        `${quote(task.title)} is ${humanStatus(task.status)}${task.priority ? `, ${String(task.priority)} priority` : ''}.`
+        `${spokenTitle(task.title)} is ${humanStatus(task.status)}${task.priority ? `, ${String(task.priority)} priority` : ''}.`
       )
     }
     case 'create_task': {
@@ -558,6 +772,21 @@ export function formatToolResultForSpeech(
   }
 }
 
+/** The tasks in a compact result: what the model may refer to by ID. */
+export function tasksInModelView(view: string): Array<{ id: string; title: string }> {
+  let data: unknown
+  try {
+    data = JSON.parse(view)
+  } catch {
+    return []
+  }
+  const record = data as Record<string, unknown> | null
+  const list = Array.isArray(data) ? data : Array.isArray(record?.tasks) ? record.tasks : [record]
+  return list
+    .filter((t): t is Record<string, unknown> => !!t && typeof t === 'object' && typeof (t as Record<string, unknown>).id === 'string')
+    .map((t) => ({ id: String(t.id), title: String(t.title ?? '') }))
+}
+
 /** Compact text the model sees as the tool response on the next step. */
 export function compactToolResultForModel(name: string, result: ToolCallResult): string {
   const data = readResultJson(result)
@@ -568,6 +797,14 @@ export function compactToolResultForModel(name: string, result: ToolCallResult):
     status: t.status,
     priority: t.priority,
   })
+  const summary = name === 'list_tasks' ? asSummary(data) : null
+  if (summary) {
+    return JSON.stringify({
+      total: summary.total,
+      by_status: summary.by_status,
+      tasks: summary.tasks.slice(0, STANDALONE_LIST_DEFAULT_LIMIT).map(pick),
+    })
+  }
   if (Array.isArray(data)) {
     return JSON.stringify(
       data.slice(0, STANDALONE_LIST_MAX_LIMIT).filter((t) => t && typeof t === 'object').map((t) => pick(t as Record<string, unknown>))

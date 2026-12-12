@@ -104,6 +104,8 @@ interface VoiceStoreState {
   replyMic: boolean
   /** The open microphone delivers no frames, or only zeros. */
   micSilent: boolean
+  /** A turn was asked for and the microphone is not open yet. Slow while the app starts. */
+  micOpening: boolean
   /** The words are in, and wait for the LFM3 model to load. */
   modelLoading: boolean
   /** Set by the component that should receive dictated text. */
@@ -517,6 +519,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
   chatSession: false,
   replyMic: false,
   micSilent: false,
+  micOpening: false,
   modelLoading: false,
   contextProvider: null,
   lfm3Runtime: null,
@@ -620,9 +623,12 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
   setContextProvider: (contextProvider) => set({ contextProvider }),
 
   startTurn: async (mode, interruption) => {
-    const { enabled, turnId, contextProvider, replyMic } = get()
-    if (!enabled || turnId || openingAudio) return
+    const { enabled, turnId, contextProvider, replyMic, micOpening } = get()
+    // A second press while the first is still opening would throw that turn away
+    // and begin again, so an impatient user never got a microphone.
+    if (!enabled || turnId || openingAudio || micOpening) return
     const opening = ++openings
+    if (!replyMic) set({ micOpening: true })
     unasked = reopening || interruption !== undefined
     if (!reopening) emptyTurns = 0
     reopening = false
@@ -650,7 +656,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
     openingAudio = null
     if ('error' in started) {
       if (replyMic) voiceCapture.stop()
-      set({ replyMic: false, result: { kind: 'error', message: started.error, at: Date.now() } })
+      set({ replyMic: false, micOpening: false, result: { kind: 'error', message: started.error, at: Date.now() } })
       return
     }
     turnSeq = started.seq ?? 0
@@ -671,6 +677,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
     bargeInGate.reset()
     for (const chunk of heard) void voiceApi.pushAudio(started.turnId, chunk)
     const ok = await voiceCapture.start(micHandlers)
+    if (opening === openings) set({ micOpening: false })
     if (!ok && get().turnId === started.turnId) {
       await voiceApi.cancelTurn(started.turnId)
       set({ turnId: null })
@@ -738,7 +745,7 @@ export const useVoiceStore = create<VoiceStoreState>((set, get) => ({
       stopPlaybackForUser()
       void voiceTtsApi.stop()
     }
-    set({ turnId: null, partial: '', level: 0, chatSession: false, replyMic: false })
+    set({ turnId: null, partial: '', level: 0, chatSession: false, replyMic: false, micOpening: false })
     // Without a turn, main stops the LFM3 reply it is preparing or speaking.
     if (turnId || standalone) await voiceApi.cancelTurn(turnId ?? undefined)
   },

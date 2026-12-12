@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'events'
+import type { VoiceChatMemory } from './voice-lfm3-conversation'
 import { VoiceSessionManager } from './voice-session-manager'
 import { formatVoiceLogLine } from './voice-log'
 import { VoiceSpeechService } from './voice-speech-service'
@@ -121,6 +122,14 @@ function setup(settings: Record<string, string> = {}) {
   const count = (channel: string): number => events.filter((e) => e.channel === channel).length
   return { logs, manager, client, chats, heard, events, taskMcpCall, start, say, entries, outcomes, count }
 }
+
+/** The conversation has already shown the task, so "it" needs no look-up. */
+const showTask = (ctx: ReturnType<typeof setup>): void =>
+  (ctx.manager as unknown as { chat: VoiceChatMemory }).chat.addTurn([
+    { role: 'user', content: 'Find the docs task' },
+    { role: 'tool', content: '[{"id":"t1","title":"Docs"}]' },
+    { role: 'assistant', content: 'Docs is not started.' },
+  ])
 
 /** 100 ms batches of sound at `level` (RMS, 0..1), over a faint room. */
 const batch = (level: number): Buffer => {
@@ -316,7 +325,8 @@ describe('interrupting and task tools', () => {
 
   it('never confirms a waiting card, whatever is said', async () => {
     const ctx = setup()
-    const asked = await ctx.say('Mark t1 as done')
+    showTask(ctx)
+    const asked = await ctx.say('Mark it as done')
     ctx.chats[0].answer({ kind: 'tool_call', text: UPDATE })
     await vi.waitFor(() => expect(ctx.manager.getState()).toBe('awaiting_confirmation'))
 
@@ -334,7 +344,8 @@ describe('interrupting and task tools', () => {
   it('keeps what a confirmed change did when its spoken result is interrupted', async () => {
     const ctx = setup()
     ctx.taskMcpCall.mockResolvedValue({ content: [{ type: 'text', text: '{"title":"Docs"}' }] })
-    const asked = await ctx.say('Mark t1 as done')
+    showTask(ctx)
+    const asked = await ctx.say('Mark it as done')
     ctx.chats[0].answer({ kind: 'tool_call', text: UPDATE })
     await vi.waitFor(() => expect(ctx.manager.getState()).toBe('awaiting_confirmation'))
     await ctx.manager.confirm(asked)
@@ -342,12 +353,13 @@ describe('interrupting and task tools', () => {
 
     await ctx.say('And now?', { playedMs: 0 })
     expect(ctx.taskMcpCall).toHaveBeenCalledTimes(1)
-    expect(lastMessages(ctx.chats)[1]).toEqual(['assistant', 'Updated “Docs”. It is now completed.'])
+    expect(lastMessages(ctx.chats).at(-2)).toEqual(['assistant', 'Updated “Docs”. It is now completed.'])
   })
 
   it('finishes a confirmed change quietly when another turn is open', async () => {
     const ctx = setup()
-    const asked = await ctx.say('Mark t1 as done')
+    showTask(ctx)
+    const asked = await ctx.say('Mark it as done')
     ctx.chats[0].answer({ kind: 'tool_call', text: UPDATE })
     await vi.waitFor(() => expect(ctx.manager.getState()).toBe('awaiting_confirmation'))
     const turnId = await ctx.start()
@@ -405,7 +417,8 @@ describe('stopping and reloading', () => {
     expect(ctx.chats[0].handlers.signal?.aborted).toBe(true)
     expect(ctx.manager.getState()).toBe('idle')
 
-    const asked = await ctx.say('Mark t1 as done')
+    showTask(ctx)
+    const asked = await ctx.say('Mark it as done')
     ctx.chats[1].answer({ kind: 'tool_call', text: UPDATE })
     await vi.waitFor(() => expect(ctx.manager.getState()).toBe('awaiting_confirmation'))
     ctx.manager.rendererGone()
@@ -519,6 +532,10 @@ describe('ending a turn by talking', () => {
     vi.useFakeTimers()
     const ctx = setup({ voice_conversation: 'false' })
     const turnId = await ctx.start()
+    // The first microphone of a run can take long to open. That is not silence.
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(ctx.outcomes()).toEqual([])
+    ctx.manager.noteCapture({ event: 'open' })
     await vi.advanceTimersByTimeAsync(11_000)
     expect(ctx.outcomes()).toEqual([{ status: 'cancelled', turnId, reason: 'no_sound' }])
 

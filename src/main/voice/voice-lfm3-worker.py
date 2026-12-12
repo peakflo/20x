@@ -33,6 +33,9 @@ mode. If it opens a tool call, text generation continues and the call is
 returned for validation by 20x. Otherwise the reply is spoken: the same cache
 continues in interleaved text+audio mode and audio is streamed while it is
 generated. The system prompt and tool catalogue are prefilled once and reused.
+
+"prefix" requires a tool: the reply is made to start with that text (the opening
+of a tool call) and the model continues it. "answerOnly" skips the decision.
 """
 
 import base64
@@ -40,6 +43,7 @@ import copy
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -310,19 +314,36 @@ def _starts_tool_call(token):
     return bool(TOOL_CALL_IDS) and token == TOOL_CALL_IDS[0]
 
 
+def _speak_messages(messages, system):
+    """The conversation under the voice-chat prompt. Task IDs are left out of
+    tool results: the model would read them aloud."""
+    out = [{"role": "system", "content": system}]
+    for m in messages[1:]:
+        if m.get("role") == "tool":
+            m = {**m, "content": re.sub(r'"id":"[^"]*",?', "", m.get("content") or "")}
+        if m.get("role") != "system":
+            out.append(m)
+    return out
+
+
 def op_chat(req):
     req_id = req["id"]
     messages = req["messages"]
     tools = req.get("tools") or None
     max_tokens = int(req.get("maxTokens", 400))
-    cache, first = _start(messages, tools)
-    _check(req_id)
-    decided_ms = round((time.perf_counter() - _request_started) * 1000)
+    speak_system = req.get("speakSystem")
+    if req.get("answerOnly") and speak_system:
+        cache, first, decided_ms = None, None, 0
+    else:
+        cache, first = _start(messages, tools)
+        _check(req_id)
+        decided_ms = round((time.perf_counter() - _request_started) * 1000)
 
-    if tools and _starts_tool_call(first):
+    prefix = str(req.get("prefix") or "")
+    if tools and (prefix or _starts_tool_call(first)):
         emit({"id": req_id, "type": "decision", "kind": "tool_call", "ms": decided_ms})
-        tokens = [first]
-        for token, _codes in _slots([first], cache, mode="text", max_tokens=256):
+        tokens = tokenizer.encode(prefix, add_special_tokens=False) if prefix else [first]
+        for token, _codes in _slots(list(tokens), cache, mode="text", max_tokens=256):
             _check(req_id)
             tokens.append(token)
         text = tokenizer.decode(tokens, skip_special_tokens=False)
@@ -331,6 +352,8 @@ def op_chat(req):
 
     emit({"id": req_id, "type": "decision", "kind": "answer", "ms": decided_ms})
     if not req.get("speak", True):
+        if first is None:
+            cache, first = _start(_speak_messages(messages, speak_system))
         tokens = [first]
         for token, _codes in _slots([first], cache, mode="text", max_tokens=max_tokens):
             _check(req_id)
@@ -341,12 +364,8 @@ def op_chat(req):
     # chat. That mode answers best under its own short system prompt without
     # the tool catalogue, so the conversation is prefilled again under it (the
     # system prompt itself is cached, so only the history is new work).
-    speak_system = req.get("speakSystem")
     if speak_system:
-        speak_messages = [{"role": "system", "content": speak_system}] + [
-            m for m in messages[1:] if m.get("role") != "system"
-        ]
-        cache, _first = _start(speak_messages)
+        cache, _first = _start(_speak_messages(messages, speak_system))
         _check(req_id)
     speak_ready_ms = round((time.perf_counter() - _request_started) * 1000)
     text, streamer = _speak(
