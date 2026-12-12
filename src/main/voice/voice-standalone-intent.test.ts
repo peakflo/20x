@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { classifyRequest, isDenial, isUntrueWithoutTool } from './voice-standalone-intent'
-import { STANDALONE_CAPABILITIES } from './voice-standalone-tools'
+import { STANDALONE_AGENT_REFUSAL, STANDALONE_CAPABILITIES } from './voice-standalone-tools'
 
 describe('classifyRequest', () => {
   it.each([
@@ -19,7 +19,26 @@ describe('classifyRequest', () => {
     ['create', 'Make a new high priority task, fix search'],
     ['agent', 'Start the login task'],
     ['agent', 'Stop the agent that is working on invoices'],
-    ['agent', 'Can you tell Claude to hurry up?'],
+    ['agent', 'Have Claude begin with the dark mode task.'],
+    ['agent', 'Ask Claude to start working on the login task'],
+    ['agent', 'Give the login task to the agent'],
+    ['message', 'Can you tell Claude to hurry up?'],
+    ['message', 'Tell the agent on the login task: create a task for the docs'],
+    ['message', 'Reply to it: use Postgres'],
+    ['message', 'Ask Mastermind to plan my week'],
+    ['create', 'Create a task to tell the agent about the logo'],
+    ['create', 'Open a new task for the taxes'],
+    ['open', 'Open the login task'],
+    ['open', 'Uh, pull up the second one please'],
+    ['open', 'Can you put that one up on my screen'],
+    ['read', 'Show me my open tasks'],
+    ['read', 'Tell me about the login task'],
+    ['update', 'Reopen the login task'],
+    ['other', 'Open a window'],
+    ['other', 'How do I open a bank account?'],
+    ['other', 'Tell me a joke'],
+    ['capabilities', 'So can you actually manage my tasks?'],
+    ['capabilities', 'Can you message my agents?'],
     ['capabilities', 'What can you do?'],
     ['capabilities', 'What MCP tools are available to you?'],
     ['capabilities', 'Can you see my tasks?'],
@@ -42,7 +61,7 @@ describe('untrue replies', () => {
     'I cannot view your current tasks.',
   ])('denial: %s', (text) => expect(isDenial(text)).toBe(true))
 
-  it.each([STANDALONE_CAPABILITIES, 'I cannot start or message a coding agent.', "You can't see the moon by day.", 'You have no tasks.'])(
+  it.each([STANDALONE_CAPABILITIES, STANDALONE_AGENT_REFUSAL, "You can't see the moon by day.", 'You have no tasks.'])(
     'not a denial: %s',
     (text) => expect(isUntrueWithoutTool(text)).toBe(false)
   )

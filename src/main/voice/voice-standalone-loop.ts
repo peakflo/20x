@@ -9,17 +9,24 @@
  * A request about tasks never ends in an answer the model made up: it gets a
  * tool result, a fixed refusal, or a message that it failed.
  *
- * The loop has no handle on the agent manager at all: its only side-effecting
+ * Opening a task and messaging its agent skip the model: rules split the user's
+ * own words into target and message (voice-standalone-target.ts), the target
+ * comes from a lookup, and an unclear one is asked about.
+ *
+ * The loop has no handle on the agent manager: its only side-effecting
  * dependency is `callTool`, and every call goes through the allow-list and the
  * schema check in `voice-standalone-tools.ts` first. Mutating tools stop the
  * loop and keep the existing confirmation card, so a single spoken sentence can
- * change at most one task.
+ * change at most one task. A message is always confirmed, and goes only to an
+ * agent that has worked on the task and is not waiting for an approval.
  */
 
 import type { ToolCallResult } from '../mcp-servers/task-management-core'
 import type { VoiceActionOutcome, VoiceIntentProposal } from '../../shared/voice'
 import {
+  STANDALONE_AGENT_REFUSAL,
   STANDALONE_CAPABILITIES,
+  STANDALONE_MESSAGE_TOOL,
   STANDALONE_SYSTEM_PROMPT,
   alignFilters,
   checkStandaloneToolCall,
@@ -30,21 +37,51 @@ import {
   formatToolResultForSpeech,
   isAgentControlTool,
   parseModelOutput,
+  spokenTitle,
   standaloneToolsForModel,
   tasksInModelView,
   toolCallPrefix,
 } from './voice-standalone-tools'
 import {
+  classifyOther,
   classifyRequest,
   hintsAtChange,
   isUntrueWithoutTool,
+  normaliseRequest,
+  readMessage,
   refersBack,
   wantsDetails,
+  type StandaloneRequestKind,
 } from './voice-standalone-intent'
+import {
+  inTitleOrder,
+  matchTasks,
+  parseOpen,
+  parseTaskRef,
+  searchWords,
+  tidy,
+  type MessageOption,
+  type TaskHit,
+  type TaskRef,
+} from './voice-standalone-target'
+
+/** A question the assistant asked, so that "the second one" answers it. */
+export interface StandaloneQuestion {
+  action: 'open' | 'message'
+  /**
+   * `yes`: the task it offered. `target`: which task. `text`: what to say.
+   * `nothing`: it only did something, but "no, I meant ..." can still correct it.
+   */
+  need: 'yes' | 'target' | 'text' | 'nothing'
+  tasks: TaskHit[]
+  text?: string
+}
 
 export interface StandaloneChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string
+  /** Kept in the history only. The model does not see it. */
+  ask?: StandaloneQuestion
   tool_calls?: Array<{ type: 'function'; function: { name: string; arguments: Record<string, unknown> } }>
 }
 
@@ -74,10 +111,18 @@ export interface StandaloneSpokenReply {
  */
 export type StandaloneGenerate = (request: StandaloneGenerateRequest) => Promise<string | StandaloneSpokenReply>
 
+/**
+ * Whether a message can go to the agent on a task. `none`: no agent ever worked
+ * on it, so a message would start one. `waiting`: it waits for an approval.
+ */
+export type StandaloneAgentState = 'ready' | 'waiting' | 'none'
+
 export interface StandaloneLoopDeps {
   generate: StandaloneGenerate
   /** In-process task-management MCP dispatcher. */
   callTool: (name: string, args: Record<string, unknown>) => Promise<ToolCallResult>
+  /** Read-only. Without it no message can be sent. */
+  agentState?: (taskId: string) => StandaloneAgentState
   /** Mirrors the "create a task without a confirmation" voice setting. */
   quickCreate: () => boolean
   /** Model turns per request. Bounded; defaults to 4. */
@@ -91,9 +136,9 @@ const STANDALONE_HARD_MAX_STEPS = 5
 
 /** `required` value: some tool, the model picks which. */
 const ANY_TOOL = '*'
-const AGENT_REFUSAL = 'I cannot start or message a coding agent.'
 const READ_FAILED = 'I could not check your tasks. Please try again.'
 const CHANGE_FAILED = 'That did not work. Nothing was changed.'
+const NOTHING_SENT = 'Nothing was sent.'
 
 /** One executed step, kept for the outcome and for tests. */
 export interface StandaloneStep {
@@ -150,24 +195,35 @@ export class VoiceStandaloneToolLoop {
       history: [...turn],
       steps: steps.map(publicStep),
     })
-    const remember = (outcome: StandaloneOutcome): StandaloneOutcome => {
+    const remember = (outcome: StandaloneOutcome, ask?: StandaloneQuestion): StandaloneOutcome => {
       if (outcome.status === 'executed' || outcome.status === 'rejected') {
-        outcome.history = [...turn, { role: 'assistant', content: outcome.message }]
+        outcome.history = [...turn, { role: 'assistant', content: outcome.message, ...(ask ? { ask } : {}) }]
       }
       return outcome
     }
 
-    const kind = classifyRequest(transcript)
+    let kind = classifyRequest(transcript)
     event('tools offered', { count: tools.length, request: kind })
     if (kind === 'capabilities') {
       event('direct answer', { afterTool: false })
-      const yesNo = /^\W*(?:do|can|could|are|have)\b/i.test(transcript)
+      const yesNo = /^(?:do|can|could|are|have)\b/.test(normaliseRequest(transcript))
       return remember(this.executed(turnId, `${yesNo ? 'Yes. ' : ''}${STANDALONE_CAPABILITIES}`, steps))
     }
     if (kind === 'agent') {
       event('tool rejected', { reason: 'agent request' })
-      return remember(this.rejected(turnId, 'unrecognized', AGENT_REFUSAL, steps))
+      return remember(this.rejected(turnId, 'unrecognized', STANDALONE_AGENT_REFUSAL, steps))
     }
+
+    const act = new ActRequest(this.deps, turnId, transcript, history, turn, steps, (name, args) => {
+      const check = checkStandaloneToolCall(name, args)
+      if (!check.ok) return Promise.reject(new Error(check.message))
+      return this.execute(check.tool.name, check.arguments, check.tool.prepare)
+    })
+    const acted = await act.run(kind, options.signal)
+    if (options.signal?.aborted) return cancelled()
+    if (acted) return remember(acted.outcome, acted.ask)
+    // "Open" was only a word in some other request.
+    if (kind === 'open') kind = classifyOther(normaliseRequest(transcript))
 
     /** Tasks the model has really seen. No other ID may be changed. */
     const seen = (): Map<string, string> =>
@@ -203,7 +259,7 @@ export class VoiceStandaloneToolLoop {
       let reply: string | StandaloneSpokenReply
       try {
         reply = await this.deps.generate({
-          messages,
+          messages: messages.map(({ ask: _ask, ...message }) => message),
           tools,
           ...(options.speak ? { speak: true } : {}),
           ...(answerOnly ? { answerOnly } : required ? { prefix: toolCallPrefix(required === ANY_TOOL ? undefined : required) } : {}),
@@ -271,6 +327,13 @@ export class VoiceStandaloneToolLoop {
         if (kind === 'other') answerOnly = true
         continue
       }
+      if (tool.byRuleOnly) {
+        // Only the rules open a task or write a message. The model made this up.
+        const failed = failedCall('not asked for', tool.name)
+        if (failed) return failed
+        if (kind === 'other') answerOnly = true
+        continue
+      }
       event('tool called', { tool: tool.name })
 
       const callKey = `${tool.name}:${stableStringify(args)}`
@@ -299,6 +362,7 @@ export class VoiceStandaloneToolLoop {
           transcript,
           source: 'lfm3',
           summary: tool.summarize(args, seen().get(String(args.task_id))),
+          ...(seen().has(String(args.task_id)) ? { target: seen().get(String(args.task_id)) } : {}),
         }
         return { status: 'needs_confirmation', turnId, proposal, reason: 'policy', steps }
       }
@@ -306,10 +370,19 @@ export class VoiceStandaloneToolLoop {
       const done = await this.execute(tool.name, args, tool.prepare)
       steps.push(done)
       // A change ends the request: one spoken sentence changes one thing.
-      if (tool.mutating || done.isError) return remember(this.finish(turnId, steps))
+      if (tool.mutating || done.isError) {
+        if (!done.isError) turn.push(...callAndResult(tool.name, args, done.modelView))
+        return remember(this.finish(turnId, steps))
+      }
 
       const found = tasksInModelView(done.modelView)
-      if (kind === 'other' && !found.length) {
+      const searched = args.title_keywords
+      const unrelated = (): boolean => {
+        if (typeof searched !== 'string') return false
+        const { exact, near } = matchTasks(searched, found, 0.6)
+        return !exact.length && !near.length
+      }
+      if (kind === 'other' && (!found.length || unrelated())) {
         // A general question that only looked like a search ("who wrote …").
         steps.pop()
         messages.splice(0, messages.length, ...base)
@@ -317,14 +390,9 @@ export class VoiceStandaloneToolLoop {
         continue
       }
 
-      const call: StandaloneChatMessage = {
-        role: 'assistant',
-        content: '',
-        tool_calls: [{ type: 'function', function: { name: tool.name, arguments: args } }],
-      }
-      const response: StandaloneChatMessage = { role: 'tool', content: done.modelView }
-      messages.push(call, response)
-      turn.push(call, response)
+      const result = callAndResult(tool.name, args, done.modelView)
+      messages.push(...result)
+      turn.push(...result)
 
       if (kind === 'update') {
         if (!found.length) {
@@ -357,15 +425,35 @@ export class VoiceStandaloneToolLoop {
       this.deps.onEvent?.('tool rejected', { reason: check.reason, tool: loggableTool(proposal.intent.tool) })
       return this.rejected(turnId, 'unrecognized', check.message, [])
     }
+    if (check.tool.name === STANDALONE_MESSAGE_TOOL) {
+      // Things may have changed while the card was open.
+      const refusal = messageRefusal(this.deps, { id: String(check.arguments.task_id), title: proposal.target ?? '' })
+      if (refusal) {
+        this.deps.onEvent?.('tool rejected', { reason: refusal.reason, tool: check.tool.name })
+        const outcome = this.rejected(turnId, 'failed', refusal.message, [])
+        outcome.history = [
+          { role: 'user', content: proposal.transcript },
+          { role: 'assistant', content: clampSpoken(refusal.message), ...(refusal.ask ? { ask: refusal.ask } : {}) },
+        ]
+        return outcome
+      }
+    }
     const done = await this.execute(check.tool.name, check.arguments, check.tool.prepare)
     const outcome = this.finish(turnId, [done])
+    // A message returns no title, and "it" in the next request needs one.
+    const view =
+      check.tool.name === STANDALONE_MESSAGE_TOOL
+        ? JSON.stringify({ id: check.arguments.task_id, title: proposal.target })
+        : done.modelView
     outcome.history = [
       { role: 'user', content: proposal.transcript },
+      ...(done.isError ? [] : callAndResult(check.tool.name, check.arguments, view)),
       { role: 'assistant', content: outcome.status === 'executed' || outcome.status === 'rejected' ? outcome.message : '' },
     ]
     return outcome
   }
 
+  /** Only a new task can skip the card. A message never does. */
   private needsConfirmation(tool: string): boolean {
     if (tool === 'create_task') return !this.deps.quickCreate()
     return true
@@ -422,6 +510,346 @@ export class VoiceStandaloneToolLoop {
     steps: StandaloneStep[]
   ): StandaloneOutcome {
     return { status: 'rejected', turnId, reason, message: clampSpoken(message), steps: steps.map(publicStep) }
+  }
+}
+
+function callAndResult(name: string, args: Record<string, unknown>, view: string): StandaloneChatMessage[] {
+  return [
+    { role: 'assistant', content: '', tool_calls: [{ type: 'function', function: { name, arguments: args } }] },
+    { role: 'tool', content: view },
+  ]
+}
+
+// ── Opening a task, messaging its agent ─────────────────────
+
+interface Acted {
+  outcome: StandaloneOutcome
+  ask?: StandaloneQuestion
+}
+
+type Resolved =
+  | { found: 'one'; task: TaskHit }
+  | { found: 'many' | 'near'; tasks: TaskHit[] }
+  /** `unknown`: nothing was named. `none`: no such task. */
+  | { found: 'none' | 'unknown' | 'error' }
+
+const isReal = (found: Resolved): boolean => found.found === 'one' || found.found === 'many'
+const followsTitle = (ref: TaskRef | null, found: Resolved): boolean =>
+  ref?.kind === 'words' && found.found === 'one' && inTitleOrder(ref.words, found.task.title)
+
+/** Why no message can go to this task now. Checked for the card and again when it is confirmed. */
+function messageRefusal(
+  deps: StandaloneLoopDeps,
+  task: TaskHit
+): { reason: string; message: string; ask?: StandaloneQuestion } | null {
+  const state = deps.agentState?.(task.id) ?? 'none'
+  const on = task.title ? ` on ${spokenTitle(task.title)}` : ''
+  if (state === 'none') {
+    return { reason: 'no agent session', message: `No agent has worked${on} yet, and I cannot start one. ${NOTHING_SENT}` }
+  }
+  if (state === 'waiting') {
+    return {
+      reason: 'waiting for approval',
+      message: `The agent${on} is waiting for your approval, so ${NOTHING_SENT.toLowerCase()} Open the task?`,
+      ask: { action: 'open', need: 'yes', tasks: [task] },
+    }
+  }
+  return null
+}
+
+interface Shown {
+  /** In the order they were named. */
+  tasks: TaskHit[]
+  /** What "it" means, if that is clear. */
+  current: TaskHit | null
+  /** They are from the turn just before. */
+  recent: boolean
+}
+
+/** The tasks the conversation was last about. */
+function shownTasks(history: readonly StandaloneChatMessage[]): Shown | null {
+  const lastUser = history.map((m) => m.role).lastIndexOf('user')
+  for (let i = history.length - 1; i >= 0; i--) {
+    const message = history[i]
+    const recent = i > lastUser
+    if (message.ask?.tasks.length) {
+      const { tasks } = message.ask
+      return { tasks, current: tasks.length === 1 ? tasks[0] : null, recent }
+    }
+    if (message.role !== 'tool') continue
+    const all = tasksInModelView(message.content)
+    if (!all.length) continue
+    if (all.length === 1) return { tasks: all, current: all[0], recent }
+    const reply = history[i + 1]?.role === 'assistant' ? history[i + 1].content : ''
+    const named = all
+      .map((task) => ({ task, at: reply.indexOf(spokenTitle(task.title)) }))
+      .filter(({ at }) => at >= 0)
+      .sort((a, b) => a.at - b.at)
+      .map(({ task }) => task)
+    const keywords = history[i - 1]?.tool_calls?.[0]?.function.arguments.title_keywords
+    const exact = typeof keywords === 'string' ? matchTasks(keywords, all).exact : []
+    const tasks = named.length ? named : all
+    return { tasks, current: exact.length === 1 ? exact[0] : tasks.length === 1 ? tasks[0] : null, recent }
+  }
+  return null
+}
+
+const YES = /^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|right|correct|exactly|please|that one|that's (?:it|the one|right)|do it|go ahead|open it)\b[^?]{0,30}$/i
+const NO = /^(?:no|nope|never ?mind|cancel|forget (?:it|about it)|nothing|neither|none(?: of (?:them|those))?|stop|leave it)(?:[\s,.!]+(?:thanks|thank you|never ?mind|forget it|cancel))*[\s.!]*$/i
+const withoutTalk = (words: string): string =>
+  words
+    .replace(/^(?:(?:no|nope|yes|uh+|um+|well|so|sorry|okay|ok|wait|actually|not that(?: one)?)\b[\s,.]*)+/i, '')
+    .replace(/^(?:(?:it's|i mean(?:t)?|i want(?:ed)?|i'd like|send it|to|for|on|about|the agent on)\s+)+/i, '')
+const PRIORITY_REF = /^(?:the |that )?(critical|urgent|high|medium|low)(?:[- ]priority)? (?:one|task)$/i
+const NAMED_AT_ONCE = 3
+
+/** One "open ..." or "tell the agent ..." request. */
+class ActRequest {
+  private readonly shown: Shown | null
+  private readonly lookups = new Map<string, TaskHit[] | null>()
+
+  constructor(
+    private readonly deps: StandaloneLoopDeps,
+    private readonly turnId: string,
+    private readonly transcript: string,
+    private readonly history: readonly StandaloneChatMessage[],
+    private readonly turn: StandaloneChatMessage[],
+    private readonly steps: StandaloneStep[],
+    private readonly call: (name: string, args: Record<string, unknown>) => Promise<StandaloneStep & { modelView: string }>
+  ) {
+    this.shown = shownTasks(history)
+  }
+
+  /** Null: this is some other request, and the model handles it. */
+  async run(kind: StandaloneRequestKind, signal?: AbortSignal): Promise<Acted | null> {
+    const ask = this.history[this.history.length - 1]?.ask
+    if (ask && kind === 'other') {
+      const answered = await this.answer(ask)
+      if (answered) return answered
+    }
+    if (kind === 'message') return this.runMessage()
+    const open = kind === 'open' || kind === 'update' ? parseOpen(this.transcript) : null
+    if (!open) return null
+    if (!open.ref) return this.say('rejected', 'I can only open tasks.')
+    const found = await this.resolve(open.ref)
+    if (signal?.aborted) return null
+    if (kind === 'update') {
+      // "Open the task Update the docs and mark them done" only sounds like a change.
+      if (found.found === 'one' && open.ref.kind === 'words') return this.open(found.task)
+      this.forget()
+      return null
+    }
+    if (open.bare) {
+      return found.found === 'one'
+        ? this.question(`Did you mean ${spokenTitle(found.task.title)}?`, { action: 'open', need: 'yes', tasks: [found.task] })
+        : this.say('rejected', 'I can only open tasks.')
+    }
+    if (open.loose && found.found !== 'one' && found.found !== 'many' && !(open.pointed && found.found === 'near')) {
+      this.forget()
+      return null
+    }
+    if (found.found !== 'one') return this.unclear('open', found)
+    const opened = await this.open(found.task)
+    if (open.more && opened.outcome.status === 'executed') opened.outcome.message += ' I do one thing at a time.'
+    return opened
+  }
+
+  private async runMessage(): Promise<Acted> {
+    const request = readMessage(this.transcript)
+    if (request?.to === 'mastermind') return this.say('rejected', 'I cannot message Mastermind, only the agent on a task.')
+    if (request?.to !== 'agent') return this.say('rejected', 'I can only message the agent on one task.')
+    // The shortest target that is a task. A longer one counts only if it goes on
+    // as the title does: "... API docs to create a task" is not the target.
+    let best: { option: MessageOption; found: Resolved } | null = null
+    for (const option of [...request.options].reverse()) {
+      const found = await this.resolveOption(option)
+      if (!best || (isReal(found) && (!isReal(best.found) || followsTitle(option.ref, found)))) best = { option, found }
+    }
+    const { option, found } = best!
+    if (found.found !== 'one') return this.unclear('message', found, option.text)
+    return this.message(found.task, option.text)
+  }
+
+  private async resolveOption(option: MessageOption): Promise<Resolved> {
+    const current = this.shown?.recent ? this.shown.current : null
+    if (!option.ref) {
+      if (current) return { found: 'one', task: current }
+      return this.shown?.recent && this.shown.tasks.length > 1 ? { found: 'many', tasks: this.shown.tasks } : { found: 'unknown' }
+    }
+    const found = await this.resolve(option.ref)
+    // "Tell the agent to copy it on the login task" while talking about another task.
+    if (option.inside && current && !(found.found === 'one' && found.task.id === current.id)) {
+      return { found: 'many', tasks: found.found === 'one' ? [current, found.task] : [current] }
+    }
+    return found
+  }
+
+  /** Reads the reply to a question. Null: the user talks about something else. */
+  private async answer(ask: StandaloneQuestion): Promise<Acted | null> {
+    const words = tidy(this.transcript)
+    if (ask.need === 'nothing') return this.correct(ask, words)
+    if (NO.test(words)) return this.say('executed', 'Okay.')
+    const go = (task: TaskHit): Promise<Acted> | Acted => (ask.action === 'open' ? this.open(task) : this.message(task, ask.text ?? ''))
+    if (ask.need === 'text') return /\?$/.test(words) ? null : this.message(ask.tasks[0], words.replace(/^"(.+)"$/, '$1'))
+    if (ask.need === 'yes' && YES.test(words)) return go(ask.tasks[0])
+    const phrase = withoutTalk(words)
+    const ref = parseTaskRef(phrase)
+    if (!ref || ref.kind === 'back') return null
+    if (ref.kind === 'nth' || PRIORITY_REF.test(phrase)) {
+      const found = await this.resolve(ref)
+      return found.found === 'one' ? go(found.task) : this.unclear(ask.action, found, ask.text)
+    }
+    const listed = matchTasks(ref.words, ask.tasks).exact
+    if (listed.length === 1) return go(listed[0])
+    if (listed.length > 1) return this.unclear(ask.action, { found: 'many', tasks: listed }, ask.text)
+    // Only words that name a task: a question is not an answer.
+    if (!/^(?:the|my|that)\b[^?]*\b(?:task|ticket|one)[\s.!]*$/i.test(phrase)) return null
+    const found = await this.resolve(ref)
+    return found.found === 'one' ? go(found.task) : this.unclear(ask.action, found, ask.text)
+  }
+
+  /** "No, I meant the email one": the same request for another task. */
+  private async correct(ask: StandaloneQuestion, words: string): Promise<Acted | null> {
+    if (!/^(?:no|nope|wait|sorry|actually|not that|i mean(?:t)?)\b/i.test(words) || /\?$/.test(words)) return null
+    const ref = parseTaskRef(withoutTalk(words).replace(/\bother\s+/i, ''))
+    if (ref?.kind !== 'words') return null
+    const found = await this.resolve({ ...ref, listed: false })
+    const others = 'tasks' in found ? found.tasks.filter((task) => task.id !== ask.tasks[0]?.id) : []
+    const task = found.found === 'one' ? found.task : found.found === 'many' && others.length === 1 ? others[0] : null
+    if (task) return ask.action === 'open' ? this.open(task) : this.message(task, ask.text ?? '')
+    if (found.found === 'many' || found.found === 'near') return this.unclear(ask.action, found, ask.text)
+    this.forget()
+    return null
+  }
+
+  private async resolve(ref: TaskRef): Promise<Resolved> {
+    const shown = this.shown
+    if (ref.kind === 'back') {
+      if (shown?.current) return { found: 'one', task: shown.current }
+      return shown ? { found: 'many', tasks: shown.tasks } : { found: 'unknown' }
+    }
+    if (ref.kind === 'nth') {
+      const task = shown && (ref.n > 0 ? shown.tasks[ref.n - 1] : shown.tasks[Math.min(shown.tasks.length, NAMED_AT_ONCE) - 1])
+      if (task) return { found: 'one', task }
+      return shown ? { found: 'many', tasks: shown.tasks } : { found: 'unknown' }
+    }
+    if (shown) {
+      const priority = PRIORITY_REF.exec(ref.words)?.[1].replace('urgent', 'critical')
+      const listed = priority
+        ? shown.tasks.filter((task) => task.priority === priority)
+        : ref.listed
+          ? matchTasks(ref.words, shown.tasks).exact
+          : []
+      if (listed.length === 1) return { found: 'one', task: listed[0] }
+      if (listed.length > 1) return { found: 'many', tasks: listed }
+    }
+    const tasks = await this.lookup(searchWords(ref.words))
+    if (!tasks) return { found: 'error' }
+    const { exact, near } = matchTasks(ref.words, tasks)
+    if (exact.length === 1) return { found: 'one', task: exact[0] }
+    if (exact.length > 1) return { found: 'many', tasks: exact }
+    return near.length ? { found: 'near', tasks: near } : { found: 'none' }
+  }
+
+  private async lookup(keywords: string): Promise<TaskHit[] | null> {
+    const known = this.lookups.get(keywords)
+    if (known !== undefined) return known
+    this.deps.onEvent?.('tool called', { tool: 'find_similar_tasks' })
+    const done = await this.call('find_similar_tasks', { title_keywords: keywords, limit: 25 })
+    const tasks = done.isError ? null : (tasksInModelView(done.modelView) as TaskHit[])
+    this.steps.push(done)
+    this.lookups.set(keywords, tasks)
+    return tasks
+  }
+
+  /** The lookup led nowhere, so the model starts with a clean turn. */
+  private forget(): void {
+    this.steps.length = 0
+  }
+
+  async open(task: TaskHit): Promise<Acted> {
+    this.deps.onEvent?.('tool called', { tool: 'open_task' })
+    const args = { task_id: task.id }
+    const done = await this.call('open_task', args)
+    this.steps.push(done)
+    if (done.isError) return this.say('rejected', done.spoken)
+    this.turn.push(...callAndResult('open_task', args, done.modelView))
+    return { ...this.say('executed', done.spoken, task.id), ask: { action: 'open', need: 'nothing', tasks: [task] } }
+  }
+
+  /** The card for one message, or why there is none. Nothing is sent here. */
+  message(task: TaskHit, text: string): Acted {
+    const refusal = messageRefusal(this.deps, task)
+    if (refusal) {
+      this.deps.onEvent?.('tool rejected', { reason: refusal.reason, tool: STANDALONE_MESSAGE_TOOL })
+      return refusal.ask ? this.question(refusal.message, refusal.ask, 'rejected') : this.say('rejected', refusal.message)
+    }
+    if (!text) {
+      return this.question(`What should I tell the agent on ${spokenTitle(task.title)}?`, { action: 'message', need: 'text', tasks: [task] })
+    }
+    const check = checkStandaloneToolCall(STANDALONE_MESSAGE_TOOL, { task_id: task.id, text })
+    if (!check.ok) return this.say('rejected', check.message)
+    this.deps.onEvent?.('tool called', { tool: STANDALONE_MESSAGE_TOOL })
+    return {
+      outcome: {
+        status: 'needs_confirmation',
+        turnId: this.turnId,
+        proposal: {
+          intent: { type: 'lfm3_tool', tool: STANDALONE_MESSAGE_TOOL, arguments: check.arguments },
+          confidence: 1,
+          transcript: this.transcript,
+          source: 'lfm3',
+          summary: check.tool.summarize(check.arguments, task.title),
+          target: task.title,
+        },
+        reason: 'policy',
+        steps: this.steps.map(publicStep),
+      },
+    }
+  }
+
+  /** Not exactly one task: ask, or say that there is none. */
+  private unclear(action: 'open' | 'message', found: Resolved, text?: string): Acted {
+    const sent = action === 'message' ? ` ${NOTHING_SENT}` : ''
+    const ask = (need: 'yes' | 'target', tasks: TaskHit[]): StandaloneQuestion => ({ action, need, tasks, ...(text ? { text } : {}) })
+    switch (found.found) {
+      case 'many':
+      case 'near': {
+        const tasks = found.tasks.slice(0, 10)
+        if (tasks.length === 1) return this.question(`Did you mean ${spokenTitle(tasks[0].title)}?`, ask('yes', tasks))
+        const names = tasks.slice(0, NAMED_AT_ONCE).map((task) =>
+          tasks.some((other) => other !== task && other.title === task.title) && task.status
+            ? `${spokenTitle(task.title)}, ${task.status.replace(/_/g, ' ')}`
+            : spokenTitle(task.title)
+        )
+        const lead = tasks.length > NAMED_AT_ONCE ? 'Several tasks match. ' : ''
+        return this.question(`${lead}Which one: ${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}?`, ask('target', tasks))
+      }
+      case 'unknown':
+        return this.question('Which task do you mean?', ask('target', []))
+      case 'error':
+        return this.say('rejected', READ_FAILED)
+      default:
+        return this.say('rejected', `I could not find that task.${sent}`)
+    }
+  }
+
+  private question(message: string, ask: StandaloneQuestion, status: 'executed' | 'rejected' = 'executed'): Acted {
+    // The model may hear about these tasks next ("mark the second one as done").
+    const lookup = this.steps[this.steps.length - 1]
+    if (lookup && ask.tasks.length) this.turn.push(...callAndResult(lookup.tool, lookup.arguments, JSON.stringify(ask.tasks)))
+    return { ...this.say(status, message), ask }
+  }
+
+  private say(status: 'executed' | 'rejected', message: string, taskId?: string): Acted {
+    const steps = this.steps.map(publicStep)
+    const text = clampSpoken(message)
+    return {
+      outcome:
+        status === 'executed'
+          ? { status, turnId: this.turnId, intent: 'lfm3_tool', message: text, ...(taskId ? { taskId } : {}), steps }
+          : { status, turnId: this.turnId, reason: 'failed', message: text, steps },
+    }
   }
 }
 

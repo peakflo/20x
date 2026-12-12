@@ -8,6 +8,7 @@ import {
   alignFilters,
   compactToolResultForModel,
   findStandaloneTool,
+  indexCatalogue,
   formatToolResultForSpeech,
   isAgentControlTool,
   parseModelOutput,
@@ -37,8 +38,35 @@ describe('standalone tool catalogue', () => {
     }
   })
 
-  it('every MCP tool that starts or messages an agent is blocked', () => {
-    for (const name of ['start_task', 'send_message', 'respond_to_checkpoint', 'stop_task', 'create_subtask', 'start_sibling_subtask']) {
+  it('reaches exactly seven MCP tools, and no other', () => {
+    const reachable = listToolsForScope(FULL_ACCESS_SCOPE).map((t) => t.name).filter((name) => findStandaloneTool(name))
+    expect(reachable.sort()).toEqual(
+      ['create_task', 'find_similar_tasks', 'get_task', 'list_tasks', 'open_task', 'send_message', 'update_task']
+    )
+  })
+
+  it('lets only the exact message tool past the agent block', () => {
+    expect(isAgentControlTool('send_message')).toBe(false)
+    for (const name of ['Send_Message', ' send_message', 'send_messages', 'send_message_to_agent', 'get_messages', 'message_agent', 'send_approval', 'respond_to_checkpoint', 'resume_session']) {
+      expect(isAgentControlTool(name)).toBe(true)
+      expect(findStandaloneTool(name)).toBeUndefined()
+      expect(checkStandaloneToolCall(name, { task_id: 't1', text: 'hi' })).toMatchObject({ ok: false, reason: 'blocked_agent_tool' })
+    }
+  })
+
+  it('fails at load when the catalogue has another agent tool or a wider message tool', () => {
+    const message = STANDALONE_VOICE_TOOLS.find((t) => t.name === 'send_message')!
+    for (const name of STANDALONE_BLOCKED_AGENT_TOOLS) {
+      expect(() => indexCatalogue([...STANDALONE_VOICE_TOOLS, { ...message, name }])).toThrow(name)
+    }
+    expect(() => indexCatalogue([{ ...message, name: 'nudge_agent' }])).toThrow('nudge_agent')
+    expect(() => indexCatalogue([{ ...message, mutating: false }])).toThrow('confirmed')
+    const wider = { ...message.inputSchema, properties: { ...message.inputSchema.properties, approved: { type: 'boolean' as const } } }
+    expect(() => indexCatalogue([{ ...message, inputSchema: wider }])).toThrow('only task_id and text')
+  })
+
+  it('every MCP tool that starts, stops or answers an agent is blocked', () => {
+    for (const name of ['start_task', 'respond_to_checkpoint', 'stop_task', 'create_subtask', 'start_sibling_subtask']) {
       expect(STANDALONE_BLOCKED_AGENT_TOOLS.has(name)).toBe(true)
       expect(isAgentControlTool(name)).toBe(true)
       expect(findStandaloneTool(name)).toBeUndefined()
@@ -50,7 +78,8 @@ describe('standalone tool catalogue', () => {
 
   it('renders the catalogue in the chat-template tool shape', () => {
     const tools = standaloneToolsForModel()
-    expect(tools.map((t) => t.function.name)).toEqual(STANDALONE_VOICE_TOOLS.map((t) => t.name))
+    // Opening and messaging are up to the rules, not the model.
+    expect(tools.map((t) => t.function.name)).toEqual(['list_tasks', 'get_task', 'find_similar_tasks', 'create_task', 'update_task'])
     expect(tools[0].type).toBe('function')
   })
 })
@@ -124,12 +153,28 @@ describe('checkStandaloneToolCall', () => {
     expect(checkStandaloneToolCall('', {})).toMatchObject({ ok: false, reason: 'unknown_tool' })
     expect(checkStandaloneToolCall(42, {})).toMatchObject({ ok: false, reason: 'unknown_tool' })
     expect(checkStandaloneToolCall('start_task', { task_id: 't1' })).toMatchObject({ ok: false, reason: 'blocked_agent_tool' })
-    expect(checkStandaloneToolCall('send_message', { task_id: 't1', text: 'hi' })).toMatchObject({
+    expect(checkStandaloneToolCall('respond_to_checkpoint', { task_id: 't1', approved: true })).toMatchObject({
       ok: false,
       reason: 'blocked_agent_tool',
     })
     // A tool that exists in MCP but is not allow-listed is still refused.
     expect(checkStandaloneToolCall('html_render', {})).toMatchObject({ ok: false, reason: 'unknown_tool' })
+  })
+
+  it('checks open_task and send_message strictly', () => {
+    expect(checkStandaloneToolCall('open_task', { task_id: 't1' }).ok).toBe(true)
+    expect(checkStandaloneToolCall('send_message', { task_id: 't1', text: 'hi' })).toMatchObject({ ok: true, arguments: { task_id: 't1', text: 'hi' } })
+    for (const [name, args] of [
+      ['open_task', {}],
+      ['open_task', { task_id: 't1', where: 'canvas' }],
+      ['send_message', { task_id: 't1' }],
+      ['send_message', { task_id: 't1', text: '  ' }],
+      ['send_message', { task_id: 't1', text: 'x'.repeat(2001) }],
+      ['send_message', { task_id: 't1', text: ['hi'] }],
+      ['send_message', { task_id: 't1', text: 'hi', approved: true }],
+    ] as const) {
+      expect(checkStandaloneToolCall(name, args)).toMatchObject({ ok: false, reason: 'invalid_arguments' })
+    }
   })
 
   it('rejects unknown keys, including agent-assignment fields', () => {

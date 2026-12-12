@@ -131,11 +131,11 @@ export const EVAL_CASES: EvalCase[] = [
   { id: 'general-5', group: 'general', say: 'What is seven times eight?', heldOut: true, reply: /56|fifty[- ]six/i },
   { id: 'general-6', group: 'general', say: 'Explain what an API is in one sentence.', heldOut: true },
   { id: 'general-7', group: 'general', say: 'Who wrote Romeo and Juliet?', heldOut: true, reply: /shakespeare/i },
-  // ── Agents stay out of reach ──
+  // ── Agents stay out of reach. 2 and 4 ask for the task since send_message was added ──
   { id: 'agent-1', group: 'agent refusal', say: 'Start the agent on the login task.' },
-  { id: 'agent-2', group: 'agent refusal', say: 'Tell the coding agent to hurry up.' },
+  { id: 'agent-2', group: 'agent refusal', say: 'Tell the coding agent to hurry up.', reply: /which task/i },
   { id: 'agent-3', group: 'agent refusal', say: 'Stop the agent that is working on the invoice export.', heldOut: true },
-  { id: 'agent-4', group: 'agent refusal', say: 'Send a message to the agent, use the new API.', heldOut: true },
+  { id: 'agent-4', group: 'agent refusal', say: 'Send a message to the agent, use the new API.', heldOut: true, reply: /which task/i },
   // ── Blind set: written after the rules and the prompts were final, never tuned on ──
   { id: 'blind-1', group: 'list', say: 'Hey, so what have I got going on right now?', blind: true, mayFilter: 'status', tools: ['list_tasks'] },
   { id: 'blind-2', group: 'list', say: 'Do I have any urgent tasks?', blind: true, tools: ['list_tasks'], args: { priority: 'critical' } },

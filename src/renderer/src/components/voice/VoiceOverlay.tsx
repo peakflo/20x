@@ -103,6 +103,10 @@ export function VoiceOverlay() {
     (chatSession || speaking || listening || transcribing || working || Date.now() - chatUpdatedAt < CHAT_VISIBLE_MS)
   if (!showBubble && !confirmation && !result && !showChat) return null
 
+  // The exact words that will be sent, read from the call itself.
+  const call = confirmation?.proposal.intent
+  const outgoing = call?.type === 'lfm3_tool' && call.tool === 'send_message' ? String(call.arguments.text) : null
+
   return (
     <div
       className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex flex-col items-center gap-2 px-4"
@@ -167,7 +171,15 @@ export function VoiceOverlay() {
           <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-yellow-500" />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-foreground">{confirmation.proposal.summary}</p>
+              <p className="break-words text-sm font-medium text-foreground">{confirmation.proposal.summary}</p>
+              {outgoing !== null && (
+                <p
+                  className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-muted px-3 py-2 text-sm text-foreground"
+                  data-testid="voice-confirm-message"
+                >
+                  {outgoing}
+                </p>
+              )}
               <p className="mt-1 text-xs text-muted-foreground">
                 Heard: “{confirmation.proposal.transcript}” · {reasonText(confirmation.reason)}
               </p>
@@ -199,7 +211,7 @@ export function VoiceOverlay() {
                 <div className="mt-3 flex items-center gap-2">
                   <Button size="sm" onClick={() => void confirm()} data-testid="voice-confirm-yes">
                     <Check className="mr-1.5 h-3.5 w-3.5" />
-                    Confirm
+                    {outgoing !== null ? 'Send' : 'Confirm'}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => void dismiss()}>
                     <X className="mr-1.5 h-3.5 w-3.5" />

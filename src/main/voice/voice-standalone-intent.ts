@@ -8,11 +8,17 @@
  * Anything the rules do not know is `other`: the model decides, as before.
  */
 
+import { parseMessage, parseOpen, stripLead, type MessageRequest } from './voice-standalone-target'
+
 export type StandaloneRequestKind =
   /** Asks what this assistant can do or reach. Answered from the tool list. */
   | 'capabilities'
-  /** Wants to start, stop or message a coding agent. Refused. */
+  /** Wants to start, stop or approve a coding agent. Refused. */
   | 'agent'
+  /** Has something to tell the agent on a task. Always confirmed on screen. */
+  | 'message'
+  /** Wants to see one task in the app. */
+  | 'open'
   | 'create'
   | 'update'
   | 'read'
@@ -42,6 +48,9 @@ const UPDATE = [
 
 const AGENT = String.raw`(?:(?:coding |ai )?agents?|claude(?: code)?|codex|opencode|sessions?)`
 const AGENT_ORDER = [
+  // "Have Claude begin with the dark mode task", "give it to the agent".
+  new RegExp(`${ORDER}(?:have|get|let|put)\\s+(?:(?:the|my|an?)\\s+)?${AGENT}\\s+(?:to|on|start|begin|work|going|run|do|handle|take|look|continue|fix|pick|finish)\\b`),
+  new RegExp(`${ORDER}(?:give|hand|delegate)\\b(?!\\s+me\\b)[^.?!]{0,80}\\bto\\s+(?:(?:the|my|an?)\\s+)?${AGENT}\\b`),
   new RegExp(`${ORDER}(?:start|stop|run|pause|resume|launch|restart|kick off|cancel|interrupt|approve|ping|message|assign|notify|tell|ask|send)\\b(?!\\s+me\\b)[^.?!]{0,80}\\b${AGENT}\\b`),
   // "Start the login task" is an agent run too. "Start a new task" is not.
   new RegExp(`${ORDER}(?:start|run|launch|resume|pause|stop|kick off)\\s+(?:working on\\s+)?(?:the|this|that|my|these|those)\\b[^.?!,]{0,60}\\b${TASK}\\b`),
@@ -63,15 +72,13 @@ const CAPABILITIES = [
   /\bwhat are you (?:able to|capable of)\b/,
   /\b(?:your|you|available|use|have|access|connected|see)\b[^.]{0,40}\b(?:tools?|m\.?\s?c\.?\s?p\.?|capabilities)(?:\b|\s|$)/,
   /\b(?:tools?|m\.?\s?c\.?\s?p\.?)\b[^.]{0,40}\b(?:you|your|available|work(?:ing)?|access)\b/,
+  new RegExp(`\\b(?:can|could|do|are) you\\b[^.]{0,25}\\b(?:manag\\w+|handle|control|organi[sz]e|help (?:me )?with|work with|open|message|contact|talk to|reach|send messages? to)\\s+(?:with\\s+)?(?:(?:my|the|all|any|coding|20x) )*(?:tasks|to-?dos|tickets|agents?)\\s*[.?]?$`),
   new RegExp(`\\b(?:do|can|are|have|don't|can't) you\\b[^.]{0,30}\\b(?:access|see|read|reach|view)\\b[^.]{0,20}\\b(?:my ${TASK}|the ${TASK}|${TASK}|20x|twenty ?x|my data|my work)\\s*[.?]?$`),
 ]
 
-/** Talk that can come before the request itself. */
-const LEAD = /^(?:(?:uh+|um+|er+|hmm+|ok(?:ay)?|so|well|hey|hi|hello|yes|yeah|yep|no|nope|great|nice|cool|thanks|thank you|right|alright|sorry|wait|stop|now|and|but|then|please|lfm|yes you can)\b[\s,.!-]*)+/
-
 export function normaliseRequest(text: string): string {
   const clean = text.toLowerCase().replace(/[’‘]/g, "'").replace(/[“”"]/g, '').replace(/\s+/g, ' ').trim()
-  const rest = clean.replace(LEAD, '')
+  const rest = stripLead(clean)
   // "Stop the agent" begins with a word that is usually only talk.
   return /^(?:the|that|this|my|all|working)\b/.test(rest) && /\bstop\s+(?:the|that|this|my|all|working)\b/.test(clean) ? `stop ${rest}` : rest || clean
 }
@@ -80,6 +87,27 @@ const matches = (patterns: RegExp[], text: string): boolean => patterns.some((pa
 
 export function classifyRequest(transcript: string): StandaloneRequestKind {
   const text = normaliseRequest(transcript)
+  // Who speaks first wins: "tell the agent on X: create a task" is a message,
+  // "create a task to tell the agent" is not.
+  const message = readMessage(transcript)
+  if (message && message.to !== 'start') {
+    // "Can you message my agents?" asks what it can do.
+    return message.to === 'other' && matches(CAPABILITIES, text) ? 'capabilities' : 'message'
+  }
+  if (message) return 'agent'
+  const kind = classifyOther(text)
+  const open = parseOpen(transcript)
+  if (!open) return kind
+  if (kind === 'update') return open.onScreen ? 'open' : kind
+  return kind === 'other' || (kind === 'read' && !open.loose) ? 'open' : kind
+}
+
+export function readMessage(transcript: string): MessageRequest | null {
+  return parseMessage(transcript, (before) => classifyOther(normaliseRequest(before)) === 'other')
+}
+
+/** The kinds that are not about opening a task or messaging its agent. */
+export function classifyOther(text: string): StandaloneRequestKind {
   if (matches(CREATE, text)) return 'create'
   if (matches(AGENT_ORDER, text)) return 'agent'
   if (matches(UPDATE, text)) return 'update'
@@ -115,7 +143,7 @@ const DENIALS = [
   new RegExp(`\\b${NEG}\\b[^.!?]{0,60}\\b(?:access|tools?|mcp|real[- ]time)\\b`, 'i'),
   new RegExp(`\\b${NEG}\\b[^.!?]{0,40}\\b(?:see|view|check|read|retrieve|look at|list|create|update|manage)\\b[^.!?]{0,30}\\b(?:your (?:\\w+ )?(?:${TASK}|data|work|list)|20x|the ${TASK}|${TASK})\\b`, 'i'),
 ]
-const CLAIMS = /\b(?:i(?:'ve| have)(?: just| now| already)?|i just) (?:added|created|updated|marked|changed|set|moved|closed|renamed|completed|deleted|started|stopped|sent)\b/i
+const CLAIMS = /\b(?:i(?:'ve| have)(?: just| now| already)?|i just) (?:added|created|updated|marked|changed|set|moved|closed|renamed|completed|deleted|started|stopped|sent|opened|messaged|told|asked|notified|informed)\b/i
 
 /** A reply, given without a tool, that says the tasks cannot be reached. */
 export function isDenial(reply: string): boolean {

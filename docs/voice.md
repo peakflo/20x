@@ -168,6 +168,15 @@ click on the microphone sends at once.
 - Direct tool calls add `tools offered` (count and request kind), `tool called`
   (name), `tool rejected` (reason), `tool result` (ok or error) and
   `direct answer`. Never arguments or reply text.
+- "Open the dark mode task" shows a task. "Tell the agent on the dark mode task
+  to add tests" sends a message. Rules in `voice-standalone-target.ts` split the
+  words into target and text; the model does not choose either. If not exactly
+  one task matches, LFM3 asks.
+- A message always shows a card with the target and the exact text, whatever the
+  settings. It goes only to an agent that has already worked on the task. It
+  wakes a stopped one, and so can move a completed task back to in progress. It
+  is refused while the agent waits for an approval. Mastermind has no task, so
+  it cannot be messaged.
 - `voice-lfm3-tools.eval.test.ts` runs spoken-style requests through the real
   model. It is skipped unless `VOICE_LFM3_EVAL=1`; the file lists the variables.
 

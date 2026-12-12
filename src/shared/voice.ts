@@ -163,6 +163,8 @@ export interface VoiceIntentProposal {
   source: 'deterministic' | 'classifier' | 'lfm3'
   /** One short line shown on the confirmation card. */
   summary: string
+  /** Title of the task an LFM3 tool call is about. */
+  target?: string
 }
 
 export const VOICE_CONFIRM_CONFIDENCE = 0.8
@@ -391,7 +393,7 @@ export const VOICE_SETTING_KEYS = {
   /**
    * Push-to-talk commands are handled by the local LFM3 model, which calls the
    * allow-listed task-management MCP tools directly. No coding-agent session is
-   * started, messaged or required.
+   * started or required. A message to one is sent only from its card.
    *
    * An opt-out: it is on whenever LFM3 Audio is the active speech model, unless
    * the user stored 'false'. See `isVoiceStandaloneActive`.

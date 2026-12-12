@@ -83,7 +83,7 @@ export class VoiceChatMemory {
     const turn = this.turns.find((t) => t.id === id)
     const last = turn?.messages[turn.messages.length - 1]
     if (!turn || last?.role !== 'assistant') return
-    this.setTurn(id, [...turn.messages.slice(0, -1), { role: 'assistant', content }])
+    this.setTurn(id, [...turn.messages.slice(0, -1), { ...last, content }])
   }
 
   dropTurn(id: number): void {

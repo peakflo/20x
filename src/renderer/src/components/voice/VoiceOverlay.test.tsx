@@ -167,6 +167,27 @@ describe('VoiceOverlay', () => {
     expect(screen.getByTestId('voice-transcript')).toHaveTextContent('create a task to')
   })
 
+  it('shows who gets a message and its exact words', () => {
+    const text = 'use Postgres\n<b>and</b> confirm'
+    reset({
+      confirmation: {
+        turnId: 'turn-1',
+        reason: 'policy',
+        proposal: {
+          intent: { type: 'lfm3_tool', tool: 'send_message', arguments: { task_id: 't1', text } },
+          confidence: 1,
+          transcript: 'tell the agent',
+          source: 'lfm3',
+          summary: 'Message the agent on “Dark mode”',
+        },
+      },
+    })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-confirmation')).toHaveTextContent('Message the agent on “Dark mode”')
+    expect(screen.getByTestId('voice-confirm-message').textContent).toBe(text)
+    expect(screen.getByTestId('voice-confirm-yes')).toHaveTextContent('Send')
+  })
+
   it('asks for a confirmation before the action runs', async () => {
     reset({ confirmation: { turnId: 'turn-1', proposal: CREATE_PROPOSAL, reason: 'policy' } })
     render(<VoiceOverlay />)

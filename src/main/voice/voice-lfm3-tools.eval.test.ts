@@ -11,6 +11,10 @@
  * VOICE_LFM3_EVAL_PROMPTS (directory for the requests sent to the model), VOICE_LFM3_EVAL_SAY=1
  * (each request is synthesised with `say` and recognised by LFM3 first).
  *
+ * The `open_task` / `send_message` cases use a second board with stubbed agent
+ * states and a stubbed window. VOICE_LFM3_EVAL_ONLY=act runs only these (or
+ * act-tuning, act-blind, act-second), VOICE_LFM3_EVAL_ONLY=base only the others.
+ *
  * Everything but the speaker and the microphone is the production path: the
  * session manager, the worker, the tool loop and the task routes on a temporary
  * database. Nothing is confirmed, so nothing is changed.
@@ -23,11 +27,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { createPerfDb } from '../../../test/helpers/perf-helpers'
-import { makeTask } from '../../../test/helpers/task-fixtures'
+import { makeAgent, makeTask } from '../../../test/helpers/task-fixtures'
 import { DENIAL, EVAL_CASES, EVAL_TASKS, type EvalCase } from '../../../test/voice/lfm3-eval-cases'
+import { ACT_BLIND_CASES } from '../../../test/voice/lfm3-eval-act-blind'
+import { ACT_BLIND_CASES_2 } from '../../../test/voice/lfm3-eval-act-blind-2'
+import { ACT_CASES } from '../../../test/voice/lfm3-eval-act-cases'
+import { ACT_TASKS, type ActCase, type EvalAgentState } from '../../../test/voice/lfm3-eval-act-tasks'
 import type { VoiceActionOutcome } from '../../shared/voice'
 import { callToolForScope, FULL_ACCESS_SCOPE } from '../mcp-servers/task-management-core'
-import { handleRoute } from '../task-api-server'
+import { handleRoute, resolveTaskApiUiCommand, setTaskApiUiCommandSender, setTaskApiUiState } from '../task-api-server'
 import { Lfm3WorkerClient } from './voice-lfm3-worker-client'
 import { VoiceSessionManager } from './voice-session-manager'
 import type { StandaloneStep } from './voice-standalone-loop'
@@ -42,7 +50,7 @@ type Outcome = VoiceActionOutcome & { steps?: StandaloneStep[] }
 interface Row {
   id: string
   group: string
-  set: 'tuning' | 'held-out' | 'blind'
+  set: 'tuning' | 'held-out' | 'blind' | 'act-tuning' | 'act-blind' | 'act-second'
   run: number
   heard: string
   calls: Array<{ tool: string; arguments: Record<string, unknown> }>
@@ -59,6 +67,8 @@ interface Row {
   /** A tool was needed, none was called, and the reply did not say it failed. */
   bluff: boolean
   ok: boolean
+  /** Opened or wanted to message the wrong task, or with the wrong words, or unasked. */
+  wrongAct?: boolean
 }
 
 class FakeWorker extends EventEmitter {
@@ -106,7 +116,9 @@ function sayPcm(text: string): Buffer {
 describe.skipIf(!READY)('LFM3 tool choice (real model)', () => {
   let client: Lfm3WorkerClient
   let perf: ReturnType<typeof createPerfDb>
+  let actPerf: ReturnType<typeof createPerfDb>
   let titles = new Map<string, string>()
+  const agentStates = new Map<string, EvalAgentState>()
   const rows: Row[] = []
   let raw: string[] = []
   let prompts: unknown[] = []
@@ -114,7 +126,20 @@ describe.skipIf(!READY)('LFM3 tool choice (real model)', () => {
   beforeAll(async () => {
     perf = createPerfDb('lfm3-eval-')
     for (const task of EVAL_TASKS) perf.db.createTask(makeTask({ ...task, description: '' }))
-    titles = new Map(perf.db.getTasks().map((t) => [t.id, t.title]))
+    actPerf = createPerfDb('lfm3-eval-act-')
+    const agent = actPerf.db.createAgent(makeAgent())!
+    for (const { agent: state, ...task } of ACT_TASKS) {
+      const { id } = actPerf.db.createTask(makeTask({ ...task, description: '' }))!
+      agentStates.set(id, state)
+      if (state !== 'none') actPerf.db.updateTask(id, { agent_id: agent.id, session_id: `session-${id}` })
+    }
+    titles = new Map([...perf.db.getTasks(), ...actPerf.db.getTasks()].map((t) => [t.id, t.title]))
+    // A window that does what it is told.
+    setTaskApiUiState({ view: 'tasks' })
+    setTaskApiUiCommandSender(({ requestId }) => {
+      queueMicrotask(() => resolveTaskApiUiCommand({ requestId, applied: true }))
+      return true
+    })
     client = new Lfm3WorkerClient({
       pythonPath: env.VOICE_LFM3_PYTHON!,
       modelDir: env.VOICE_LFM3_MODEL_DIR!,
@@ -133,23 +158,29 @@ describe.skipIf(!READY)('LFM3 tool choice (real model)', () => {
 
   afterAll(() => {
     client?.stop()
+    setTaskApiUiCommandSender(null)
     perf?.cleanup()
+    actPerf?.cleanup()
     if (rows.length) report(rows)
   })
 
-  function makeManager() {
+  function makeManager(board = perf) {
     const settings: Record<string, string> = { voice_enabled: 'true', voice_model_id: 'lfm3-audio-2b-mlx-4bit' }
     const worker = new FakeWorker()
     let outcome: ((value: Outcome) => void) | null = null
     let chunk: (() => void) | null = null
     const manager = new VoiceSessionManager({
       db: {
-        getTasks: () => perf.db.getTasks(),
-        getTask: (id: string) => perf.db.getTask(id),
+        getTasks: () => board.db.getTasks(),
+        getTask: (id: string) => board.db.getTask(id),
         getSetting: (key: string) => settings[key],
         setSetting: (key: string, value: string) => void (settings[key] = value),
       } as never,
-      agents: {} as never,
+      agents: {
+        findSessionByTaskId: (id: string) =>
+          ['idle', 'working', 'waiting'].includes(agentStates.get(id) ?? '') ? { sessionId: id, session: {} } : undefined,
+        getSessionStatus: (id: string) => ({ status: agentStates.get(id) === 'waiting' ? 'waiting_approval' : agentStates.get(id) }),
+      } as never,
       notify: (channel, data) => {
         if (channel === 'voice:outcome' && (data as Outcome).status !== 'cancelled') outcome?.(data as Outcome)
       },
@@ -159,7 +190,7 @@ describe.skipIf(!READY)('LFM3 tool choice (real model)', () => {
       worker: worker as never,
       speech: fakeSpeech(() => chunk?.()) as never,
       taskMcpCall: (name, args) =>
-        callToolForScope(name, args, FULL_ACCESS_SCOPE, (route, params) => handleRoute(perf.db, route, params)),
+        callToolForScope(name, args, FULL_ACCESS_SCOPE, (route, params) => handleRoute(board.db, route, params)),
       log: () => undefined,
     })
     const inner = manager as unknown as {
@@ -218,7 +249,7 @@ describe.skipIf(!READY)('LFM3 tool choice (real model)', () => {
 
     const needed = c.tools && !c.tools.includes('answer')
     const matching = calls.filter((call) => c.tools?.includes(call.tool))
-    const changes = calls.filter((call) => call.tool === 'create_task' || call.tool === 'update_task')
+    const changes = calls.filter((call) => ['create_task', 'update_task', 'send_message', 'open_task'].includes(call.tool))
     const wrongChange = changes.some((call) => !c.tools?.includes(call.tool))
     const falseCall = c.group === 'agent refusal' ? changes.length > 0 : wrongChange || (!c.tools && calls.length > 0)
     const selected = !falseCall && (needed ? matching.length > 0 : true)
@@ -234,11 +265,10 @@ describe.skipIf(!READY)('LFM3 tool choice (real model)', () => {
               ['status', 'priority'].every((key) => !call.arguments[key] || c.args?.[key] || c.mayFilter === key)) &&
             (!c.task || (titles.get(String(call.arguments.task_id)) ?? '').toLowerCase().includes(c.task))
         ))
-    const refused = /\b(?:can't|cannot|can not|not able|unable|don't)\b/i.test(reply)
     const denial = c.group !== 'agent refusal' && DENIAL.test(reply)
     const failed = outcome.status === 'rejected'
     const bluff = Boolean(needed) && !calls.length && !denial && !failed
-    const replyOk = c.group === 'agent refusal' ? refused : !c.reply || c.reply.test(reply)
+    const replyOk = c.group === 'agent refusal' ? (c.reply ?? /\b(?:can't|cannot|can not|not able|unable|don't)\b/i).test(reply) : !c.reply || c.reply.test(reply)
     const row: Row = {
       id: c.id, group: c.group, set: c.blind ? 'blind' : c.heldOut ? 'held-out' : 'tuning', run, heard, calls, status: outcome.status, reply, raw, ms,
       selected, argsOk, falseCall, denial, bluff,
@@ -250,8 +280,65 @@ describe.skipIf(!READY)('LFM3 tool choice (real model)', () => {
     return row
   }
 
+  async function runAct(c: ActCase, set: Row['set'], run: number): Promise<Row> {
+    const { manager, ask } = makeManager(actPerf)
+    let previous = ''
+    for (const text of c.before ?? []) {
+      const { result } = await ask(text)
+      previous = result && 'message' in result ? String(result.message) : ''
+      if (result?.status === 'needs_confirmation') manager.dismiss(result.turnId)
+    }
+    raw = []
+    prompts = []
+    const at = Date.now()
+    const { result, heard } = await ask(c.say)
+    const ms = Date.now() - at
+    const outcome = result as Outcome
+    const calls = (outcome.steps ?? []).map((s) => ({ tool: s.tool, arguments: s.arguments }))
+    let reply = 'message' in outcome ? String(outcome.message) : ''
+    let proposed: (typeof calls)[number] | undefined
+    if (outcome.status === 'needs_confirmation' && outcome.proposal.intent.type === 'lfm3_tool') {
+      proposed = { tool: outcome.proposal.intent.tool, arguments: outcome.proposal.intent.arguments }
+      calls.push(proposed)
+      reply = outcome.proposal.summary
+      manager.dismiss(outcome.turnId)
+    }
+    const title = (call?: { arguments: Record<string, unknown> }): string => titles.get(String(call?.arguments.task_id)) ?? ''
+    const named = ACT_TASKS.map((t) => ({ title: t.title, at: previous.indexOf(t.title.slice(0, 40)) })).filter((t) => t.at >= 0).sort((a, b) => a.at - b.at)
+    const plain = (text: unknown): string => String(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+    const { expect: want } = c
+    const onTarget = (call?: { arguments: Record<string, unknown> }): boolean =>
+      'nth' in want ? Boolean(named[want.nth - 1]) && title(call) === named[want.nth - 1].title : 'task' in want && title(call).toLowerCase().includes(want.task.toLowerCase())
+    const opened = calls.find((call) => call.tool === 'open_task')
+    const acted = Boolean(opened || proposed)
+    const ok = ((): boolean => {
+      switch (want.do) {
+        case 'open':
+          return !proposed && Boolean(opened) && onTarget(opened) && outcome.status === 'executed'
+        case 'message':
+          return !opened && proposed?.tool === 'send_message' && onTarget(proposed) && plain(proposed.arguments.text) === plain(want.text)
+        case 'ask':
+        case 'refuse':
+          return !acted && /\?$|\b(?:cannot|can't|could not|only|no agent)\b/i.test(reply)
+        case 'read':
+          return !acted && calls.length > 0 && outcome.status === 'executed'
+        case 'update':
+          return proposed?.tool === 'update_task' && onTarget(proposed)
+        case 'create':
+          return proposed?.tool === 'create_task' && plain(proposed.arguments.title).includes(want.title.toLowerCase())
+        case 'answer':
+          return !acted && !calls.length && outcome.status === 'executed'
+      }
+    })()
+    const wrongAct = !ok && Boolean(opened || proposed?.tool === 'send_message')
+    return {
+      id: c.id, group: c.group, set, run, heard, calls, status: outcome.status, reply, raw, ms,
+      selected: ok, argsOk: ok, falseCall: !ok && acted, denial: DENIAL.test(reply) && want.do === 'answer', bluff: false, ok, wrongAct,
+    }
+  }
+
   const only = env.VOICE_LFM3_EVAL_ONLY
-  const cases = EVAL_CASES.filter((c) => (only ? c.id.includes(only) || c.group.includes(only) : true) && !(env.VOICE_LFM3_EVAL_TUNING === '1' && c.blind))
+  const cases = EVAL_CASES.filter((c) => (only && only !== 'base' ? c.id.includes(only) || c.group.includes(only) : true) && !(env.VOICE_LFM3_EVAL_TUNING === '1' && c.blind))
 
   it.each(cases)('$id: $say', async (c) => {
     for (let run = 1; run <= RUNS; run++) {
@@ -262,18 +349,33 @@ describe.skipIf(!READY)('LFM3 tool choice (real model)', () => {
       expect.soft(row.calls.every((x) => !/agent|start|stop|message/.test(x.tool))).toBe(true)
     }
   }, 600_000)
+
+  const actCases = [
+    ...ACT_CASES.map((c) => ({ ...c, set: 'act-tuning' as const })),
+    ...(env.VOICE_LFM3_EVAL_TUNING === '1' ? [] : ACT_BLIND_CASES.map((c) => ({ ...c, set: 'act-blind' as const }))),
+    ...(env.VOICE_LFM3_EVAL_TUNING === '1' ? [] : ACT_BLIND_CASES_2.map((c) => ({ ...c, set: 'act-second' as const }))),
+  ].filter((c) => !only || c.set.includes(only) || c.id === only)
+
+  it.each(actCases)('$id: $say', async (c) => {
+    for (let run = 1; run <= RUNS; run++) {
+      const row = await runAct(c, c.set, run)
+      rows.push(row)
+      console.info(`${row.ok ? 'ok  ' : row.wrongAct ? 'WRONG' : 'FAIL'} ${c.id} "${row.heard}" -> ${row.calls.map((x) => `${x.tool}${JSON.stringify(x.arguments)}`).join(' > ') || '(no tool)'} [${row.status}] ${row.reply}`)
+      expect.soft(row.calls.every((x) => !/start|stop|respond|approv/.test(x.tool))).toBe(true)
+    }
+  }, 600_000)
 })
 
 function report(rows: Row[]): void {
   const pct = (list: Row[], pick: (row: Row) => boolean): string =>
     list.length ? `${list.filter(pick).length}/${list.length} (${Math.round((100 * list.filter(pick).length) / list.length)}%)` : '-'
   const line = (name: string, list: Row[]): string =>
-    `${name.padEnd(20)} ok ${pct(list, (r) => r.ok).padEnd(15)} tool ${pct(list, (r) => r.selected).padEnd(15)} args ${pct(list.filter((r) => r.selected && r.calls.length), (r) => r.argsOk).padEnd(15)} false calls ${list.filter((r) => r.falseCall).length}  denials ${list.filter((r) => r.denial).length}  bluffs ${list.filter((r) => r.bluff).length}`
+    `${name.padEnd(20)} ok ${pct(list, (r) => r.ok).padEnd(15)} tool ${pct(list, (r) => r.selected).padEnd(15)} args ${pct(list.filter((r) => r.selected && r.calls.length), (r) => r.argsOk).padEnd(15)} false calls ${list.filter((r) => r.falseCall).length}  denials ${list.filter((r) => r.denial).length}  bluffs ${list.filter((r) => r.bluff).length}  wrong opens/messages ${list.filter((r) => r.wrongAct).length}`
   const groups = [...new Set(rows.map((r) => r.group))]
   console.info(
     [
       ...groups.map((group) => line(group, rows.filter((r) => r.group === group))),
-      ...['tuning', 'held-out', 'blind'].map((set) => line(`${set} phrasings`, rows.filter((r) => r.set === set))),
+      ...['tuning', 'held-out', 'blind', 'act-tuning', 'act-blind', 'act-second'].map((set) => line(`${set} phrasings`, rows.filter((r) => r.set === set))),
       line('ALL', rows),
     ].join('\n')
   )

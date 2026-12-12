@@ -55,6 +55,8 @@ import { VOICE_TTS_SETTING_KEYS, type VoiceTtsEngineId, type VoiceTtsSnapshot } 
 import type { ToolCallResult } from '../mcp-servers/task-management-core'
 import {
   VoiceStandaloneToolLoop,
+  type StandaloneAgentState,
+  type StandaloneChatMessage,
   type StandaloneGenerate,
   type StandaloneOutcome,
   type StandaloneSpokenReply,
@@ -62,6 +64,7 @@ import {
 import {
   STANDALONE_SPEAK_PROMPT,
   STANDALONE_SYSTEM_PROMPT,
+  STANDALONE_MESSAGE_TOOL,
   findStandaloneTool,
   standaloneToolsForModel,
 } from './voice-standalone-tools'
@@ -1028,10 +1031,11 @@ export class VoiceSessionManager {
   dismiss(turnId: string): void {
     const entry = this.pending.get(turnId)
     if (entry?.proposal.intent.type === 'lfm3_tool') {
-      this.chat.addEntry({ role: 'assistant', text: 'Cancelled. Nothing was changed.' })
+      const text = entry.proposal.intent.tool === STANDALONE_MESSAGE_TOOL ? 'Cancelled. Nothing was sent.' : 'Cancelled. Nothing was changed.'
+      this.chat.addEntry({ role: 'assistant', text })
       this.chat.addTurn([
         { role: 'user', content: entry.proposal.transcript },
-        { role: 'assistant', content: 'Cancelled. Nothing was changed.' },
+        { role: 'assistant', content: text, ...cancelledMessage(entry.proposal) },
       ])
       this.emitConversation()
     }
@@ -1058,7 +1062,7 @@ export class VoiceSessionManager {
 
   /**
    * The loop for one request. Its only side effect is the guarded MCP caller
-   * below; it has no reference to the agent manager.
+   * below; of the agent manager it sees only whether a message can be sent.
    */
   private standaloneLoop(turnId: string, abort: AbortController | null, reply: Lfm3Reply): VoiceStandaloneToolLoop | { error: string } {
     const mcp = this.options.taskMcpCall
@@ -1082,9 +1086,26 @@ export class VoiceSessionManager {
         if (!findStandaloneTool(name)) throw new Error(`The tool ${name} is not allowed in standalone voice mode.`)
         return mcp(name, args)
       },
+      agentState: (taskId) => this.messageTarget(taskId),
       quickCreate: () => this.options.db.getSetting(VOICE_SETTING_KEYS.quickCreate) === 'true',
       onEvent: (event, fields) => this.log(event, { turn: turnId, ...fields }),
     })
+  }
+
+  /**
+   * Whether a spoken message may go to this task. `send_message` creates a
+   * session when there is none to resume, so a task that never had one is
+   * refused: voice does not start agents.
+   */
+  private messageTarget(taskId: string): StandaloneAgentState {
+    const task = this.options.db.getTask(taskId)
+    if (!task) return 'none'
+    const live = this.options.agents.findSessionByTaskId(taskId)
+    // A triage session only picks an agent. It is not the agent on the task.
+    if (live && !live.session.isTriageSession) {
+      return this.options.agents.getSessionStatus(live.sessionId)?.status === 'waiting_approval' ? 'waiting' : 'ready'
+    }
+    return task.agent_id && task.session_id && !live ? 'ready' : 'none'
   }
 
   /**
@@ -2007,4 +2028,11 @@ function engineMessage(engine: VoiceEngineStatus): string {
     default:
       return 'Voice is not ready.'
   }
+}
+
+/** A cancelled message keeps its target and text, for "no, I meant the other task". */
+function cancelledMessage({ intent, target }: VoiceIntentProposal): Pick<StandaloneChatMessage, 'ask'> {
+  if (intent.type !== 'lfm3_tool' || intent.tool !== STANDALONE_MESSAGE_TOOL || !target) return {}
+  const task = { id: String(intent.arguments.task_id), title: target }
+  return { ask: { action: 'message', need: 'nothing', tasks: [task], text: String(intent.arguments.text) } }
 }

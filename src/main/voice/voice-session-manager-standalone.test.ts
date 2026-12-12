@@ -6,6 +6,7 @@ import type { VoiceWorkerClient } from './voice-worker-client'
 import type { VoiceSpeechService } from './voice-speech-service'
 import type { VoiceActionOutcome } from '../../shared/voice'
 import type { ToolCallResult } from '../mcp-servers/task-management-core'
+import { STANDALONE_AGENT_REFUSAL } from './voice-standalone-tools'
 import type { StandaloneGenerateRequest } from './voice-standalone-loop'
 
 /**
@@ -187,16 +188,16 @@ describe('standalone LFM3 tool calling', () => {
 
     expect(ctx.taskMcpCall).not.toHaveBeenCalled()
     expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'rejected' })
-    expect(ctx.speech.spoken[0].text).toBe('I cannot start or message a coding agent.')
+    expect(ctx.speech.spoken[0].text).toBe(STANDALONE_AGENT_REFUSAL)
     expectNoAgentCalls(ctx)
   })
 
   it('does not fall back to the agent-backed command parser', async () => {
-    // "reply to the agent" is a deterministic command in the normal mode; in
-    // standalone mode it is refused before the model is even asked.
+    // "reply to the agent" is a deterministic command in the normal mode, and
+    // it goes to the task on screen. Here the target has to be named.
     const ctx = makeManager(ON, [])
     await speak(ctx, 'tell the agent to hurry up')
-    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'rejected', message: 'I cannot start or message a coding agent.' })
+    expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'executed', message: 'Which task do you mean?' })
     expect(ctx.generate).not.toHaveBeenCalled()
     expectNoAgentCalls(ctx)
   })
@@ -227,6 +228,68 @@ describe('standalone LFM3 tool calling', () => {
       'tool result tool=update_task result=ok',
     ])
     expectNoAgentCalls(ctx)
+  })
+
+  describe('a message to the agent on a task', () => {
+    const found = { find_similar_tasks: list([{ id: 't1', title: 'Docs' }]), send_message: { content: [{ type: 'text' as const, text: '{"success":true}' }] } }
+    const SAY = 'Tell the agent on the docs task to use Postgres'
+    const withAgent = (task: Record<string, unknown> | undefined, live?: { status: string; isTriageSession?: boolean }) => {
+      const ctx = makeManager({ ...ON, voice_quick_create: 'true' }, [], found)
+      ctx.db.getTask.mockReturnValue(task as never)
+      ctx.agents.findSessionByTaskId.mockImplementation(() => live && { sessionId: 's1', session: live })
+      ctx.agents.getSessionStatus.mockImplementation(() => live)
+      return ctx
+    }
+    const sent = (ctx: Ctx): unknown[] => ctx.taskMcpCall.mock.calls.filter(([name]) => name === 'send_message')
+
+    it('waits for the click, then is sent once', async () => {
+      const ctx = withAgent({ id: 't1', agent_id: 'a1', session_id: 's1' }, { status: 'idle' })
+      const turnId = await speak(ctx, SAY)
+      expect(outcomes(ctx.notify)[0]).toMatchObject({
+        status: 'needs_confirmation',
+        proposal: { target: 'Docs', intent: { tool: 'send_message', arguments: { task_id: 't1', text: 'use Postgres' } } },
+      })
+      expect(sent(ctx)).toEqual([])
+      await Promise.all([ctx.manager.confirm(turnId), ctx.manager.confirm(turnId)])
+      await ctx.manager.confirm(turnId)
+      expect(sent(ctx)).toEqual([['send_message', { task_id: 't1', text: 'use Postgres' }]])
+      expect(ctx.speech.spoken.map((s) => s.text)).toContain('Sent.')
+      expect(ctx.agents.startTask).not.toHaveBeenCalled()
+      expect(ctx.agents.respondToPermission).not.toHaveBeenCalled()
+      expect(ctx.logs.join('\n')).not.toMatch(/Postgres|Docs/)
+    })
+
+    it('is not sent when the card is cancelled', async () => {
+      const ctx = withAgent({ id: 't1', agent_id: 'a1', session_id: 's1' }, { status: 'working' })
+      const turnId = await speak(ctx, SAY)
+      ctx.manager.dismiss(turnId)
+      await ctx.manager.confirm(turnId)
+      expect(sent(ctx)).toEqual([])
+    })
+
+    it.each([
+      ['a live session', { agent_id: 'a1', session_id: null }, { status: 'working' }, 'needs_confirmation'],
+      ['a session that can be resumed', { agent_id: 'a1', session_id: 's1' }, undefined, 'needs_confirmation'],
+      ['an agent that never ran', { agent_id: 'a1', session_id: null }, undefined, 'rejected'],
+      ['no agent', { agent_id: null, session_id: null }, undefined, 'rejected'],
+      ['only a triage session', { agent_id: 'a1', session_id: null }, { status: 'idle', isTriageSession: true }, 'rejected'],
+      ['an approval that waits', { agent_id: 'a1', session_id: 's1' }, { status: 'waiting_approval' }, 'rejected'],
+    ])('%s', async (_name, task, live, status) => {
+      const ctx = withAgent({ id: 't1', ...task }, live)
+      await speak(ctx, SAY)
+      expect(outcomes(ctx.notify)[0].status).toBe(status)
+      expect(sent(ctx)).toEqual([])
+    })
+
+    it('is refused when the agent began to wait while the card was open', async () => {
+      const live = { status: 'working' }
+      const ctx = withAgent({ id: 't1', agent_id: 'a1', session_id: 's1' }, live)
+      const turnId = await speak(ctx, SAY)
+      live.status = 'waiting_approval'
+      await ctx.manager.confirm(turnId)
+      expect(sent(ctx)).toEqual([])
+      expect(outcomes(ctx.notify)[1]).toMatchObject({ status: 'rejected' })
+    })
   })
 
   it('speaks a malformed-JSON error', async () => {

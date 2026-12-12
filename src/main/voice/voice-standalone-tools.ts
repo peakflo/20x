@@ -10,8 +10,9 @@
  *    narrowed JSON schemas (not the full MCP ones), so fields that could hand a
  *    task to a coding agent (`agent_id`, `auto_start_agent`, `skill_ids`, ...)
  *    are not even expressible.
- *  - Any tool that starts, stops or messages an agent session is refused by
- *    name, even if someone adds it to the catalogue by mistake.
+ *  - Any tool that starts, stops or answers an agent session is refused by
+ *    name, even if someone adds it to the catalogue by mistake. The one
+ *    exception is `send_message`, which the user always confirms on screen.
  *  - Arguments are validated against the schema before anything runs: unknown
  *    keys, wrong types, values outside an enum and missing required keys are
  *    all rejected.
@@ -43,6 +44,8 @@ export interface StandaloneToolSpec {
   description: string
   /** Mutating tools keep the confirmation card (create follows the quick-create setting). */
   mutating: boolean
+  /** Never offered to the model: only the rules in the loop call it. */
+  byRuleOnly?: boolean
   inputSchema: StandaloneObjectSchema
   /** One line for the confirmation card. */
   summarize: (args: Record<string, unknown>, title?: string) => string
@@ -182,18 +185,53 @@ export const STANDALONE_VOICE_TOOLS: readonly StandaloneToolSpec[] = [
       return `Update ${title ? quote(title) : `task ${String(args.task_id)}`}${changes.length ? `: ${changes.join(', ')}` : ''}`
     },
   },
+  {
+    name: 'open_task',
+    description: 'Show one task in the 20x window.',
+    mutating: false,
+    byRuleOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: { task_id: { type: 'string', minLength: 1, maxLength: 200, description: 'Task ID' } },
+      required: ['task_id'],
+      additionalProperties: false,
+    },
+    summarize: (args, title) => `Open ${title ? quote(title) : `task ${String(args.task_id)}`}`,
+  },
+  {
+    name: 'send_message',
+    description: 'Send the exact words of the user to the agent of one task.',
+    mutating: true,
+    byRuleOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string', minLength: 1, maxLength: 200, description: 'Task ID' },
+        text: { type: 'string', minLength: 1, maxLength: 2000, description: 'The exact words of the user' },
+      },
+      required: ['task_id', 'text'],
+      additionalProperties: false,
+    },
+    // The card shows the words themselves below this line.
+    summarize: (args, title) => `Message the agent on ${title ? quote(title) : `task ${String(args.task_id)}`}`,
+  },
 ]
 
-// ── Agent tools are never reachable ─────────────────────────
+// ── Agent tools are not reachable, except one ───────────────
 
 /**
- * Task-management MCP tools that start, stop, steer or message a coding-agent
+ * The only agent tool voice may use. The user confirms the target and the
+ * exact words on screen, every time (see `voice-standalone-loop.ts`).
+ */
+export const STANDALONE_MESSAGE_TOOL = 'send_message'
+
+/**
+ * Task-management MCP tools that start, stop, steer or answer a coding-agent
  * session. Standalone mode must never run these, whatever the model says.
  */
 export const STANDALONE_BLOCKED_AGENT_TOOLS: ReadonlySet<string> = new Set([
   'start_task',
   'stop_task',
-  'send_message',
   'respond_to_checkpoint',
   'create_subtask',
   'wait_for_subtasks',
@@ -208,21 +246,34 @@ export const STANDALONE_BLOCKED_AGENT_TOOLS: ReadonlySet<string> = new Set([
   'list_pending_approvals',
 ])
 
-/** True for any name that addresses an agent session, listed or not. */
+/**
+ * True for any name that addresses an agent session, listed or not. Only the
+ * exact name of the message tool passes, not a variation of it.
+ */
 export function isAgentControlTool(name: string): boolean {
+  if (name === STANDALONE_MESSAGE_TOOL) return false
   const n = name.trim().toLowerCase()
   if (STANDALONE_BLOCKED_AGENT_TOOLS.has(n)) return true
   return /(^|_)(start|stop|send|respond|checkpoint|message|messages|subtask|subtasks|session|agent|agents|approval|approvals)(_|$)/.test(n)
 }
 
-const TOOL_BY_NAME = new Map<string, StandaloneToolSpec>()
-for (const tool of STANDALONE_VOICE_TOOLS) {
-  // The catalogue itself is checked once at load, so a mistake fails loudly.
-  if (isAgentControlTool(tool.name)) {
-    throw new Error(`Standalone voice catalogue must not contain agent tool ${tool.name}`)
+/** Checks a catalogue and indexes it by name. A mistake fails loudly, at load. */
+export function indexCatalogue(tools: readonly StandaloneToolSpec[]): Map<string, StandaloneToolSpec> {
+  const byName = new Map<string, StandaloneToolSpec>()
+  for (const tool of tools) {
+    if (isAgentControlTool(tool.name)) {
+      throw new Error(`Standalone voice catalogue must not contain agent tool ${tool.name}`)
+    }
+    // The exception holds for a confirmed text to one task, and nothing more.
+    if (tool.name === STANDALONE_MESSAGE_TOOL && !(tool.mutating && Object.keys(tool.inputSchema.properties).sort().join() === 'task_id,text')) {
+      throw new Error(`${STANDALONE_MESSAGE_TOOL} must be a confirmed call with only task_id and text`)
+    }
+    byName.set(tool.name, tool)
   }
-  TOOL_BY_NAME.set(tool.name, tool)
+  return byName
 }
+
+const TOOL_BY_NAME = indexCatalogue(STANDALONE_VOICE_TOOLS)
 
 export function findStandaloneTool(name: string): StandaloneToolSpec | undefined {
   if (isAgentControlTool(name)) return undefined
@@ -414,6 +465,9 @@ export function validateArguments(schema: StandaloneObjectSchema, args: unknown)
   return errors.length ? { ok: false, errors } : { ok: true, value: { ...(args as Record<string, unknown>) } }
 }
 
+/** The answer to "start / stop / approve the agent". */
+export const STANDALONE_AGENT_REFUSAL = 'I cannot start, stop or approve agents. I can only message one.'
+
 export type ToolCallCheck =
   | { ok: true; tool: StandaloneToolSpec; arguments: Record<string, unknown> }
   | { ok: false; reason: 'blocked_agent_tool' | 'unknown_tool' | 'invalid_arguments'; message: string; errors?: string[] }
@@ -427,7 +481,7 @@ export function checkStandaloneToolCall(name: unknown, args: unknown): ToolCallC
     return {
       ok: false,
       reason: 'blocked_agent_tool',
-      message: 'I cannot start or message a coding agent.',
+      message: STANDALONE_AGENT_REFUSAL,
     }
   }
   const tool = TOOL_BY_NAME.get(name)
@@ -560,12 +614,12 @@ export function parseModelOutput(output: string): ParsedModelOutput {
 
 // ── Prompt ──────────────────────────────────────────────────
 
-/** Tools in the chat-template shape (`{type:'function', function:{...}}`). */
+/** The tools the model may choose, in the chat-template shape (`{type:'function', function:{...}}`). */
 export function standaloneToolsForModel(): Array<{
   type: 'function'
   function: { name: string; description: string; parameters: StandaloneObjectSchema }
 }> {
-  return STANDALONE_VOICE_TOOLS.map((tool) => ({
+  return STANDALONE_VOICE_TOOLS.filter((tool) => !tool.byRuleOnly).map((tool) => ({
     type: 'function' as const,
     function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
   }))
@@ -582,7 +636,7 @@ export const STANDALONE_SYSTEM_PROMPT = [
   'To change a task, first call find_similar_tasks to get its ID, then call update_task.',
   'Answer chat and general knowledge questions directly, in one or two short sentences, without a tool.',
   'Only call create_task or update_task when the user clearly asked to create or change a task.',
-  'You cannot start, stop or message coding agents.',
+  'You cannot start or stop coding agents.',
 ].join(' ')
 
 /**
@@ -593,17 +647,17 @@ export const STANDALONE_SYSTEM_PROMPT = [
  */
 export const STANDALONE_SPEAK_PROMPT = [
   'You are the friendly voice assistant in the 20x task manager app.',
-  "You are connected to the user's 20x tasks: you can list, find, create and update them when asked.",
+  "You are connected to the user's 20x tasks: you can list, find, open, create and update them, and message the agent of a task, when asked.",
   'You can also chat and answer general questions from your own knowledge.',
   'When the conversation contains task data from a tool, answer from that data only and never read out task IDs.',
-  'Never make up tasks, and never say that you created or changed a task.',
+  'Never make up tasks, and never say that you created, changed or opened a task or sent a message.',
   'Keep every reply short: one or two spoken sentences.',
   'Respond with interleaved text and audio.',
 ].join(' ')
 
 /** The answer to "what can you do". Fixed, so that it is always true. */
 export const STANDALONE_CAPABILITIES =
-  'I can list, find, read, create and update your 20x tasks, and answer general questions. I cannot start or message coding agents.'
+  'I can list, find, open, create and update your 20x tasks, message the agent on a task, and answer general questions. I cannot start or stop agents.'
 
 // ── Spoken results ──────────────────────────────────────────
 
@@ -641,7 +695,7 @@ const humanStatus = (status: unknown): string =>
 
 /** Real titles can be a paragraph. This much is enough to recognise one by ear. */
 const SPOKEN_TITLE_MAX = 60
-function spokenTitle(title: unknown): string {
+export function spokenTitle(title: unknown): string {
   const text = String(title ?? '').trim()
   if (text.length <= SPOKEN_TITLE_MAX) return quote(text)
   return quote(`${text.slice(0, SPOKEN_TITLE_MAX).replace(/\s+\S*$/, '')}…`)
@@ -767,13 +821,17 @@ export function formatToolResultForSpeech(
       const status = args.status ? ` It is now ${humanStatus(args.status)}.` : ''
       return clampSpoken(`Updated ${quote(title)}.${status}`)
     }
+    case 'open_task':
+      return clampSpoken(`Opened ${spokenTitle((data as Record<string, unknown> | null)?.task_title ?? args.task_id)}.`)
+    case 'send_message':
+      return 'Sent.'
     default:
       return 'Done.'
   }
 }
 
 /** The tasks in a compact result: what the model may refer to by ID. */
-export function tasksInModelView(view: string): Array<{ id: string; title: string }> {
+export function tasksInModelView(view: string): Array<{ id: string; title: string; status?: string; priority?: string }> {
   let data: unknown
   try {
     data = JSON.parse(view)
@@ -784,7 +842,12 @@ export function tasksInModelView(view: string): Array<{ id: string; title: strin
   const list = Array.isArray(data) ? data : Array.isArray(record?.tasks) ? record.tasks : [record]
   return list
     .filter((t): t is Record<string, unknown> => !!t && typeof t === 'object' && typeof (t as Record<string, unknown>).id === 'string')
-    .map((t) => ({ id: String(t.id), title: String(t.title ?? '') }))
+    .map((t) => ({
+      id: String(t.id),
+      title: String(t.title ?? ''),
+      ...(typeof t.status === 'string' ? { status: t.status } : {}),
+      ...(typeof t.priority === 'string' ? { priority: t.priority } : {}),
+    }))
 }
 
 /** Compact text the model sees as the tool response on the next step. */
@@ -813,6 +876,9 @@ export function compactToolResultForModel(name: string, result: ToolCallResult):
   if (data && typeof data === 'object') {
     const record = data as Record<string, unknown>
     if (record.task && typeof record.task === 'object') return JSON.stringify(pick(record.task as Record<string, unknown>))
+    // What was opened, changed or created: "it" in the next request.
+    if (name === 'open_task') return JSON.stringify({ id: record.task_id, title: record.task_title })
+    if (name === 'update_task' && typeof record.id === 'string') return JSON.stringify(pick(record))
     if (name === 'get_task') return JSON.stringify({ ...pick(record), description: String(record.description ?? '').slice(0, 400) })
     return JSON.stringify(record).slice(0, 2000)
   }
