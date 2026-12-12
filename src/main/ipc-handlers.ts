@@ -741,6 +741,10 @@ export function registerIpcHandlers(
   })
 
   // Subscription usage tracking (plan limits + token usage)
+  ipcMain.handle('promptSuggestion:get', (_, taskId: string) => {
+    return agentManager.getPromptSuggestion(taskId)
+  })
+
   ipcMain.handle('usage:getLimits', () => {
     return agentManager.getUsageLimits()
   })

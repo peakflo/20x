@@ -16,7 +16,7 @@ import type {
   SessionMessage,
   MessagePart,
 } from './coding-agent-adapter'
-import type { AdapterUsageLimitsEvent, AdapterUsageReport, UsageLimitStop } from './coding-agent-adapter'
+import type { AdapterPromptSuggestion, AdapterUsageLimitsEvent, AdapterUsageReport, UsageLimitStop } from './coding-agent-adapter'
 import { SessionStatusType, MessagePartType, MessageRole } from './coding-agent-adapter'
 import { pickWindowsWhichMatch, resolveWindowsClaudeShim } from './claude-executable'
 import { realHomeFor } from '../harness-instances'
@@ -149,6 +149,12 @@ interface ClaudeSession {
   backgroundTasks: Map<string, BackgroundTask>
   /** True once the current turn emitted a non-error `result` message. */
   sawResult: boolean
+  /** Incremented whenever a new turn starts (prompt sent, or a wake-up after `result`). */
+  turnSeq: number
+  /** `turnSeq` of the turn that last emitted a non-error `result`, or -1. */
+  resultTurnSeq: number
+  /** True when the current turn was started by a background-task wake-up, not by a prompt. */
+  wakeupTurn?: boolean
   /**
    * Adds a new user turn to the live Claude Code input stream. Keeping one
    * stream for the full adapter-session lifetime preserves harness events while
@@ -205,6 +211,9 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
 
   /** Set by agent-manager: receives subscription plan-limit snapshots/updates. */
   onUsageLimits?: (event: AdapterUsageLimitsEvent) => void
+
+  /** Set by agent-manager: receives the SDK's predicted next prompt. */
+  onPromptSuggestion?: (suggestion: AdapterPromptSuggestion) => void
 
   /** Shared in-flight plan-limit read, so concurrent callers make one request. */
   private planLimitsRead: Promise<ProviderUsageLimits> | null = null
@@ -449,6 +458,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       createdInApp: true,
       backgroundTasks: new Map(),
       sawResult: false,
+      turnSeq: 0,
+      resultTurnSeq: -1,
       enqueuePrompt: null,
       releasePrompt: null,
     }
@@ -855,6 +866,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       createdInApp: false,
       backgroundTasks: new Map(),
       sawResult: false,
+      turnSeq: 0,
+      resultTurnSeq: -1,
       enqueuePrompt: null,
       releasePrompt: null,
     }
@@ -908,6 +921,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     // normal idle boundary.
     if (!isFirstPrompt && session.enqueuePrompt) {
       session.sawResult = false
+      session.turnSeq++
+      session.wakeupTurn = false
       session.status = 'busy'
       session.lastError = null
       session.usageLimit = null
@@ -960,6 +975,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       permissionMode: 'bypassPermissions', // Auto-approve all actions (user has already chosen to run agent)
       allowDangerouslySkipPermissions: true, // Required for bypassPermissions mode
       ...(secretHooks ? { hooks: secretHooks } : {}),
+      // Read when the CLI starts, so the Labs toggle applies to new/resumed sessions.
+      ...(config.suggestNextPrompt ? { promptSuggestions: true } : {}),
     }
 
     // Determine session continuation mode
@@ -1024,6 +1041,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     }
     session.backgroundTasks.clear()
     session.sawResult = false
+    session.turnSeq++
+    session.wakeupTurn = false
 
     const promptStream = (async function* () {
       while (!promptStreamClosed) {
@@ -1401,6 +1420,28 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
   }
 
   /**
+   * Forwards the SDK's predicted next prompt, but only while the turn that
+   * produced it is still the latest: a newer prompt or a wake-up turn means the
+   * suggestion refers to a conversation state that no longer exists.
+   */
+  private handlePromptSuggestion(sessionId: string, session: ClaudeSession, suggestion: unknown): void {
+    try {
+      if (!session.config.suggestNextPrompt) return
+      if (typeof suggestion !== 'string') return
+      const text = suggestion.trim()
+      if (!text) return
+      if (!session.sawResult || session.resultTurnSeq !== session.turnSeq) return
+      // Nobody typed the prompt of a wake-up turn.
+      if (session.wakeupTurn) return
+      // A new session is streamed under its temporary id, but agent-manager
+      // tracks it under the real one.
+      this.onPromptSuggestion?.({ sessionId: session.sessionId || sessionId, text })
+    } catch {
+      // A suggestion must never affect the session.
+    }
+  }
+
+  /**
    * Consumes the query stream in the background and buffers messages
    */
   private async consumeStream(sessionId: string, session: ClaudeSession): Promise<void> {
@@ -1419,6 +1460,13 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         }
 
         const msg = message as unknown as Record<string, unknown>
+
+        // The predicted next prompt arrives after `result`. It is never part of
+        // the transcript, so handle it here and skip buffering.
+        if (msg.type === 'prompt_suggestion') {
+          this.handlePromptSuggestion(sessionId, session, msg.suggestion)
+          continue
+        }
 
         // ── Prevent microtask starvation ──
         // When the subprocess sends a burst of messages, the async iterator
@@ -1620,8 +1668,13 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         } else if (msg.type === 'result' && !msg.is_error) {
           console.log('[ClaudeCodeAdapter] Received result message')
           session.sawResult = true
+          session.resultTurnSeq = session.turnSeq
         } else if (msg.type === 'assistant' || msg.type === 'user') {
           // A new turn started (e.g. a background task woke the session back up)
+          if (session.sawResult) {
+            session.turnSeq++
+            session.wakeupTurn = true
+          }
           session.sawResult = false
         }
 
