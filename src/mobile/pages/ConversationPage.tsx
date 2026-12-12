@@ -1,5 +1,5 @@
 import { UsageLimitRecoveryNotice } from '../components/UsageLimitRecoveryNotice'
-import { memo, useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react'
+import { memo, useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, useId } from 'react'
 import { isTaskClosed } from '@shared/constants'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useTaskStore } from '../stores/task-store'
@@ -7,13 +7,14 @@ import { useAgentStore, SessionStatus, type AgentMessage } from '../stores/agent
 import { api } from '../api/client'
 import { onEvent } from '../api/websocket'
 import { useConnectionStore } from '../stores/connection-store'
+import { PromptSuggestionCard } from '../../renderer/src/components/agents/PromptSuggestionCard'
 import { PROMPT_SUGGESTION_CHANNEL, type PromptSuggestionEvent } from '@shared/prompt-suggestion'
 import { useSessionControls } from '../hooks/useSessionControls'
 import { ActivityBlockView, MessageBubble } from '../components/MessageBubble'
 import { groupActivity, lastActivityBlockId, type ActivityTranscriptItem } from '@shared/transcript-activity'
 import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ArtifactCard } from '../components/ArtifactCard'
-import { ChatInput, type ChatInputAttachment } from '../components/ChatInput'
+import { ChatInput, type ChatInputAttachment, type ChatInputHandle } from '../components/ChatInput'
 import { useArtifactStore } from '../stores/artifact-store'
 import type { Artifact } from '@shared/artifacts'
 import { cn } from '../lib/utils'
@@ -412,6 +413,17 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   // search controls and the diffused todo summary below it.
   const topOverlayOverlap = Math.max(0, topOverlayHeight - 68)
   const headerClearance = topOverlayHeight > 0 ? topOverlayOverlap + 12 : isSearchOpen ? (normalizedSearchQuery ? 124 : 76) : 12
+  const chatInputRef = useRef<ChatInputHandle>(null)
+  const [hasDraft, setHasDraft] = useState(false)
+  const suggestionDescriptionId = useId()
+  const suggestionText = session?.status === SessionStatus.IDLE && !hasDraft && !session.pendingSend ? suggestion : null
+  // The card sits below the last row, so the list's bottom clearance grows by
+  // its measured height and following the transcript keeps it above the composer.
+  const [suggestionHeight, setSuggestionHeight] = useState(0)
+  const measureSuggestion = useCallback((node: HTMLDivElement | null) => {
+    if (node) setSuggestionHeight(node.offsetHeight)
+  }, [])
+  const suggestionSpace = suggestionText ? suggestionHeight : 0
   const hasLeadingContent = Boolean(session?.systemStatus || artifacts.length)
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
@@ -419,8 +431,8 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
     paddingStart: hasLeadingContent ? 0 : headerClearance,
     // Rows can pass behind the glass composer during scrolling. At the end,
     // leave room for its overlap, a visible gap, and the working indicator.
-    paddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
-    scrollPaddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
+    paddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace,
+    scrollPaddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace,
     estimateSize: () => 120,
     overscan: 8
   })
@@ -827,6 +839,25 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                   <span className="text-xs text-muted-foreground">Agent is working...</span>
                 </div>
               )}
+              {suggestionText && (
+                <div
+                  ref={measureSuggestion}
+                  style={{
+                    position: 'absolute',
+                    top: virtualizer.getTotalSize() - COMPOSER_OVERLAP - COMPOSER_GAP - suggestionSpace,
+                    left: 0,
+                    right: 0
+                  }}
+                >
+                  <PromptSuggestionCard
+                    text={suggestionText}
+                    onAccept={() => chatInputRef.current?.acceptSuggestion()}
+                    onDismiss={() => setSuggestion(null)}
+                    touch
+                    descriptionId={suggestionDescriptionId}
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -882,12 +913,15 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
           </div>
         )}
         <ChatInput
+          ref={chatInputRef}
+          onDraftChange={setHasDraft}
+          suggestionDescriptionId={suggestionDescriptionId}
           onSend={handleSend}
           disabled={!canSendInput}
           placeholder={placeholder}
           attachments={messageAttachments}
           onRemoveAttachment={removeAttachment}
-          suggestion={session?.status === SessionStatus.IDLE ? suggestion : null}
+          suggestion={suggestionText}
           onDismissSuggestion={() => setSuggestion(null)}
           onOpenAttachmentPicker={taskAttachments.length > 0 ? () => setShowAttachmentPicker((prev) => !prev) : undefined}
         />

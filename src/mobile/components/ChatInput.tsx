@@ -1,6 +1,5 @@
-import { useEffect, useId, useState, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useState, useRef } from 'react'
 import { api } from '../api/client'
-import { PromptSuggestionGhost } from '../../renderer/src/components/agents/PromptSuggestionGhost'
 import { canAcceptSuggestion } from '@shared/prompt-suggestion'
 
 export interface ChatInputAttachment {
@@ -10,6 +9,11 @@ export interface ChatInputAttachment {
   mime_type: string
 }
 
+export interface ChatInputHandle {
+  /** Fills an empty draft with the current suggestion. */
+  acceptSuggestion: () => void
+}
+
 interface ChatInputProps {
   onSend: (message: string, options?: { attachments?: ChatInputAttachment[] }) => void
   disabled?: boolean
@@ -17,9 +21,12 @@ interface ChatInputProps {
   attachments?: ChatInputAttachment[]
   onRemoveAttachment?: (attachmentId: string) => void
   onOpenAttachmentPicker?: () => void
-  /** Labs "Suggest next prompt": shown as ghost text while the draft is empty. */
+  /** Labs "Suggest next prompt": the parent shows it in the transcript; Tab uses it here. */
   suggestion?: string | null
   onDismissSuggestion?: () => void
+  /** Id of the suggestion's description, announced with the textarea. */
+  suggestionDescriptionId?: string
+  onDraftChange?: (hasText: boolean) => void
 }
 
 function formatFileSize(bytes: number): string {
@@ -29,7 +36,7 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export function ChatInput({
+export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInput({
   onSend,
   disabled,
   placeholder = 'Write a message...',
@@ -37,8 +44,10 @@ export function ChatInput({
   onRemoveAttachment,
   onOpenAttachmentPicker,
   suggestion,
-  onDismissSuggestion
-}: ChatInputProps) {
+  onDismissSuggestion,
+  suggestionDescriptionId,
+  onDraftChange
+}, ref) {
   const [value, setValue] = useState('')
   const [voiceNote, setVoiceNote] = useState<string | null>(null)
   const [voiceReason, setVoiceReason] = useState<string | null>(null)
@@ -70,8 +79,11 @@ export function ChatInput({
     }
   }
 
-  const ghostDescriptionId = useId()
-  const ghostText = suggestion && !disabled && !value.trim() ? suggestion : null
+  const activeSuggestion = suggestion && !disabled && !value.trim() ? suggestion : null
+  const hasText = Boolean(value.trim())
+  useEffect(() => {
+    onDraftChange?.(hasText)
+  }, [hasText, onDraftChange])
 
   /** Fills an empty draft only; a late accept never prepends to typed text. */
   const acceptSuggestion = () => {
@@ -85,8 +97,10 @@ export function ChatInput({
     })
   }
 
+  useImperativeHandle(ref, () => ({ acceptSuggestion }))
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (ghostText && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (activeSuggestion && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.metaKey) {
       if ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'ArrowRight' && !value && !e.shiftKey)) {
         e.preventDefault()
         acceptSuggestion()
@@ -165,13 +179,12 @@ export function ChatInput({
           value={value}
           onChange={(e) => { setValue(e.target.value); autoResize() }}
           onKeyDown={handleKeyDown}
-          placeholder={ghostText ? '' : placeholder}
+          placeholder={placeholder}
           disabled={disabled}
-          aria-describedby={ghostText ? ghostDescriptionId : undefined}
+          aria-describedby={activeSuggestion ? suggestionDescriptionId : undefined}
           rows={1}
           className={`w-full bg-transparent pl-4 ${voiceReason ? 'pr-12' : 'pr-4'} py-[13px] leading-[22px] text-sm text-foreground placeholder:text-[var(--glass-placeholder)] resize-none overflow-hidden max-h-32 focus:outline-none min-h-[48px] disabled:opacity-40`}
         />
-        {ghostText && <PromptSuggestionGhost text={ghostText} onAccept={acceptSuggestion} touch descriptionId={ghostDescriptionId} className={voiceReason ? "pl-4 pr-12" : "pl-4 pr-2"} />}
         {voiceReason && (
           <button
             type="button"
@@ -200,4 +213,4 @@ export function ChatInput({
       </div>
     </div>
   )
-}
+})

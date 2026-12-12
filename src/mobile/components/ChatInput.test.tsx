@@ -1,6 +1,7 @@
+import { createRef } from 'react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { ChatInput } from './ChatInput'
+import { cleanup, fireEvent, render, screen, waitFor , act } from '@testing-library/react'
+import { ChatInput, type ChatInputHandle } from './ChatInput'
 import { api } from '../api/client'
 
 describe('ChatInput attachments', () => {
@@ -52,29 +53,32 @@ describe('ChatInput attachments', () => {
 describe('ChatInput next-prompt suggestion', () => {
   afterEach(() => cleanup())
 
-  it('shows ghost text only while the draft is empty and accepts by tapping the hint', () => {
-    render(<ChatInput onSend={vi.fn()} suggestion="run the tests" />)
-    expect(screen.getByTestId('prompt-suggestion-text').textContent).toBe('run the tests')
-    expect(screen.getByTestId('prompt-suggestion-hint').textContent).toBe('Tap')
-    fireEvent.click(screen.getByTestId('prompt-suggestion-hint'))
-    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('run the tests')
-    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
+  const box = () => screen.getByRole('textbox') as HTMLTextAreaElement
+
+  it('fills an empty draft when the parent asks, and reports the draft', () => {
+    const ref = createRef<ChatInputHandle>()
+    const onDraftChange = vi.fn()
+    render(<ChatInput ref={ref} onSend={vi.fn()} suggestion="run the tests" onDraftChange={onDraftChange} />)
+    expect(box().placeholder).toBe('Write a message...')
+    act(() => ref.current?.acceptSuggestion())
+    expect(box().value).toBe('run the tests')
+    expect(onDraftChange).toHaveBeenLastCalledWith(true)
   })
 
-  it('Tab accepts, Escape dismisses, and typed text hides it', () => {
+  it('Tab accepts, Escape dismisses, and typed text is kept', () => {
     const onDismiss = vi.fn()
+    const ref = createRef<ChatInputHandle>()
     const { unmount } = render(<ChatInput onSend={vi.fn()} suggestion="next" onDismissSuggestion={onDismiss} />)
-    const box = screen.getByRole('textbox') as HTMLTextAreaElement
-    fireEvent.keyDown(box, { key: 'Escape' })
+    fireEvent.keyDown(box(), { key: 'Escape' })
     expect(onDismiss).toHaveBeenCalled()
-    fireEvent.keyDown(box, { key: 'Tab' })
-    expect(box.value).toBe('next')
+    fireEvent.keyDown(box(), { key: 'Tab' })
+    expect(box().value).toBe('next')
     unmount()
 
-    render(<ChatInput onSend={vi.fn()} suggestion="next" />)
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'typing' } })
-    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Tab' })
-    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('typing')
+    render(<ChatInput ref={ref} onSend={vi.fn()} suggestion="next" />)
+    fireEvent.change(box(), { target: { value: 'typing' } })
+    fireEvent.keyDown(box(), { key: 'Tab' })
+    act(() => ref.current?.acceptSuggestion())
+    expect(box().value).toBe('typing')
   })
 })

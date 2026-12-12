@@ -8,7 +8,7 @@ import { SessionStatus } from '@/stores/agent-store'
 import { serializeTranscriptForDebug, type RawTranscriptMessage } from '@/lib/serialize-transcript-debug'
 import { agentSessionApi, artifactApi, voiceApi } from '@/lib/ipc-client'
 import { cn } from '@/lib/utils'
-import { PromptSuggestionGhost } from '@/components/agents/PromptSuggestionGhost'
+import { PromptSuggestionCard } from '@/components/agents/PromptSuggestionCard'
 import { usePromptSuggestionStore, selectPromptSuggestion } from '@/stores/prompt-suggestion-store'
 import { canAcceptSuggestion } from '@shared/prompt-suggestion'
 import { useArtifactStore } from '@/stores/artifact-store'
@@ -952,7 +952,7 @@ export function AgentTranscriptPanel({
   const panelRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [inputHasValue, setInputHasValue] = useState(false)
-  // Labs "Suggest next prompt": ghost text in an empty composer.
+  // Labs "Suggest next prompt": a card after the last message while the composer is empty.
   const suggestion = usePromptSuggestionStore((state) => selectPromptSuggestion(state, taskId))
   useEffect(() => {
     if (!taskId) return undefined
@@ -1163,6 +1163,19 @@ export function AgentTranscriptPanel({
     }
   }, [activeSearchResult, searchResultIndexes.length])
 
+  const suggestionDescriptionId = useId()
+  const suggestionText = suggestion && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
+    ? suggestion.text
+    : null
+
+  // The card sits below the last row, so the list's bottom clearance grows by
+  // its measured height and following the transcript keeps it above the composer.
+  const [suggestionHeight, setSuggestionHeight] = useState(0)
+  const measureSuggestion = useCallback((node: HTMLDivElement | null) => {
+    if (node) setSuggestionHeight(node.offsetHeight)
+  }, [])
+  const suggestionSpace = suggestionText ? suggestionHeight : 0
+
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
@@ -1171,8 +1184,8 @@ export function AgentTranscriptPanel({
       : 16,
     // Rows can pass behind the glass composer during scrolling. At the end,
     // leave room for its overlap, a visible gap, and the working indicator.
-    paddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
-    scrollPaddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
+    paddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace : 16,
+    scrollPaddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace : 16,
     // Transcript rows can change indexes when adjacent tool/reasoning parts are
     // grouped. Keep measured heights attached to the message/group itself,
     // rather than allowing an index to inherit the previous row's height.
@@ -1284,11 +1297,6 @@ export function AgentTranscriptPanel({
       default: return 'Idle'
     }
   }
-
-  const ghostDescriptionId = useId()
-  const ghostText = suggestion && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
-    ? suggestion.text
-    : null
 
   /** Fills an empty draft only; a late accept never prepends to text being typed. */
   const acceptSuggestion = () => {
@@ -1658,6 +1666,17 @@ export function AgentTranscriptPanel({
                       Agent is working...
                     </div>
                   )}
+                  {suggestionText && (virtualRows[virtualRows.length - 1]?.index ?? transcriptItems.length - 1) === transcriptItems.length - 1 && (
+                    <div ref={measureSuggestion}>
+                      <PromptSuggestionCard
+                        text={suggestionText}
+                        onAccept={acceptSuggestion}
+                        onDismiss={dismissSuggestion}
+                        touch={isTouchDevice()}
+                        descriptionId={suggestionDescriptionId}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             </>
@@ -1737,11 +1756,11 @@ export function AgentTranscriptPanel({
                   ref={inputRef}
                   rows={1}
                   disabled={isStarting}
-                  aria-describedby={ghostText ? ghostDescriptionId : undefined}
-                  placeholder={isStarting ? 'Starting agent…' : ghostText ? '' : 'Write a message...'}
+                  aria-describedby={suggestionText ? suggestionDescriptionId : undefined}
+                  placeholder={isStarting ? 'Starting agent…' : 'Write a message...'}
                   className="w-full min-h-[32px] bg-transparent px-5 py-[5px] leading-[22px] text-sm text-foreground placeholder:text-[var(--glass-placeholder)] focus:outline-none resize-none overflow-hidden max-h-32 disabled:opacity-60"
                   onKeyDown={(e) => {
-                    if (ghostText && !e.nativeEvent.isComposing) {
+                    if (suggestionText && !e.nativeEvent.isComposing) {
                       const draftEmpty = !e.currentTarget.value
                       if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
                         e.preventDefault()
@@ -1770,7 +1789,6 @@ export function AgentTranscriptPanel({
                   onInput={(event) => { autoResize(); setInputHasValue(!!event.currentTarget.value.trim()) }}
                   onChange={(event) => setInputHasValue(!!event.currentTarget.value.trim())}
                 />
-                {ghostText && <PromptSuggestionGhost text={ghostText} onAccept={acceptSuggestion} touch={isTouchDevice()} descriptionId={ghostDescriptionId} />}
               </div>
               <VoiceMicButton mode="dictation" onSubmit={handleSend} className="glass-action !h-[32px] !w-[32px] !rounded-full" />
               <Button variant="default" size="icon" onClick={handleSend} disabled={isStarting || !inputHasValue} className="glass-action glass-send !h-[32px] !w-[32px] disabled:!text-muted-foreground" aria-label="Send message">

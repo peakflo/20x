@@ -20,13 +20,13 @@ const event = (over: Record<string, unknown> = {}) => ({
 
 function renderPanel(status = SessionStatus.IDLE) {
   return render(
-    <AgentTranscriptPanel taskId="task-1" messages={[]} status={status} onStop={() => undefined} onSend={() => undefined} />
+    <AgentTranscriptPanel taskId="task-1" messages={[{ id: 'm1', role: 'assistant', content: 'done', timestamp: new Date() }] as never} status={status} onStop={() => undefined} onSend={() => undefined} />
   )
 }
 
 const textarea = () => screen.getByRole('textbox') as HTMLTextAreaElement
 
-describe('AgentTranscriptPanel next-prompt ghost text', () => {
+describe('AgentTranscriptPanel next-prompt suggestion card', () => {
   beforeEach(() => {
     usePromptSuggestionStore.setState({ byTask: {}, dismissed: {} })
   })
@@ -38,16 +38,16 @@ describe('AgentTranscriptPanel next-prompt ghost text', () => {
   const push = (over: Record<string, unknown> = {}) =>
     act(() => usePromptSuggestionStore.getState().apply(event(over) as never))
 
-  it('shows ghost text only when the draft is empty', () => {
+  it('shows the suggestion after the messages, not in the composer, while the draft is empty', () => {
     renderPanel()
-    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
     push()
     expect(screen.getByTestId('prompt-suggestion-text')).toHaveTextContent('run the tests')
     expect(screen.getByTestId('prompt-suggestion-hint')).toHaveTextContent('Tab')
-    expect(textarea().placeholder).toBe('')
+    expect(textarea().placeholder).toBe('Write a message...')
 
     fireEvent.change(textarea(), { target: { value: 'hello' } })
-    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
   })
 
   it('announces the suggestion and the Tab shortcut to screen readers; Shift+Tab still moves focus', () => {
@@ -65,7 +65,7 @@ describe('AgentTranscriptPanel next-prompt ghost text', () => {
   it('is hidden while the agent is working', () => {
     renderPanel(SessionStatus.WORKING)
     push()
-    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
   })
 
   it('Tab inserts the suggestion', () => {
@@ -73,7 +73,7 @@ describe('AgentTranscriptPanel next-prompt ghost text', () => {
     push()
     fireEvent.keyDown(textarea(), { key: 'Tab' })
     expect(textarea().value).toBe('run the tests')
-    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
   })
 
   it('Right arrow inserts it when the draft is empty', () => {
@@ -83,10 +83,10 @@ describe('AgentTranscriptPanel next-prompt ghost text', () => {
     expect(textarea().value).toBe('run the tests')
   })
 
-  it('clicking the Tab hint inserts it', () => {
+  it('clicking the card inserts it', () => {
     renderPanel()
     push()
-    fireEvent.click(screen.getByTestId('prompt-suggestion-hint'))
+    fireEvent.click(screen.getByTestId('prompt-suggestion-accept'))
     expect(textarea().value).toBe('run the tests')
   })
 
@@ -95,7 +95,7 @@ describe('AgentTranscriptPanel next-prompt ghost text', () => {
     push()
     const prevented = fireEvent.keyDown(textarea(), { key: 'Escape' })
     expect(prevented).toBe(false)
-    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
     // Tab is no longer intercepted: the default (move focus) is not prevented.
     expect(fireEvent.keyDown(textarea(), { key: 'Tab' })).toBe(true)
     expect(textarea().value).toBe('')
@@ -111,24 +111,32 @@ describe('AgentTranscriptPanel next-prompt ghost text', () => {
     const el = textarea()
     // The user typed straight into the DOM node before React saw the change.
     el.value = 'typing'
-    fireEvent.click(screen.getByTestId('prompt-suggestion-hint'))
+    fireEvent.click(screen.getByTestId('prompt-suggestion-accept'))
     expect(el.value).toBe('typing')
     fireEvent.keyDown(el, { key: 'Tab' })
     expect(el.value).toBe('typing')
   })
 
-  it('removes the ghost when the suggestion is cleared', () => {
+  it('dismisses it with the close button', () => {
+    renderPanel()
+    push()
+    fireEvent.click(screen.getByTestId('prompt-suggestion-dismiss'))
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
+    expect(textarea().value).toBe('')
+  })
+
+  it('removes the card when the suggestion is cleared', () => {
     renderPanel()
     push()
     push({ text: null })
-    expect(screen.queryByTestId('prompt-suggestion-ghost')).toBeNull()
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
   })
 
-  it('follows text direction and truncates instead of overlapping the toolbar', () => {
+  it('follows text direction and wraps the whole text', () => {
     renderPanel()
     push({ text: 'שלום עולם' })
     const text = screen.getByTestId('prompt-suggestion-text')
     expect(text).toHaveAttribute('dir', 'auto')
-    expect(text.className).toContain('truncate')
+    expect(text.className).toContain('break-words')
   })
 })
