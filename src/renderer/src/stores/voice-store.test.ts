@@ -5,6 +5,7 @@ vi.mock('@/lib/voice-capture', () => ({
     isCapturing: false,
     start: vi.fn(async () => true),
     stop: vi.fn(),
+    flush: vi.fn(),
   },
 }))
 

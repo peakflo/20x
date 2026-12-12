@@ -22,6 +22,9 @@ const CHAT_LINES = 6
  * Reading aloud shows nothing. The user hears the answer, so a bubble that says
  * so tells them what they already know and covers the screen while it does it.
  * Escape still stops the reading, and so does speaking.
+ *
+ * An LFM3 reply is the exception: the microphone is open while it plays, and an
+ * open microphone is always shown.
  */
 export function VoiceOverlay() {
   // Hidden until the optional runtime is installed and voice is switched on.
@@ -41,20 +44,22 @@ export function VoiceOverlay() {
   // Nothing is drawn while an answer is read, but Escape must still stop it.
   const speaking = useVoiceStore((s) => s.speaking)
   const stopSpeaking = useVoiceStore((s) => s.stopSpeaking)
+  const replyMic = useVoiceStore((s) => s.replyMic)
 
   // Escape cancels the current turn or the open confirmation.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       if (confirmation) void dismiss()
-      else if (state === 'listening') void cancel()
+      // The microphone is open in both, and Escape always closes it.
+      else if (state === 'listening' || replyMic) void cancel()
       // Escape also stops speech. It is the one key a user reaches for when
       // the app is talking and they want it to stop.
       else if (speaking) void stopSpeaking()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [confirmation, state, dismiss, cancel, speaking, stopSpeaking])
+  }, [confirmation, state, replyMic, dismiss, cancel, speaking, stopSpeaking])
 
   useEffect(() => {
     if (!result) return undefined
@@ -86,8 +91,10 @@ export function VoiceOverlay() {
   // while a confirmed change ran, and the top-bar turn looked stuck.
   const working =
     mode === 'command' && (state === 'executing' || (transcribing && Boolean(final)))
+  const replying = replyMic && speaking
+  const micOpen = listening || replyMic
   const loudness = Math.min(Math.max(level, 0), 1)
-  const showBubble = listening || transcribing || working || Boolean(partial)
+  const showBubble = listening || replying || transcribing || working || Boolean(partial)
   const showChat =
     standalone &&
     chat.entries.length > 0 &&
@@ -110,14 +117,14 @@ export function VoiceOverlay() {
             <span
               className="absolute inset-0 rounded-full bg-primary transition-all duration-75"
               style={{
-                transform: `scale(${listening ? 0.7 + loudness * 1.0 : 0.7})`,
-                opacity: listening ? 0.12 + loudness * 0.68 : 0.12,
+                transform: `scale(${micOpen ? 0.7 + loudness * 1.0 : 0.7})`,
+                opacity: micOpen ? 0.12 + loudness * 0.68 : 0.12,
               }}
               aria-hidden
             />
             <Mic
               className="relative h-3.5 w-3.5 text-primary transition-opacity duration-75"
-              style={{ opacity: listening ? 0.5 + loudness * 0.5 : 1 }}
+              style={{ opacity: micOpen ? 0.5 + loudness * 0.5 : 1 }}
             />
           </span>
           <div className="min-w-0 flex-1">
@@ -125,7 +132,9 @@ export function VoiceOverlay() {
               {/* One word for one state. "Listening — pause to send" read as
                   an instruction to do something, when it only described what
                   happens next by itself. */}
-              {working
+              {replying
+                ? 'LFM3 is speaking'
+                : working
                 ? standalone
                   ? 'LFM3 is thinking'
                   : 'Working on it'
@@ -137,16 +146,16 @@ export function VoiceOverlay() {
                 sent is in the transcript above, and repeating it here says
                 the same thing twice. */}
             <p className="truncate text-sm text-foreground" data-testid="voice-transcript">
-              {working ? final || 'One moment…' : partial || (transcribing ? 'One moment…' : 'Speak now')}
+              {replying ? 'Talk to interrupt' : working ? final || 'One moment…' : partial || (transcribing ? 'One moment…' : 'Speak now')}
             </p>
           </div>
-          {listening && (
+          {micOpen && (
             <Button
               variant="ghost"
               size="icon"
               className="h-7 w-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-              onClick={() => void endTurn()}
-              title="Stop listening. Escape throws the words away instead."
+              onClick={() => void (listening ? endTurn() : cancel())}
+              title={listening ? 'Stop listening. Escape throws the words away instead.' : 'Stop LFM3 and the mic'}
               aria-label="Stop listening"
               data-testid="voice-stop"
             >
@@ -306,6 +315,7 @@ function VoiceChatPanel({ entries, latency }: { entries: VoiceConversationEntry[
               </span>
               {entry.text}
               {entry.pending && <span className="ml-0.5 animate-pulse">▍</span>}
+              {entry.cut && <span className="ml-1.5 text-[11px] text-muted-foreground">{entry.cut}</span>}
             </p>
           </div>
         ))}

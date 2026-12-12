@@ -2810,7 +2810,7 @@ else:
   const VOICE_TURN_MODES = ['dictation', 'command', 'conversation'] as const
   type VoiceTurnModeName = (typeof VOICE_TURN_MODES)[number]
 
-  ipcMain.handle('voice:startTurn', async (_, payload: { mode?: string; context?: Record<string, unknown> }) => {
+  ipcMain.handle('voice:startTurn', async (_, payload: { mode?: string; context?: Record<string, unknown>; interruption?: { playedMs?: unknown } }) => {
     // Validate against the whole set. Coercing an unknown value to 'dictation'
     // silently threw away 'conversation', which ended the loop after the first
     // sentence instead of keeping the microphone open.
@@ -2819,7 +2819,12 @@ else:
       : 'dictation'
     return requireVoice().startTurn(
       mode,
-      (payload?.context ?? {}) as Parameters<import('./voice/voice-session-manager').VoiceSessionManager['startTurn']>[1]
+      (payload?.context ?? {}) as Parameters<import('./voice/voice-session-manager').VoiceSessionManager['startTurn']>[1],
+      payload?.interruption
+        ? typeof payload.interruption.playedMs === 'number' && payload.interruption.playedMs >= 0
+          ? { playedMs: payload.interruption.playedMs }
+          : {}
+        : undefined
     )
   })
 

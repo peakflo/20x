@@ -32,6 +32,7 @@ import type {
   VoiceSnapshot,
   VoiceStateEvent,
   VoiceTurnMode,
+  VoiceInterruption,
   VoiceUiContext,
   VoiceViewName
 } from '@shared/voice'
@@ -939,8 +940,14 @@ export const voiceApi = {
   getPermission: (): Promise<{ status: MicrophonePermission }> => window.electronAPI.voice.getPermission(),
   requestPermission: (): Promise<{ status: MicrophonePermission }> =>
     window.electronAPI.voice.requestPermission(),
-  startTurn: (mode: VoiceTurnMode, context: VoiceUiContext): Promise<{ turnId: string } | { error: string }> =>
-    window.electronAPI.voice.startTurn(mode, context),
+  startTurn: (
+    mode: VoiceTurnMode,
+    context: VoiceUiContext,
+    interruption?: VoiceInterruption
+  ): Promise<{ turnId: string; seq?: number } | { error: string }> =>
+    interruption
+      ? window.electronAPI.voice.startTurn(mode, context, interruption)
+      : window.electronAPI.voice.startTurn(mode, context),
   pushAudio: (turnId: string, chunk: Uint8Array): Promise<void> =>
     window.electronAPI.voice.pushAudio(turnId, chunk),
   endTurn: (turnId: string): Promise<void> => window.electronAPI.voice.endTurn(turnId),

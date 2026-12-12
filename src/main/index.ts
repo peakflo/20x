@@ -467,6 +467,7 @@ function createWindow(): void {
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     console.error(`[Main] Renderer crashed: reason=${details.reason}, exitCode=${details.exitCode}`)
     if (details.reason !== 'clean-exit') {
+      voiceSessionManager?.rendererGone()
       console.log('[Main] Attempting to reload renderer...')
       setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -512,6 +513,8 @@ function createWindow(): void {
     : null // file:// URL set after loadFile
   const mw = mainWindow // capture non-null reference for closure
   mw.webContents.on('did-navigate', (_event, url) => {
+    // A reload drops the microphone, so main must not go on listening to it.
+    voiceSessionManager?.rendererGone()
     const appOrigins = ['http://localhost:', 'file://']
     const isAppUrl = appOrigins.some((origin) => url.startsWith(origin))
     if (!isAppUrl) {

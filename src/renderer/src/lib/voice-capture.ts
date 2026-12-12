@@ -63,6 +63,8 @@ export class VoiceCapture {
   private source: MediaStreamAudioSourceNode | null = null
   private pending: number[] = []
   private handlers: VoiceCaptureHandlers | null = null
+  /** Counts `stop` calls, so one made while the microphone is opening is kept. */
+  private stops = 0
 
   get isCapturing(): boolean {
     return this.stream !== null
@@ -99,13 +101,14 @@ export class VoiceCapture {
 
   async start(handlers: VoiceCaptureHandlers, deviceId?: string): Promise<boolean> {
     if (this.stream) return true
+    const stops = this.stops
     try {
       await this.ensureGraph()
       const context = this.context
       const node = this.node
       if (!context || !node) throw new Error('The audio graph is not available.')
 
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
           channelCount: 1,
@@ -114,14 +117,20 @@ export class VoiceCapture {
           autoGainControl: true,
         },
       })
-      // A context can be suspended by the browser between turns.
-      if (context.state === 'suspended') await context.resume()
-
+      if (stops !== this.stops || this.stream) {
+        // Stopped, or opened by another call, in the meantime. Without this the
+        // microphone would stay open with nothing left to close it.
+        stream.getTracks().forEach((track) => track.stop())
+        return this.stream !== null
+      }
+      this.stream = stream
       this.handlers = handlers
-      this.source = context.createMediaStreamSource(this.stream)
+      this.source = context.createMediaStreamSource(stream)
       this.source.connect(node)
       // The worklet emits no audio, so it is not connected to the destination:
       // the user never hears their own microphone.
+      // A context can be suspended by the browser between turns.
+      if (context.state === 'suspended') await context.resume()
       return true
     } catch (err) {
       this.stop()
@@ -132,6 +141,7 @@ export class VoiceCapture {
 
   /** Flushes whatever is buffered and releases the microphone. */
   stop(): void {
+    this.stops += 1
     this.flush()
     this.source?.disconnect()
     this.stream?.getTracks().forEach((track) => track.stop())
@@ -161,7 +171,8 @@ export class VoiceCapture {
     }
   }
 
-  private flush(): void {
+  /** Hands over the audio that does not fill a batch yet. The microphone stays open. */
+  flush(): void {
     if (this.pending.length === 0) return
     this.emit(this.pending.splice(0, this.pending.length))
   }

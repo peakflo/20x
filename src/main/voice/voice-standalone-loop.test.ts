@@ -276,6 +276,8 @@ describe('VoiceStandaloneToolLoop', () => {
       expect(await loop.run('t1', 'tell me a long story', [], { speak: true, signal: abort.signal })).toEqual({
         status: 'cancelled',
         turnId: 't1',
+        history: [{ role: 'user', content: 'tell me a long story' }],
+        steps: [],
       })
     })
   })

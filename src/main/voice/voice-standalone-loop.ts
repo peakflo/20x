@@ -79,8 +79,8 @@ export type StandaloneOutcome = VoiceActionOutcome & {
   spoken?: boolean
   /**
    * What this turn adds to the conversation history: the user's words, any
-   * tool call and compact result, and the reply. Empty when the turn did not
-   * finish (a confirmation is pending).
+   * tool call and compact result, and the reply. Absent while a confirmation
+   * is pending. A cancelled turn has no reply, only what happened before it.
    */
   history?: StandaloneChatMessage[]
 }
@@ -112,6 +112,12 @@ export class VoiceStandaloneToolLoop {
     const turn: StandaloneChatMessage[] = [user]
     const steps: StandaloneStep[] = []
     let previousCallKey: string | null = null
+    const cancelled = (): StandaloneOutcome => ({
+      status: 'cancelled',
+      turnId,
+      history: [...turn],
+      steps: steps.map(publicStep),
+    })
     const remember = (outcome: StandaloneOutcome): StandaloneOutcome => {
       if (outcome.status === 'executed' || outcome.status === 'rejected') {
         outcome.history = [...turn, { role: 'assistant', content: outcome.message }]
@@ -120,14 +126,17 @@ export class VoiceStandaloneToolLoop {
     }
 
     for (let step = 0; step < this.maxSteps; step++) {
-      if (options.signal?.aborted) return { status: 'cancelled', turnId }
+      if (options.signal?.aborted) return cancelled()
       let reply: string | StandaloneSpokenReply
       try {
         reply = await this.deps.generate({ messages, tools, ...(options.speak ? { speak: true } : {}) })
       } catch (err) {
-        if (options.signal?.aborted) return { status: 'cancelled', turnId }
+        if (options.signal?.aborted) return cancelled()
         return remember(this.rejected(turnId, 'failed', `LFM3 could not answer${errorSuffix(err)}`, steps))
       }
+
+      // Stopped while the model was deciding: nothing is run or proposed.
+      if (options.signal?.aborted) return cancelled()
 
       if (typeof reply !== 'string') {
         // Spoken already, as it was generated. Keep the words for the overlay

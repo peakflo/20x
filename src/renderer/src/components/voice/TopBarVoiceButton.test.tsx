@@ -319,6 +319,20 @@ describe('TopBarVoiceButton', () => {
       expect(useUIStore.getState().showOrchestrator).toBe(true)
     })
 
+    it('shows that the microphone is open during the reply, and closes it', async () => {
+      const cancel = vi.fn(async () => undefined)
+      // LFM3 is working on the answer, so the button used to be disabled here.
+      useVoiceStore.setState({ standalone: true, replyMic: true, state: 'executing', cancel: cancel as never })
+      render(<TopBarVoiceButton />)
+      const button = screen.getByTestId('voice-mic-button')
+      expect(button).toBeEnabled()
+      expect(button).toHaveAttribute('aria-pressed', 'true')
+      expect(button).toHaveAttribute('title', 'Stop LFM3 and the mic')
+      fireEvent.click(button)
+      expect(cancel).toHaveBeenCalledTimes(1)
+      act(() => useVoiceStore.setState({ replyMic: false }))
+    })
+
     it('leaves the microphone inside a message box dictating', async () => {
       const startTurn = vi.fn(async () => undefined)
       useVoiceStore.setState({ standalone: true, conversation: false, startTurn: startTurn as never })

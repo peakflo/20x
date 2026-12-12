@@ -193,10 +193,10 @@ export class VoiceSpeechService {
     return this.engine() === 'lfm3' && this.lfm3Client ? this.lfm3Backend : this.worker
   }
 
-  private onAudio: (() => void) | null = null
+  private onAudio: ((chunk: { ms: number; source: VoiceSpeechRequest['source'] }) => void) | null = null
 
-  /** Called for every chunk of audio sent to the speaker (latency reports). */
-  setAudioListener(listener: (() => void) | null): void {
+  /** Called for every chunk of audio sent to the speaker. */
+  setAudioListener(listener: typeof this.onAudio): void {
     this.onAudio = listener
   }
 
@@ -888,7 +888,7 @@ export class VoiceSpeechService {
   private onChunk(chunk: VoiceTtsChunk): void {
     if (!this.active || this.active.speechId !== chunk.speechId) return
     if (chunk.sampleRate > 0) this.sampleRate = chunk.sampleRate
-    this.onAudio?.()
+    this.onAudio?.({ ms: (chunk.pcm.length / 2 / (chunk.sampleRate || this.sampleRate)) * 1000, source: this.active.source })
     this.options.notifyRenderer(VOICE_TTS_EVENTS.speechChunk, {
       speechId: chunk.speechId,
       index: chunk.index,

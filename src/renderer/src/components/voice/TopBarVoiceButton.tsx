@@ -34,6 +34,7 @@ export function TopBarVoiceButton(): React.JSX.Element | null {
   // tool loop (task tools, spoken reply) instead of dictating to Mastermind.
   const standalone = useVoiceStore((s) => s.standalone)
 
+  const replyMic = useVoiceStore((s) => s.replyMic)
   const availability = useVoiceStore(selectVoiceMicAvailability)
   const lfm3Problem = useVoiceStore(selectLfm3Problem)
   const setSettingsTab = useUIStore((s) => s.setSettingsTab)
@@ -72,7 +73,7 @@ export function TopBarVoiceButton(): React.JSX.Element | null {
         mode="command"
         emphasis="strong"
         className="h-7 w-7"
-        title="Talk to LFM3"
+        title={replyMic ? 'Stop LFM3 and the mic' : 'Talk to LFM3'}
       />
     )
   }

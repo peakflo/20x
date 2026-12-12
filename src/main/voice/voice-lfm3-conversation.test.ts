@@ -80,4 +80,17 @@ describe('VoiceChatMemory', () => {
     memory.removeEntry(id)
     expect(memory.view().at(-1)?.text).toBe(`line ${VOICE_CHAT_MAX_ENTRIES + 4}`)
   })
+
+  it('keeps the place of a turn that finishes after the next one began', () => {
+    const memory = new VoiceChatMemory()
+    const slow = memory.reserveTurn()
+    expect(memory.history()).toEqual([])
+    memory.addTurn([{ role: 'user', content: 'second' }])
+    memory.setTurn(slow, [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'a long reply' }])
+    memory.setReply(slow, 'a long...')
+    expect(memory.history().map((m) => m.content)).toEqual(['first', 'a long...', 'second'])
+    memory.clear()
+    memory.setTurn(slow, [{ role: 'user', content: 'first' }])
+    expect(memory.history()).toEqual([]) // forgotten stays forgotten
+  })
 })

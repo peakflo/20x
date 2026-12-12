@@ -469,6 +469,19 @@ export interface VoiceConversationEntry {
   tools?: string[]
   /** A failure, shown differently. */
   error?: boolean
+  /**
+   * The reply was cut short: the user talked over it, or stopped it. `text` is
+   * then what was spoken, as best known.
+   */
+  cut?: VoiceReplyCut
+}
+
+export type VoiceReplyCut = 'interrupted' | 'stopped'
+
+/** The user started talking while LFM3 was speaking. */
+export interface VoiceInterruption {
+  /** How much of the reply had been heard, when the speaker knows it. */
+  playedMs?: number
 }
 
 /** Per-turn timings, measured from the end of the user's speech. */
@@ -490,6 +503,12 @@ export interface VoiceStateEvent {
   state: VoiceState
   turnId?: string | null
   detail?: string
+  /**
+   * Counts up with every state change. `startTurn` returns the count its turn
+   * began at, so a state that belongs to the turn before it is recognised even
+   * when it arrives later than that answer.
+   */
+  seq?: number
 }
 
 export interface VoiceStatusEvent {

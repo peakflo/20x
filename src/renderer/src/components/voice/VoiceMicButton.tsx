@@ -96,7 +96,11 @@ export function VoiceMicButton({
   const ownsByComposer = Boolean(turnId && myKey && getActiveComposer() === myKey)
   const mine = owns.current || ownsByComposer
 
-  const listening = mine && turnId !== null && state === 'listening'
+  // LFM3 listens while it replies, so the user can interrupt it. The button that
+  // talks to LFM3 shows the open microphone and closes it.
+  const replyMic = useVoiceStore((s) => s.replyMic)
+  const replying = mode === 'command' && replyMic
+  const listening = replying || (mine && turnId !== null && state === 'listening')
 
   const toggle = useCallback(() => {
     // Either button can stop the turn it shares: the one that started it, and
@@ -107,6 +111,10 @@ export function VoiceMicButton({
       return
     }
     if (turnId) return // another control is listening
+    if (replying) {
+      void cancel()
+      return
+    }
     owns.current = true
     onBeforeStart?.()
 
@@ -128,7 +136,7 @@ export function VoiceMicButton({
     void startTurn(loop ? 'conversation' : mode).then(() => {
       if (!useVoiceStore.getState().turnId) owns.current = false
     })
-  }, [mine, turnId, endTurn, startTurn, mode, conversational, onSubmit, composerKey, onBeforeStart])
+  }, [mine, turnId, replying, cancel, endTurn, startTurn, mode, conversational, onSubmit, composerKey, onBeforeStart])
 
   // Escape drops the turn without inserting anything.
   useEffect(() => {
@@ -152,7 +160,7 @@ export function VoiceMicButton({
 
   // A model can take seconds to load, and the click waits for it. Without
   // this the button looked idle and the user thought nothing had happened.
-  const busy = state === 'transcribing' || state === 'executing' || engineState === 'loading'
+  const busy = !replying && (state === 'transcribing' || state === 'executing' || engineState === 'loading')
   // Idle emphasis is a tint and the accent colour, so the control keeps its
   // size and only its weight changes.
   const accent =

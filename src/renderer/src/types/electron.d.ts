@@ -68,6 +68,7 @@ import type {
   VoiceSnapshot,
   VoiceStateEvent,
   VoiceTurnMode,
+  VoiceInterruption,
   VoiceUiContext,
   VoiceViewName,
   MicrophonePermission
@@ -653,8 +654,9 @@ interface ElectronAPI {
     requestPermission: () => Promise<{ status: MicrophonePermission }>
     startTurn: (
       mode: VoiceTurnMode,
-      context: VoiceUiContext
-    ) => Promise<{ turnId: string } | { error: string }>
+      context: VoiceUiContext,
+      interruption?: VoiceInterruption
+    ) => Promise<{ turnId: string; seq?: number } | { error: string }>
     pushAudio: (turnId: string, chunk: Uint8Array) => Promise<void>
     endTurn: (turnId: string) => Promise<void>
     cancelTurn: (turnId?: string) => Promise<void>

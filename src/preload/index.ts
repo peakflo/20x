@@ -724,8 +724,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setEnabled: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke('voice:setEnabled', { enabled }),
     getPermission: (): Promise<{ status: string }> => ipcRenderer.invoke('voice:getPermission'),
     requestPermission: (): Promise<{ status: string }> => ipcRenderer.invoke('voice:requestPermission'),
-    startTurn: (mode: string, context: Record<string, unknown>): Promise<unknown> =>
-      ipcRenderer.invoke('voice:startTurn', { mode, context }),
+    startTurn: (mode: string, context: Record<string, unknown>, interruption?: { playedMs?: number }): Promise<unknown> =>
+      ipcRenderer.invoke('voice:startTurn', { mode, context, interruption }),
     // Raw 16-bit PCM, batched by the renderer. Never base64.
     pushAudio: (turnId: string, chunk: Uint8Array): Promise<void> =>
       ipcRenderer.invoke('voice:pushAudio', { turnId, chunk }),

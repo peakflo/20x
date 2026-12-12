@@ -20,6 +20,7 @@ export const VOICE_CHAT_IDLE_RESET_MS = 15 * 60 * 1000
 export const VOICE_CHAT_MAX_ENTRIES = 20
 
 interface Turn {
+  id: number
   messages: StandaloneChatMessage[]
   chars: number
 }
@@ -36,6 +37,7 @@ export class VoiceChatMemory {
   private entries: VoiceConversationEntry[] = []
   private lastActivity = 0
   private nextId = 1
+  private nextTurnId = 1
 
   constructor(
     private readonly limits: { maxTurns?: number; maxChars?: number; idleResetMs?: number } = {},
@@ -50,18 +52,53 @@ export class VoiceChatMemory {
 
   /** Records one finished turn (user words, tool calls and results, reply). */
   addTurn(messages: StandaloneChatMessage[]): void {
-    if (!messages.length) return
+    if (messages.length) this.setTurn(this.reserveTurn(), messages)
+  }
+
+  /**
+   * Keeps the place of a turn that is still being worked on. A turn the user
+   * interrupted can finish after the next one has begun (a tool call that was
+   * already running), and its result still belongs before it.
+   */
+  reserveTurn(): number {
     this.expireIfIdle()
-    this.turns.push({ messages: messages.map((m) => ({ ...m })), chars: sizeOf(messages) })
+    const id = this.nextTurnId++
+    this.turns.push({ id, messages: [], chars: 0 })
+    this.touch()
+    return id
+  }
+
+  /** Fills or replaces a turn. Does nothing once the turn has been forgotten. */
+  setTurn(id: number, messages: StandaloneChatMessage[]): void {
+    const turn = this.turns.find((t) => t.id === id)
+    if (!turn) return
+    turn.messages = messages.map((m) => ({ ...m }))
+    turn.chars = sizeOf(messages)
+    this.trim()
+    this.touch()
+  }
+
+  /** Replaces the reply of a turn with the part of it that was heard. */
+  setReply(id: number, content: string): void {
+    const turn = this.turns.find((t) => t.id === id)
+    const last = turn?.messages[turn.messages.length - 1]
+    if (!turn || last?.role !== 'assistant') return
+    this.setTurn(id, [...turn.messages.slice(0, -1), { role: 'assistant', content }])
+  }
+
+  dropTurn(id: number): void {
+    this.turns = this.turns.filter((t) => t.id !== id)
+  }
+
+  private trim(): void {
     const maxTurns = this.limits.maxTurns ?? VOICE_CHAT_MAX_TURNS
     const maxChars = this.limits.maxChars ?? VOICE_CHAT_MAX_CHARS
     while (this.turns.length > maxTurns) this.turns.shift()
     while (this.turns.length > 1 && this.turns.reduce((sum, t) => sum + t.chars, 0) > maxChars) this.turns.shift()
-    this.touch()
   }
 
   get turnCount(): number {
-    return this.turns.length
+    return this.turns.filter((turn) => turn.messages.length).length
   }
 
   // ── What the overlay shows ────────────────────────────────

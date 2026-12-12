@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { cleanup, render, screen, act } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, act } from '@testing-library/react'
 import { VoiceOverlay } from './VoiceOverlay'
 import { useVoiceStore } from '@/stores/voice-store'
 import type { VoiceIntentProposal } from '@shared/voice'
@@ -14,6 +14,8 @@ const CREATE_PROPOSAL: VoiceIntentProposal = {
 
 function reset(partial: Partial<ReturnType<typeof useVoiceStore.getState>> = {}): void {
   useVoiceStore.setState({
+    speaking: false,
+    replyMic: false,
     available: true,
     enabled: true,
     runtime: { installed: true, version: '1.0.0', modulePath: '/tmp/voice', sizeBytes: 0 },
@@ -245,5 +247,33 @@ describe('VoiceOverlay — LFM3 conversation', () => {
     reset({ standalone: false, chat: { entries }, chatUpdatedAt: Date.now() })
     render(<VoiceOverlay />)
     expect(screen.queryByTestId('voice-chat')).not.toBeInTheDocument()
+  })
+
+  it('shows the open microphone while LFM3 speaks, and how to use it', async () => {
+    const cancel = vi.fn(async () => undefined)
+    reset({ standalone: true, speaking: true, replyMic: true, cancel, final: 'tell me a story', mode: 'command' })
+    render(<VoiceOverlay />)
+    expect(screen.getByText('LFM3 is speaking')).toBeInTheDocument()
+    expect(screen.getByTestId('voice-transcript').textContent).toBe('Talk to interrupt')
+    fireEvent.click(screen.getByTestId('voice-stop'))
+    expect(cancel).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(cancel).toHaveBeenCalledTimes(2)
+  })
+
+  it('claims no open microphone when it is closed', () => {
+    reset({ standalone: true, speaking: true, replyMic: false })
+    render(<VoiceOverlay />)
+    expect(screen.queryByText('Talk to interrupt')).not.toBeInTheDocument()
+  })
+
+  it('marks a reply that was cut short', () => {
+    reset({
+      standalone: true,
+      chat: { entries: [{ id: '1', role: 'assistant', text: 'Once upon a…', cut: 'interrupted' }] },
+      chatUpdatedAt: Date.now(),
+    })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-chat-assistant').textContent).toContain('Once upon a…interrupted')
   })
 })
