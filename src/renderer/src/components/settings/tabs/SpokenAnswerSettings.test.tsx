@@ -160,6 +160,26 @@ describe('Settings → Voice → Spoken answers', () => {
     expect(previewVoice).toHaveBeenCalledWith('system:Samantha')
   })
 
+  it('offers the two LFM3 voices by a single word each', () => {
+    const voice = { engine: 'lfm3' as const, modelId: 'lfm3', language: 'en', description: '' }
+    reset({
+      engine: 'lfm3',
+      voices: [
+        { ...voice, id: 'lfm3:female', label: 'Female', speakerId: 0 },
+        { ...voice, id: 'lfm3:male', label: 'Male', speakerId: 1 },
+      ],
+      voiceId: 'lfm3:female',
+    })
+    render(<SpokenAnswerSettings />)
+
+    const select = screen.getByTestId('tts-voice-select')
+    expect([...select.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['Female', 'Male'])
+    fireEvent.change(select, { target: { value: 'lfm3:male' } })
+    expect(setTtsVoice).toHaveBeenCalledWith('lfm3:male')
+    fireEvent.click(screen.getByTestId('tts-preview'))
+    expect(previewVoice).toHaveBeenCalledWith('lfm3:female')
+  })
+
   it('says what is missing instead of failing quietly', () => {
     reset({
       status: { state: 'model_missing', message: 'Download “English — fast” to use this voice.' },

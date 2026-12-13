@@ -161,6 +161,12 @@ click on the microphone sends at once.
 - The pause is 1.6 s by default. A value chosen in Voice settings wins.
 - `voice-turn-detector.ts` compares the voice with the room, not with a fixed
   level.
+- Everything LFM3 says has one voice, Female (default) or Male, chosen in
+  Settings → Voice → Voice and used from the next reply on. The worker writes a
+  reply and speaks it sentence by sentence in the model's speech mode, the only
+  mode with a choice of voice. Its interleaved text and audio mode takes another
+  speaker from reply to reply, whatever the prompt says.
+- The worker spells numbers out, because the speech mode misreads digits.
 - With no speech for 10 s of audio, or no audio for 10 s, the turn ends with a
   message. Two empty turns in a row stop Keep talking.
 - Each turn is logged to `<userData>/logs/voice.log`: turn, microphone, levels,

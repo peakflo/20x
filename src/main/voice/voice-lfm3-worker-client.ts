@@ -15,6 +15,7 @@
 import { spawn } from 'child_process'
 import { EventEmitter } from 'events'
 import { join } from 'path'
+import type { Lfm3Voice } from '../../shared/voice-tts'
 import { unpackedAsarPath } from './voice-worker-client'
 
 /** The parts of a child process the client uses. Tests pass a fake. */
@@ -72,6 +73,8 @@ export interface Lfm3ChatRequest {
   tools?: unknown[]
   /** Speak a direct answer (streamed audio) instead of returning text only. */
   speak?: boolean
+  /** The voice of a spoken answer. */
+  voice?: Lfm3Voice
   /** System prompt for the spoken reply (without the tool catalogue). */
   speakSystem?: string
   /** A tool is required: the reply starts with this text and the model goes on from there. */
@@ -92,8 +95,6 @@ export interface Lfm3ChatResult {
   /** Worker-side timings, for the latency log. */
   decisionMs?: number
   speakPrefillMs?: number
-  /** The interleaved reply came out without audio and was spoken with TTS. */
-  ttsFallback?: boolean
 }
 
 export interface Lfm3AsrResult {
@@ -230,13 +231,12 @@ export class Lfm3WorkerClient extends EventEmitter {
       firstAudioMs: typeof result.firstAudioMs === 'number' ? result.firstAudioMs : null,
       ...(typeof result.decisionMs === 'number' ? { decisionMs: result.decisionMs } : {}),
       ...(typeof result.speakPrefillMs === 'number' ? { speakPrefillMs: result.speakPrefillMs } : {}),
-      ...(result.ttsFallback === true ? { ttsFallback: true } : {}),
     }
   }
 
-  /** Speaks `text` with the LFM3 voice, streaming audio as it is produced. */
-  async tts(text: string, handlers: Lfm3StreamHandlers = {}): Promise<Lfm3TtsResult> {
-    const result = await this.request('tts', { text }, handlers)
+  /** Speaks `text`, streaming audio as it is produced. */
+  async tts(text: string, voice: Lfm3Voice, handlers: Lfm3StreamHandlers = {}): Promise<Lfm3TtsResult> {
+    const result = await this.request('tts', { text, voice }, handlers)
     return { text: String(result.text ?? text), ms: Number(result.ms ?? 0), audioChunks: Number(result.audioChunks ?? 0) }
   }
 

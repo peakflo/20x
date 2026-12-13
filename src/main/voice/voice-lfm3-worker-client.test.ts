@@ -102,11 +102,11 @@ describe('Lfm3WorkerClient', () => {
     const onText = vi.fn()
     const onAudio = vi.fn()
     const pending = ctx.client.chat(
-      { messages: [{ role: 'user', content: 'hi' }], speak: true, speakSystem: 'Be brief.' },
+      { messages: [{ role: 'user', content: 'hi' }], speak: true, voice: 'male', speakSystem: 'Be brief.' },
       { onDecision, onText, onAudio }
     )
     const req = await waitFor(() => ctx.current().written.find((m) => m.op === 'chat'))
-    expect(req).toMatchObject({ speak: true, speakSystem: 'Be brief.', messages: [{ role: 'user', content: 'hi' }] })
+    expect(req).toMatchObject({ speak: true, voice: 'male', speakSystem: 'Be brief.', messages: [{ role: 'user', content: 'hi' }] })
     const pcm = Buffer.from([0, 1, 2, 3])
     ctx.current().send({ id: req.id, type: 'decision', kind: 'answer', ms: 90 })
     ctx.current().send({ id: req.id, type: 'text', delta: 'Hello' })
@@ -134,8 +134,9 @@ describe('Lfm3WorkerClient', () => {
   it('reports a worker error for one request and keeps serving the next', async () => {
     const ctx = setup()
     client = ctx.client
-    const failing = ctx.client.tts('hello')
+    const failing = ctx.client.tts('hello', 'male')
     const req = await waitFor(() => ctx.current().written.find((m) => m.op === 'tts'))
+    expect(req).toMatchObject({ text: 'hello', voice: 'male' })
     ctx.current().send({ id: req.id, type: 'error', message: 'ValueError: bad' })
     await expect(failing).rejects.toMatchObject({ code: 'failed', message: 'ValueError: bad' })
     expect(ctx.client.state).toBe('ready')

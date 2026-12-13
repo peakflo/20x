@@ -666,8 +666,10 @@ export const STANDALONE_SYSTEM_PROMPT = [
 ].join(' ')
 
 /**
- * The prompt for a spoken reply. LFM3 answers in its interleaved text+audio
- * voice-chat mode, which works best with a short prompt and no tool catalogue.
+ * The prompt for a spoken reply, which works best short and without the tool
+ * catalogue. The last sentence is how the checkpoint is told to chat. Only text
+ * is generated, and the worker speaks it in the chosen voice, but without that
+ * sentence the model more often promises what it cannot do.
  * It has to know that the tools exist all the same: without that it told users
  * that it had no access to their tasks, and repeated it on every later turn.
  */

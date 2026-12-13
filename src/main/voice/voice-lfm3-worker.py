@@ -12,14 +12,14 @@ stdout. Everything else the libraries print goes to stderr.
   <- {"id": "1", "type": "result", "text": "...", "ms": 512}
 
   -> {"id": "2", "op": "chat", "messages": [...], "tools": [...], "speak": true,
-      "maxTokens": 400}
+      "voice": "female", "maxTokens": 400}
   <- {"id": "2", "type": "decision", "kind": "answer" | "tool_call", "ms": 380}
   <- {"id": "2", "type": "text", "delta": "The capital"}          (speak only)
   <- {"id": "2", "type": "audio", "pcm16": "<base64 24 kHz>", "sampleRate": 24000}
   <- {"id": "2", "type": "result", "kind": "answer", "text": "...", "ms": 4100}
      or {"id": "2", "type": "result", "kind": "tool_call", "text": "<tool_call>..."}
 
-  -> {"id": "3", "op": "tts", "text": "Created the task."}
+  -> {"id": "3", "op": "tts", "text": "Created the task.", "voice": "female"}
   <- audio events, then {"id": "3", "type": "result", "text": "...", "ms": ...}
 
   -> {"op": "cancel", "target": "2"}     stops request 2 between two slots
@@ -30,9 +30,14 @@ On start the worker emits {"type": "ready", "loadMs": ...} or {"type": "fatal", 
 A chat request decides in one pass: the prompt (system prompt, tool catalogue,
 history, user words) is prefilled once and the first token is sampled in text
 mode. If it opens a tool call, text generation continues and the call is
-returned for validation by 20x. Otherwise the reply is spoken: the same cache
-continues in interleaved text+audio mode and audio is streamed while it is
-generated. The system prompt and tool catalogue are prefilled once and reused.
+returned for validation by 20x. Otherwise the reply is written and spoken one
+sentence at a time, and audio is streamed while it is generated. The system
+prompt and tool catalogue are prefilled once and reused.
+
+All speech is made in the checkpoint's TTS mode. Its system prompt names a
+"female" or a "male" voice, and each is one steady speaker. The interleaved
+text+audio mode of the checkpoint has no such choice: it picks a speaker for
+every reply, mostly a woman, sometimes a man, and ignores a voice in the prompt.
 
 "prefix" requires a tool: the reply is made to start with that text (the opening
 of a tool call) and the model continues it. "answerOnly" skips the decision.
@@ -81,11 +86,13 @@ try:
     CONFIG = model.config
     FRAME_TOKEN = CONFIG.audio_out_token_id
     EOS_CODE = CONFIG.audio_eos_code
-    MIXED_START = CONFIG.mixed_start_token_id
     AUDIO_START = CONFIG.audio_start_token_id
-    TEXT_END = CONFIG.text_end_token_id
+    END_IDS = {CONFIG.text_end_token_id, *np.atleast_1d(CONFIG.eos_token_id).tolist()}
+    THINK_IDS = tokenizer.encode("<think>", add_special_tokens=False)[:1]
     SAMPLE_RATE = codec.config.sampling_rate
     TOOL_CALL_IDS = tokenizer.encode("<tool_call>", add_special_tokens=False)
+    # A spoken reply is words only: reasoning or a tool call would be read aloud.
+    NOT_SPOKEN_IDS = [*THINK_IDS, *TOOL_CALL_IDS[:1]]
 except Exception as err:  # noqa: BLE001
     emit({"type": "fatal", "message": f"{type(err).__name__}: {err}"})
     traceback.print_exc()
@@ -110,6 +117,11 @@ class _CacheProvider:
 _provider = _CacheProvider()
 object.__setattr__(model, "make_cache", _provider)
 
+# Text tokens the next generator may not write. Read once, when it starts.
+_never_written = model.placeholder_token_ids()
+_suppressed = []
+object.__setattr__(model, "placeholder_token_ids", lambda: [*_never_written, *_suppressed])
+
 # Prompt token tuple -> cache snapshot. Two kinds are kept: the system prompts
 # (with and without the tool catalogue), and the last full prompts of the
 # conversation. A conversation prompt is the previous prompt plus the reply and
@@ -118,8 +130,9 @@ _snapshots = {}
 _SNAPSHOTS_MAX = 8
 
 
-def _slots(ids, cache, mode=None, max_tokens=512, **extra):
+def _slots(ids, cache, mode=None, max_tokens=512, suppress=(), **extra):
     _provider.next = cache
+    _suppressed[:] = suppress
     return model.stream_slots(
         mx.array([ids]),
         generation_mode=mode,
@@ -146,6 +159,13 @@ def _remember(ids, cache):
     _snapshots[key] = copy.deepcopy(cache)
 
 
+def _recall(key):
+    """A copy of a snapshot. Most recently used last, so eviction drops the oldest."""
+    snapshot = _snapshots.pop(key)
+    _snapshots[key] = snapshot
+    return copy.deepcopy(snapshot)
+
+
 def _longest_snapshot(ids):
     """The longest remembered prompt that `ids` extends, or (0, None)."""
     best_len, best_key = 0, None
@@ -155,16 +175,13 @@ def _longest_snapshot(ids):
             best_len, best_key = n, key
     if best_key is None:
         return 0, None
-    # Most recently used last, so eviction drops the oldest.
-    snapshot = _snapshots.pop(best_key)
-    _snapshots[best_key] = snapshot
-    return best_len, copy.deepcopy(snapshot)
+    return best_len, _recall(best_key)
 
 
 def _prefixed_cache(prefix_ids):
     key = tuple(prefix_ids)
     if key in _snapshots:
-        return copy.deepcopy(_snapshots[key])
+        return _recall(key)
     cache = model.make_cache()
     _prefill(list(prefix_ids), cache)
     _remember(prefix_ids, cache)
@@ -184,7 +201,7 @@ def _encode(text, audio=None):
     return ids, extra
 
 
-def _start(messages, tools=None, remember=True):
+def _start(messages, tools=None, suppress=()):
     """Cache with the prompt prefilled and the first text-mode token."""
     full_ids, _ = _encode(_render(messages, tools))
     cache = None
@@ -192,14 +209,15 @@ def _start(messages, tools=None, remember=True):
     if messages and messages[0].get("role") == "system":
         prefix_ids, _ = _encode(_render(messages[:1], tools, generation_prompt=False))
         if len(prefix_ids) < len(full_ids) and full_ids[: len(prefix_ids)] == prefix_ids:
-            if tuple(prefix_ids) not in _snapshots:
-                _prefixed_cache(prefix_ids)
+            # Also marks the system prompt as used: a long conversation must not
+            # push it out, or the next conversation waits for it again.
+            _prefixed_cache(prefix_ids)
             n, cache = _longest_snapshot(full_ids)
             rest = full_ids[n:]
     if cache is None:
         cache = model.make_cache()
-    first = _prefill(rest, cache)
-    if remember and messages and messages[0].get("role") == "system" and len(messages) > 1:
+    first = _prefill(rest, cache, suppress=suppress)
+    if messages and messages[0].get("role") == "system" and len(messages) > 1:
         _remember(full_ids, cache)
     return cache, first
 
@@ -217,12 +235,13 @@ class AudioStreamer:
     LEFT = 4
     HOLD = 1
 
-    def __init__(self, req_id, first_frames=4, every=10):
+    def __init__(self, req_id, first_frames=4, every=10, index=0):
         self.req_id = req_id
         self.frames = []
         self.sent = 0
         self.first = first_frames
         self.every = every
+        self.index = index
         self.chunks = 0
         self.first_audio_ms = None
 
@@ -252,7 +271,7 @@ class AudioStreamer:
             "type": "audio",
             "pcm16": base64.b64encode(pcm16).decode("ascii"),
             "sampleRate": SAMPLE_RATE,
-            "index": self.chunks - 1,
+            "index": self.index + self.chunks - 1,
         })
 
 
@@ -266,30 +285,213 @@ def _check(req_id):
         raise Cancelled()
 
 
-def _speak(req_id, gen, max_seconds=None, emit_text=True):
-    """Runs an interleaved/audio generator, streaming audio and text deltas."""
-    streamer = AudioStreamer(req_id)
-    tokens = []
-    sent_text = ""
-    frames = 0
-    max_frames = int(max_seconds * SAMPLE_RATE / 1920) if max_seconds else None
-    for token, codes in gen:
+# ── Words to say ────────────────────────────────────────────
+# Plain text functions, tested on their own in voice-lfm3-worker-text.test.ts.
+
+_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+         "seventeen eighteen nineteen").split()
+_TENS = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".split()
+_SCALES = ((10**9, "billion"), (10**6, "million"), (1000, "thousand"))
+_ORDINALS = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth",
+             "twelve": "twelfth"}
+_FRACTIONS = {"1/2": "one half", "1/3": "one third", "2/3": "two thirds", "1/4": "one quarter", "3/4": "three quarters"}
+_CURRENCIES = {"$": ("dollar", "cent"), "€": ("euro", "cent"), "£": ("pound", "penny")}
+_NUMBER = r"\d{1,3}(?:,\d{3})+|\d+"
+
+
+def _cardinal(n):
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return _TENS[n // 10] + (f"-{_ONES[n % 10]}" if n % 10 else "")
+    if n < 1000:
+        return f"{_ONES[n // 100]} hundred" + (f" {_cardinal(n % 100)}" if n % 100 else "")
+    for size, name in _SCALES:
+        if n >= size:
+            return f"{_cardinal(n // size)} {name}" + (f" {_cardinal(n % size)}" if n % size else "")
+
+
+def _digits(text):
+    return " ".join(_ONES[int(d)] for d in text)
+
+
+def _integer(text):
+    """A whole number as it is said: 1813 is a year, 007 is three digits."""
+    plain = text.replace(",", "")
+    n = int(plain)
+    if len(plain) > 12 or (len(plain) > 1 and plain[0] == "0"):
+        return _digits(plain)
+    if plain == text and 1100 <= n < 2100 and not 2000 <= n < 2010:
+        rest = n % 100
+        return f"{_cardinal(n // 100)} " + ("hundred" if not rest else f"oh {_ONES[rest]}" if rest < 10 else _cardinal(rest))
+    return _cardinal(n)
+
+
+def _ordinal(n):
+    words = _cardinal(n)
+    head, last = re.match(r"(.*?)([a-z]+)$", words).groups()
+    return head + _ORDINALS.get(last, f"{last[:-1]}ieth" if last.endswith("y") else f"{last}th")
+
+
+def _decimal(match):
+    whole, parts = match[1], match[2].split(".")[1:]
+    return _cardinal(int(whole.replace(",", ""))) + "".join(f" point {_digits(part)}" for part in parts)
+
+
+def _money(match):
+    unit, small = _CURRENCIES[match[1]]
+    whole, cents, scale = int(match[2].replace(",", "")), match[3], match[4]
+    if scale:
+        return f"{_cardinal(whole)}{f' point {_digits(cents)}' if cents else ''} {scale} {unit}s"
+    words = f"{_cardinal(whole)} {unit}{'' if whole == 1 else 's'}"
+    if cents and len(cents) == 2 and int(cents):
+        small = small if int(cents) == 1 else "pence" if small == "penny" else f"{small}s"
+        words += f" and {_cardinal(int(cents))} {small}"
+    elif cents and len(cents) != 2:
+        words = f"{_cardinal(whole)} point {_digits(cents)} {unit}s"
+    return words
+
+
+def _clock(match):
+    hour, minute = int(match[1]), match[2]
+    if minute == "00":
+        return _cardinal(hour) if match[3] else f"{_cardinal(hour)} o'clock"
+    return f"{_cardinal(hour)} {'oh ' + _ONES[int(minute)] if minute[0] == '0' else _cardinal(int(minute))}"
+
+
+def _spell_numbers(text):
+    """Numbers as English words. In TTS mode the model misreads digits, also
+    short ones ("37" became "thirteen"). It reads words without a mistake."""
+    if not re.search(r"\d", text):
+        return text
+    for sign, word in (("*", "times"), ("×", "times"), ("+", "plus"), ("=", "equals")):
+        text = re.sub(rf"(?<=\d)\s*{re.escape(sign)}\s*(?=\d)", f" {word} ", text)
+    text = re.sub(r"(?<![\d/])([123]/[234])(?![\d/])", lambda m: _FRACTIONS.get(m[1], m[1]), text)
+    text = re.sub(r"([$€£])\s?(" + _NUMBER + r")(?:\.(\d+))?(?:\s(thousand|million|billion|trillion)\b)?", _money, text)
+    text = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b(?!:)(?=(\s?[ap]\.?m\b)?)", _clock, text, flags=re.IGNORECASE)
+    text = re.sub(r"(?<=\d)\s?%", " percent", text)
+    # A range, but not a date such as 2026-07-20 or an ID such as TSK-173-2.
+    text = re.sub(r"(?<![\w.-])(\d[\d,.]*)\s?[-–]\s?(?=\d[\d,.]*(?![\w-]))", r"\1 to ", text)
+    text = re.sub(r"(?<![\w.)])[-−](?=\d)", "minus ", text)
+    # The number of an ID is read digit by digit: TSK-17332.
+    text = re.sub(r"(?<=[A-Za-z]-)\d{3,}\b", lambda m: _digits(m[0]), text)
+    text = re.sub(r"\b(\d{1,4})(?:st|nd|rd|th)\b", lambda m: _ordinal(int(m[1])), text)
+    text = re.sub(r"(" + _NUMBER + r")((?:\.\d+)+)", _decimal, text)
+    # "20x" and "v2" keep their letters as a word of their own.
+    text = re.sub(rf"(?<=[A-Za-z])(?={_NUMBER})", " ", text)
+    return re.sub(rf"({_NUMBER})(?=([A-Za-z])?)", lambda m: _integer(m[1]) + (" " if m[2] else ""), text)
+
+
+def _speakable(text):
+    """The words to say: no Markdown, and numbers spelled out."""
+    text = re.sub(r"(^|\n)\s*[-•]\s+", r"\1", text)
+    text = re.sub(r"[*`#]+", "", _spell_numbers(text))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# The first sound waits for the first piece, so a long opening is cut at a clause.
+_LEAD_IN_CHARS = 60
+_MIN_PIECE_CHARS = 12
+_MAX_PIECE_CHARS = 200
+_SENTENCE_END = re.compile(r"[.!?…]+[\"'”’)\]]*\s+|\n+")
+# A full stop that does not end a sentence: "Dr.", "e.g.", "J.", "1." in a list.
+_NOT_AN_END = re.compile(r"(?:\b(?:mr|mrs|ms|dr|st|vs|prof|approx|[a-z])|(?:^|\n)\s*\d+)\.\s+$", re.IGNORECASE)
+
+
+def _next_piece(text, first):
+    """Length of the piece at the start of `text` that can be spoken, or 0."""
+    for match in _SENTENCE_END.finditer(text):
+        end = match.end()
+        if len(text[:end].strip()) >= _MIN_PIECE_CHARS and not _NOT_AN_END.search(text[:end]):
+            return end
+    limit = _LEAD_IN_CHARS if first else _MAX_PIECE_CHARS
+    if len(text) <= limit:
+        return 0
+    clause = max(text.rfind(mark, 0, limit) for mark in (", ", "; ", ": "))
+    if clause >= limit // 3:
+        return clause + 2
+    return 0 if first and len(text) <= _MAX_PIECE_CHARS else text.rfind(" ", 0, limit) + 1
+
+
+# ── Speech ──────────────────────────────────────────────────
+
+VOICES = ("female", "male")
+DEFAULT_VOICE = "female"
+# Speech sometimes ends on its first frame (audio sampling is not greedy).
+TTS_ATTEMPTS = 3
+
+
+def _voice(req):
+    voice = req.get("voice")
+    return voice if voice in VOICES else DEFAULT_VOICE
+
+
+def _tts_system(voice):
+    return f"Perform TTS in American English using a {voice} voice."
+
+
+class Speaker:
+    """Says the sentences of one request in one voice, as one audio stream."""
+
+    def __init__(self, req_id, voice, max_tokens=1200):
+        self.req_id = req_id
+        system = [{"role": "system", "content": _tts_system(voice)}]
+        self.system = system
+        self.prefix, _ = _encode(_render(system, generation_prompt=False))
+        self.max_tokens = max_tokens
+        self.chunks = 0
+        self.frames = 0
+        self.first_audio_ms = None
+
+    @property
+    def seconds(self):
+        return self.frames * 1920 / SAMPLE_RATE
+
+    def say(self, text):
+        text = _speakable(text)
+        if not text:
+            return
+        ids, _ = _encode(_render([*self.system, {"role": "user", "content": text}]))
+        for _attempt in range(TTS_ATTEMPTS):
+            cache = _prefixed_cache(self.prefix)
+            streamer = AudioStreamer(self.req_id, index=self.chunks)
+            gen = _slots([*ids[len(self.prefix):], AUDIO_START], cache, mode=None, max_tokens=self.max_tokens)
+            for _token, codes in gen:
+                _check(self.req_id)
+                if codes is not None and codes[0].item() != EOS_CODE:
+                    streamer.add(codes)
+            gen.close()
+            streamer.finish()
+            if streamer.chunks:
+                break
+        self.chunks += streamer.chunks
+        self.frames += len(streamer.frames)
+        if self.first_audio_ms is None:
+            self.first_audio_ms = streamer.first_audio_ms
+
+
+def _speak_reply(req_id, tokens, speaker, max_seconds=None):
+    """Writes the reply with `tokens` and speaks each sentence once it is there.
+    Returns the words that were spoken: a reply that is too long ends after a
+    sentence."""
+    ids = []
+    text = ""
+    spoken = 0
+    for token in tokens:
         _check(req_id)
-        if codes is not None:
-            if codes[0].item() != EOS_CODE:
-                streamer.add(codes)
-                frames += 1
-                if max_frames and frames >= max_frames:
-                    break
+        ids.append(token)
+        now = tokenizer.decode(ids, skip_special_tokens=True)
+        if len(now) <= len(text) or now.endswith("\ufffd"):
             continue
-        tokens.append(token)
-        text = tokenizer.decode(tokens, skip_special_tokens=True)
-        if emit_text and len(text) > len(sent_text) and not text.endswith("�"):
-            emit({"id": req_id, "type": "text", "delta": text[len(sent_text):]})
-            sent_text = text
-    gen.close()
-    streamer.finish()
-    return tokenizer.decode(tokens, skip_special_tokens=True).strip(), streamer
+        emit({"id": req_id, "type": "text", "delta": now[len(text):]})
+        text = now
+        while size := _next_piece(text[spoken:], spoken == 0):
+            speaker.say(text[spoken:spoken + size])
+            spoken += size
+            if max_seconds and speaker.seconds >= max_seconds:
+                return text[:spoken].strip()
+    speaker.say(text[spoken:])
+    return text.strip()
 
 
 # ── Operations ──────────────────────────────────────────────
@@ -360,48 +562,35 @@ def op_chat(req):
             tokens.append(token)
         return {"kind": "answer", "text": tokenizer.decode(tokens, skip_special_tokens=True).strip()}
 
-    # The reply is spoken in the interleaved mode the checkpoint uses for voice
-    # chat. That mode answers best under its own short system prompt without
-    # the tool catalogue, so the conversation is prefilled again under it (the
-    # system prompt itself is cached, so only the history is new work).
+    # The spoken reply has its own short system prompt without the tool
+    # catalogue, so the conversation is prefilled again under it (the system
+    # prompt itself is cached, so only the history is new work).
     if speak_system:
-        cache, _first = _start(_speak_messages(messages, speak_system))
+        cache, first = _start(_speak_messages(messages, speak_system), suppress=NOT_SPOKEN_IDS)
         _check(req_id)
     speak_ready_ms = round((time.perf_counter() - _request_started) * 1000)
-    text, streamer = _speak(
-        req_id,
-        _slots([MIXED_START], cache, mode=None, max_tokens=max_tokens),
-        max_seconds=req.get("maxSeconds"),
-    )
-    fallback = False
-    if streamer.chunks == 0 and text:
-        # The audio head sometimes samples end-of-speech on its first frame
-        # (audio sampling is not greedy), leaving a text-only reply. Speak the
-        # text here rather than make the app ask for it in a second request.
-        streamer = _tts(req_id, text)
-        fallback = True
-    return {"kind": "answer", "text": text, "spoken": True, "audioChunks": streamer.chunks,
-            "firstAudioMs": streamer.first_audio_ms, "decisionMs": decided_ms, "speakPrefillMs": speak_ready_ms,
-            "ttsFallback": fallback}
+    speaker = Speaker(req_id, _voice(req))
+    text = _speak_reply(req_id, _reply_tokens(first, cache, max_tokens), speaker, req.get("maxSeconds"))
+    return {"kind": "answer", "text": text, "spoken": True, "audioChunks": speaker.chunks,
+            "firstAudioMs": speaker.first_audio_ms, "decisionMs": decided_ms, "speakPrefillMs": speak_ready_ms}
 
 
-TTS_VOICE = "Perform TTS in American English using a female voice."
-
-
-def _tts(req_id, text, voice=None, max_tokens=1200):
-    messages = [{"role": "system", "content": voice or TTS_VOICE}, {"role": "user", "content": text}]
-    cache, _first = _start(messages, remember=False)
-    # The reply is the spoken text only, in audio mode.
-    _spoken, streamer = _speak(req_id, _slots([AUDIO_START], cache, mode=None, max_tokens=max_tokens), emit_text=False)
-    return streamer
+def _reply_tokens(first, cache, max_tokens):
+    """The words of a spoken reply."""
+    yield first
+    if first in END_IDS:
+        return
+    for token, _codes in _slots([first], cache, mode="text", max_tokens=max_tokens, suppress=NOT_SPOKEN_IDS):
+        yield token
 
 
 def op_tts(req):
     text = str(req.get("text") or "").strip()
     if not text:
         return {"text": "", "audioChunks": 0}
-    streamer = _tts(req["id"], text, req.get("voice"), int(req.get("maxTokens", 1200)))
-    return {"text": text, "audioChunks": streamer.chunks, "firstAudioMs": streamer.first_audio_ms}
+    speaker = Speaker(req["id"], _voice(req), int(req.get("maxTokens", 1200)))
+    speaker.say(text)
+    return {"text": text, "audioChunks": speaker.chunks, "firstAudioMs": speaker.first_audio_ms}
 
 
 def op_warm(req):
@@ -446,7 +635,7 @@ def _warm_audio():
     """Generates and decodes a little audio, unsent. The first audio of a run
     otherwise pays for the audio head and codec kernels (seconds, measured)."""
     messages = [
-        {"role": "system", "content": "Perform TTS in American English using a female voice."},
+        {"role": "system", "content": _tts_system(DEFAULT_VOICE)},
         {"role": "user", "content": "Hello."},
     ]
     ids, _ = _encode(_render(messages))

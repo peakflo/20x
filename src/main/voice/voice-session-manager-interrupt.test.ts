@@ -120,7 +120,7 @@ function setup(settings: Record<string, string> = {}) {
   const outcomes = (): VoiceActionOutcome[] =>
     events.filter((e) => e.channel === 'voice:outcome').map((e) => e.data as unknown as VoiceActionOutcome)
   const count = (channel: string): number => events.filter((e) => e.channel === channel).length
-  return { logs, manager, client, chats, heard, events, taskMcpCall, start, say, entries, outcomes, count }
+  return { logs, manager, speech, client, chats, heard, events, taskMcpCall, start, say, entries, outcomes, count }
 }
 
 /** The conversation has already shown the task, so "it" needs no look-up. */
@@ -166,6 +166,28 @@ describe('talking over an LFM3 reply', () => {
     expect(ctx.events.find((e) => e.channel === 'voice:speech:end')?.data).toMatchObject({ reason: 'cancelled' })
     expect(ctx.manager.getState()).toBe('listening')
     expect((await ctx.manager.snapshot()).turnId).toBe(turnId)
+  })
+
+  it('speaks every turn in the chosen voice, also after an interruption', async () => {
+    const ctx = setup({ voice_tts_lfm3_voice: 'male' })
+    await ctx.say('Tell me a story')
+    ctx.chats[0].handlers.onAudio?.({ pcm: SECOND, sampleRate: 24000, index: 0 })
+    await ctx.say('Make it about a cat', { playedMs: 900 })
+    expect(ctx.chats.map((chat) => chat.request.voice)).toEqual(['male', 'male'])
+
+    // No restart: the next reply already has the new voice.
+    await ctx.manager.cancelTurn()
+    await ctx.speech.setVoice('lfm3:female')
+    await ctx.say('And another one')
+    expect(ctx.chats[2].request.voice).toBe('female')
+  })
+
+  it('reads a tool result in the voice of the chat', async () => {
+    const ctx = setup({ voice_tts_lfm3_voice: 'male' })
+    await ctx.say('List my tasks')
+    ctx.chats[0].answer({ kind: 'tool_call', text: LIST })
+    await vi.waitFor(() => expect(ctx.client.tts).toHaveBeenCalled())
+    expect((ctx.client.tts.mock.calls as unknown[][])[0][1]).toBe('male')
   })
 
   it('remembers only what was heard, and shows the reply as interrupted', async () => {

@@ -648,3 +648,108 @@ describe('an answer the user talked over', () => {
     expect(worker.spoken).toHaveLength(1)
   })
 })
+
+describe('the LFM3 voice', () => {
+  const { lfm3Voice, voiceId, engine, enabled, onlyVoiceTurns } = VOICE_TTS_SETTING_KEYS
+
+  /** LFM3 as the engine, with a worker that records what it is asked to say. */
+  function makeLfm3(settings: Record<string, string> = {}) {
+    const ctx = makeService({ [engine]: 'lfm3', [enabled]: 'true', ...settings })
+    const said: Array<[text: string, voice: string]> = []
+    const waiting: Array<() => void> = []
+    const tts = vi.fn((text: string, voice: string) => {
+      said.push([text, voice])
+      return new Promise<void>((resolve) => waiting.push(resolve))
+    })
+    ctx.service.setLfm3Client({ tts } as never)
+    /** Finishes the sentence being spoken, so the next one starts. */
+    const next = async (): Promise<void> => {
+      waiting.shift()?.()
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    return { ...ctx, said, next }
+  }
+
+  it('says every kind of passage in the chosen voice', async () => {
+    const { service, said, worker } = makeLfm3({ [lfm3Voice]: 'male', [onlyVoiceTurns]: 'false' })
+    for (const source of ['voice_chat', 'action_result', 'agent_answer', 'read_last_answer', 'manual', 'preview'] as const) {
+      expect(await service.speak({ text: `From ${source}.`, source })).toBe(true)
+    }
+    await service.beginStreamingAnswer('task-1')
+    service.pushStreamingAnswer('task-1', [{ partId: 'p', content: 'While it is written. ' }])
+    expect(said).toHaveLength(7)
+    expect(said.map(([, voice]) => voice)).toEqual(Array(7).fill('male'))
+    expect(worker.spoken).toEqual([])
+  })
+
+  it('is female unless a voice was chosen, and ignores a stored value it does not know', async () => {
+    for (const stored of [undefined, '', 'default', 'lfm3:male', 'constructor']) {
+      const { service, said } = makeLfm3(stored === undefined ? {} : { [lfm3Voice]: stored })
+      await service.speak({ text: 'Hi.', source: 'voice_chat' })
+      expect(said).toEqual([['Hi.', 'female']])
+      expect((await service.snapshot()).voiceId).toBe('lfm3:female')
+    }
+  })
+
+  it('offers exactly the two voices the model has', async () => {
+    const { service } = makeLfm3()
+    const { voices } = await service.snapshot()
+    expect(voices.map(({ id, label, description }) => [id, label, description])).toEqual([
+      ['lfm3:female', 'Female', ''],
+      ['lfm3:male', 'Male', ''],
+    ])
+  })
+
+  it('uses a new choice from the next passage on, without cutting off this one', async () => {
+    const { service, said, next, events } = makeLfm3()
+    await service.speak({ text: 'The first sentence. The second sentence.', source: 'voice_chat' })
+    await service.setVoice('lfm3:male')
+    await next()
+    expect(said).toEqual([
+      ['The first sentence.', 'female'],
+      ['The second sentence.', 'female'],
+    ])
+    expect(events.some((e) => e.channel === VOICE_TTS_EVENTS.speechEnd)).toBe(false)
+    await service.speak({ text: 'The next reply.', source: 'voice_chat' })
+    expect(said[2]).toEqual(['The next reply.', 'male'])
+  })
+
+  it('keeps the choice through a restart and a change of engine', async () => {
+    const { service, store } = makeLfm3()
+    expect((await service.setVoice('lfm3:male')).voiceId).toBe('lfm3:male')
+    await service.setEngine('system')
+    await service.setVoice('system:Anna')
+    await service.setEngine('lfm3')
+    expect(service.voiceId()).toBe('lfm3:male')
+    expect(store.get(voiceId)).toBe('')
+
+    const restarted = makeLfm3(Object.fromEntries(store))
+    expect((await restarted.service.snapshot()).voiceId).toBe('lfm3:male')
+  })
+
+  it('stores the default for an LFM3 voice that does not exist', async () => {
+    const { service, store } = makeLfm3({ [lfm3Voice]: 'male' })
+    await service.setVoice('lfm3:robot')
+    expect(store.get(lfm3Voice)).toBe('female')
+  })
+
+  it('plays the sample of the voice that is asked for', async () => {
+    const { service, said } = makeLfm3()
+    await service.speak({ text: 'Sample.', source: 'preview', voiceId: 'lfm3:male' })
+    expect(said).toEqual([['Sample.', 'male']])
+  })
+
+  it('answers the user in the LFM3 voice even when another engine reads agent answers', async () => {
+    const { service, said, worker } = makeLfm3({ [engine]: 'system', [onlyVoiceTurns]: 'false', [lfm3Voice]: 'male' })
+    await service.prepare()
+    await service.speak({ text: 'You have two tasks.', source: 'voice_chat' })
+    expect(said).toEqual([['You have two tasks.', 'male']])
+    expect(worker.spoken).toEqual([])
+
+    // Stopping goes to the engine that speaks, then the other one takes over.
+    await service.speak({ text: 'The build is green.', source: 'agent_answer' })
+    expect(worker.cancelled).toEqual([])
+    expect(worker.spoken).toMatchObject([{ sentences: ['The build is green.'], systemVoice: 'Samantha' }])
+    expect(said).toHaveLength(1)
+  })
+})

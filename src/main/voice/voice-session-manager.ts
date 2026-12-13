@@ -1218,6 +1218,7 @@ export class VoiceSessionManager {
           tools: request.tools,
           speak: Boolean(request.speak),
           speakSystem: STANDALONE_SPEAK_PROMPT,
+          voice: this.speech.lfm3Voice?.(),
           ...(request.prefix ? { prefix: request.prefix } : {}),
           ...(request.answerOnly ? { answerOnly: true } : {}),
           maxTokens: 600,
@@ -1239,7 +1240,7 @@ export class VoiceSessionManager {
       if (replyEntry) this.chat.removeEntry(replyEntry)
       console.info(
         '[voice] LFM3 step',
-        JSON.stringify({ kind: result.kind, ms: result.ms, decisionMs: result.decisionMs, speakPrefillMs: result.speakPrefillMs, firstAudioMs: result.firstAudioMs, ttsFallback: result.ttsFallback })
+        JSON.stringify({ kind: result.kind, ms: result.ms, decisionMs: result.decisionMs, speakPrefillMs: result.speakPrefillMs, firstAudioMs: result.firstAudioMs })
       )
       if (result.kind === 'tool_call') return result.text
       // Spoken only if the audio actually reached the speaker.

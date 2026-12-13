@@ -16,6 +16,7 @@
 
 import { createId } from '@paralleldrive/cuid2'
 import {
+  LFM3_VOICES,
   VOICE_TTS_DEFAULT_MAX_CHARS,
   VOICE_TTS_DEFAULT_SPEED,
   VOICE_TTS_EVENTS,
@@ -25,8 +26,10 @@ import {
   isVoiceTtsEngineId,
   splitIntoSentences,
   splitStreamingSentences,
+  toLfm3Voice,
   toSpokenText,
   withShortLeadIn,
+  type Lfm3Voice,
   type VoiceSpeechEndEvent,
   type VoiceSpeechRequest,
   type VoiceSpeechStartEvent,
@@ -105,6 +108,8 @@ export const VOICE_SILENCED_PARTS_PER_TASK = 64
 
 interface ActiveSpeech {
   speechId: string
+  /** Spoken by the LFM3 worker. It stays with the engine it began with. */
+  lfm3?: boolean
   source: VoiceSpeechRequest['source']
   taskId?: string
   /**
@@ -188,9 +193,33 @@ export class VoiceSpeechService {
     this.lfm3Backend.on('error', (message: string, speechId?: string) => this.onError(message, speechId))
   }
 
-  /** The engine that produces audio right now. */
-  private get backend(): Pick<VoiceTtsWorkerClient, 'speak' | 'append' | 'finish' | 'cancel'> {
-    return this.engine() === 'lfm3' && this.lfm3Client ? this.lfm3Backend : this.worker
+  /** The engine that produces the audio of one passage. */
+  private backendOf(speech: ActiveSpeech): Pick<VoiceTtsWorkerClient, 'append' | 'finish' | 'cancel'> {
+    return speech.lfm3 ? this.lfm3Backend : this.worker
+  }
+
+  /**
+   * LFM3 speaks when it is the chosen engine. What the LFM3 assistant itself
+   * says is always in its voice, whatever the engine: half of a conversation in
+   * another voice sounds like another person.
+   */
+  private speaksWithLfm3(source: VoiceSpeechRequest['source']): boolean {
+    return Boolean(this.lfm3Client) && (this.engine() === 'lfm3' || source === 'voice_chat')
+  }
+
+  private start(speech: ActiveSpeech, sentences: string[], voiceId?: string, open?: boolean): void {
+    const passage = { speechId: speech.speechId, sentences, ...(open ? { open } : {}) }
+    if (speech.lfm3) {
+      this.lfm3Backend.speak({ ...passage, voice: voiceId ? toLfm3Voice(voiceId.replace(/^lfm3:/, '')) : this.lfm3Voice() })
+      return
+    }
+    const voice = this.resolveVoice(voiceId)
+    this.worker.speak({
+      ...passage,
+      speakerId: voice.speakerId,
+      speed: this.speed(),
+      ...(voice.engine === 'system' ? { systemVoice: systemVoiceName(voice.id) } : {}),
+    })
   }
 
   private onAudio: ((chunk: { ms: number; source: VoiceSpeechRequest['source'] }) => void) | null = null
@@ -259,16 +288,21 @@ export class VoiceSpeechService {
     return this.options.db.getSetting(VOICE_TTS_SETTING_KEYS.onlyVoiceTurns) !== 'false'
   }
 
+  /** The voice LFM3 speaks with, on every path. */
+  lfm3Voice(): Lfm3Voice {
+    return toLfm3Voice(this.options.db.getSetting(VOICE_TTS_SETTING_KEYS.lfm3Voice))
+  }
+
   /** The selected speaker, or the best default for the selected engine. */
   voiceId(): string {
-    const stored = this.options.db.getSetting(VOICE_TTS_SETTING_KEYS.voiceId) || ''
     const engine = this.engine()
+    if (engine === 'lfm3') return `lfm3:${this.lfm3Voice()}`
+    const stored = this.options.db.getSetting(VOICE_TTS_SETTING_KEYS.voiceId) || ''
     if (stored && stored.startsWith(engine === 'system' ? 'system:' : 'local:')) return stored
     return this.defaultVoiceId()
   }
 
   private defaultVoiceId(): string {
-    if (this.engine() === 'lfm3') return 'lfm3:default'
     if (this.engine() === 'system') {
       return pickDefaultSystemVoice(this.systemVoices)?.id ?? ''
     }
@@ -296,6 +330,11 @@ export class VoiceSpeechService {
   }
 
   async setVoice(voiceId: string): Promise<VoiceTtsSnapshot> {
+    if (voiceId.startsWith('lfm3:')) {
+      // Used from the next reply on. What is being said is not cut off.
+      this.options.db.setSetting(VOICE_TTS_SETTING_KEYS.lfm3Voice, toLfm3Voice(voiceId.slice('lfm3:'.length)))
+      return this.broadcast()
+    }
     this.stop('cancelled')
     this.options.db.setSetting(VOICE_TTS_SETTING_KEYS.voiceId, voiceId)
     // A system voice is chosen when the engine is loaded, so the worker has to
@@ -398,7 +437,7 @@ export class VoiceSpeechService {
           state: 'ready',
           engine: 'lfm3',
           modelId: 'lfm3-audio-2b-mlx-4bit',
-          voiceId: 'lfm3:default',
+          voiceId: this.voiceId(),
           sampleRate: LFM3_SAMPLE_RATE,
         })
         return
@@ -516,8 +555,9 @@ export class VoiceSpeechService {
     const prepared = toSpokenText(request.text, limit)
     if (!prepared.text) return false
 
-    if (this.status.state !== 'ready') await this.prepare()
-    if (this.status.state !== 'ready') {
+    const lfm3 = this.speaksWithLfm3(request.source)
+    if (!lfm3 && this.status.state !== 'ready') await this.prepare()
+    if (!lfm3 && this.status.state !== 'ready') {
       // Nothing is spoken and nothing is broken. The settings page already says
       // what is missing.
       return false
@@ -531,8 +571,9 @@ export class VoiceSpeechService {
     // The opening is shortened so the first sound arrives sooner. Everything
     // after it is produced while the previous sentence is still being heard.
     const sentences = withShortLeadIn(splitIntoSentences(prepared.text))
-    const voice = this.resolveVoice(request.voiceId)
-    this.active = { speechId, source: request.source, ...(request.taskId ? { taskId: request.taskId } : {}) }
+    const active: ActiveSpeech = { speechId, source: request.source, lfm3, ...(request.taskId ? { taskId: request.taskId } : {}) }
+    this.active = active
+    if (lfm3) this.sampleRate = LFM3_SAMPLE_RATE
     this.onSpeakingChange?.(true)
 
     this.options.notifyRenderer(VOICE_TTS_EVENTS.speechStart, {
@@ -544,13 +585,7 @@ export class VoiceSpeechService {
       ...(request.taskId ? { taskId: request.taskId } : {}),
     } satisfies VoiceSpeechStartEvent)
 
-    this.backend.speak({
-      speechId,
-      sentences,
-      speakerId: voice.speakerId,
-      speed: this.speed(),
-      ...(voice.engine === 'system' ? { systemVoice: systemVoiceName(voice.id) } : {}),
-    })
+    this.start(active, sentences, request.voiceId)
     return true
   }
 
@@ -637,13 +672,14 @@ export class VoiceSpeechService {
 
     this.stop('cancelled')
     const speechId = createId()
-    const voice = this.resolveVoice()
-    this.active = {
+    const active: ActiveSpeech = {
       speechId,
       source: 'agent_answer',
+      lfm3: this.speaksWithLfm3('agent_answer'),
       taskId,
       streaming: { spoken: new Map(), charsSent: 0, truncated: false, started: false },
     }
+    this.active = active
     this.onSpeakingChange?.(true)
 
     this.options.notifyRenderer(VOICE_TTS_EVENTS.speechStart, {
@@ -655,14 +691,7 @@ export class VoiceSpeechService {
       truncated: false,
     } satisfies VoiceSpeechStartEvent)
 
-    this.backend.speak({
-      speechId,
-      sentences: [],
-      open: true,
-      speakerId: voice.speakerId,
-      speed: this.speed(),
-      ...(voice.engine === 'system' ? { systemVoice: systemVoiceName(voice.id) } : {}),
-    })
+    this.start(active, [], undefined, true)
     return true
   }
 
@@ -699,8 +728,9 @@ export class VoiceSpeechService {
     part: VoiceAnswerPart,
     complete: boolean
   ): void {
-    const streaming = this.active?.streaming
-    if (!streaming) return
+    const active = this.active
+    const streaming = active?.streaming
+    if (!active || !streaming) return
 
     const already = streaming.spoken.get(part.partId) ?? 0
     const prepared = toSpokenText(part.content, this.maxChars())
@@ -739,14 +769,14 @@ export class VoiceSpeechService {
       sampleRate: this.sampleRate,
       truncated: streaming.truncated,
     } satisfies VoiceSpeechStartEvent)
-    this.backend.append(speechId, allowed)
+    this.backendOf(active).append(speechId, allowed)
   }
 
   /** No more of this answer is coming. What is queued is still read. */
   endStreamingAnswer(taskId: string): void {
     const active = this.active
     if (!active?.streaming || active.taskId !== taskId) return
-    this.backend.finish(active.speechId)
+    this.backendOf(active).finish(active.speechId)
   }
 
   /** True while an answer is being read as it is written. */
@@ -806,7 +836,7 @@ export class VoiceSpeechService {
     if (!active) return
     this.active = null
     if (active.external) active.external.onCancel()
-    else this.backend.cancel(active.speechId)
+    else this.backendOf(active).cancel(active.speechId)
     this.onSpeakingChange?.(false)
     this.options.notifyRenderer(VOICE_TTS_EVENTS.speechEnd, {
       speechId: active.speechId,
@@ -867,7 +897,15 @@ export class VoiceSpeechService {
   availableVoices(): VoiceTtsVoice[] {
     if (this.engine() === 'system') return this.systemVoices
     if (this.engine() === 'lfm3') {
-      return [{ id: 'lfm3:default', label: 'LFM3 Audio', engine: 'lfm3', speakerId: 0, modelId: 'lfm3-audio-2b-mlx-4bit', language: 'en', description: 'Unified speech model' }]
+      return LFM3_VOICES.map((voice, speakerId) => ({
+        id: `lfm3:${voice}`,
+        label: voice === 'female' ? 'Female' : 'Male',
+        engine: 'lfm3' as const,
+        speakerId,
+        modelId: 'lfm3-audio-2b-mlx-4bit',
+        language: 'en',
+        description: '',
+      }))
     }
     return localVoicesForModel(this.modelId())
   }

@@ -9,11 +9,14 @@
  */
 
 import { EventEmitter } from 'events'
+import type { Lfm3Voice } from '../../shared/voice-tts'
 import type { Lfm3WorkerClient } from './voice-lfm3-worker-client'
 import type { VoiceTtsChunk, VoiceTtsSpeakRequest } from './voice-tts-worker-client'
 
 interface Passage {
   speechId: string
+  /** Fixed for the whole passage: a new choice starts with the next one. */
+  voice: Lfm3Voice
   queue: string[]
   open: boolean
   index: number
@@ -28,10 +31,11 @@ export class Lfm3SpeechBackend extends EventEmitter {
     super()
   }
 
-  speak(request: Pick<VoiceTtsSpeakRequest, 'speechId' | 'sentences' | 'open'>): void {
+  speak(request: Pick<VoiceTtsSpeakRequest, 'speechId' | 'sentences' | 'open'> & { voice: Lfm3Voice }): void {
     this.cancelCurrent()
     this.passage = {
       speechId: request.speechId,
+      voice: request.voice,
       queue: [...request.sentences],
       open: Boolean(request.open),
       index: 0,
@@ -84,7 +88,7 @@ export class Lfm3SpeechBackend extends EventEmitter {
         }
         const client = this.client()
         if (!client) throw new Error('The LFM3 voice is not loaded.')
-        await client.tts(sentence, {
+        await client.tts(sentence, passage.voice, {
           signal: passage.abort.signal,
           onAudio: (chunk) => {
             if (this.passage !== passage) return
