@@ -499,7 +499,7 @@ export async function handleRoute(db: DatabaseManager, route: string, params: Re
 
     case '/list_tasks': {
       // Exclude recurring parent template tasks — they are not actionable tasks
-      let query = 'SELECT * FROM tasks WHERE NOT (is_recurring = 1 AND recurrence_parent_id IS NULL)'
+      let query = ' FROM tasks WHERE NOT (is_recurring = 1 AND recurrence_parent_id IS NULL)'
       const qParams: unknown[] = []
 
       if (params.status) { query += ' AND status = ?'; qParams.push(params.status) }
@@ -517,7 +517,21 @@ export async function handleRoute(db: DatabaseManager, route: string, params: Re
         }
       }
 
-      query += ' ORDER BY created_at DESC'
+      // Voice: exact totals and the newest open tasks in a few columns. Whole
+      // records of a large board take a second to read and serialise.
+      if (params.summary === true) {
+        const counts = rawDb.prepare(`SELECT status, COUNT(*) AS n${query} GROUP BY status`).all(...qParams) as Array<{ status: string; n: number }>
+        const tasks = rawDb
+          .prepare(`SELECT id, title, status, priority${query} ORDER BY ${params.status ? '' : "status = 'completed', "}created_at DESC LIMIT ?`)
+          .all(...qParams, params.limit ?? 10)
+        return {
+          total: counts.reduce((sum, row) => sum + row.n, 0),
+          by_status: Object.fromEntries(counts.map((row) => [row.status, row.n])),
+          tasks
+        }
+      }
+
+      query = `SELECT *${query} ORDER BY created_at DESC`
       if (params.limit) { query += ' LIMIT ?'; qParams.push(params.limit) }
 
       const tasks = rawDb.prepare(query).all(...qParams) as Record<string, unknown>[]

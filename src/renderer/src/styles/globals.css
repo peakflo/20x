@@ -437,6 +437,20 @@ body, .theme-transition {
 }
 }
 
+/* ── Notices at the top of the window ───────────────────────────────────── */
+/* They start below the top bar so its buttons, which reach slightly past it, stay clickable. */
+:root {
+  --app-top-bar-height: 2rem;
+  --app-notice-top: calc(var(--app-top-bar-height) + .75rem);
+}
+/* The native Windows title-bar overlay is 36px at any zoom, taller than the bar. */
+[data-platform="win32"] { --app-notice-top: calc(36px / var(--zoom-factor, 1) + .75rem); }
+.app-approval-notice { top: var(--app-notice-top); anchor-name: --app-approval-notice; }
+/* The corner notice drops below the full-width approval notice when both show. */
+.app-corner-notice { top: max(var(--app-notice-top), calc(anchor(--app-approval-notice bottom, 0px) + .5rem)); }
+/* A task view in a dialog or canvas panel positions its notice inside that box, which has no top bar. */
+:is([role="dialog"], [data-canvas-panel]) .app-approval-notice { top: 0; anchor-name: none; }
+
 /* ── Drag regions for macOS traffic lights ─────────────────────────────── */
 .drag-region { -webkit-app-region: drag; }
 .no-drag { -webkit-app-region: no-drag; }

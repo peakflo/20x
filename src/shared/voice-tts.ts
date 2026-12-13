@@ -44,9 +44,22 @@ export function isVoiceTtsEngineId(value: unknown): value is VoiceTtsEngineId {
   return typeof value === 'string' && VOICE_TTS_ENGINE_IDS.includes(value as VoiceTtsEngineId)
 }
 
+/**
+ * The two voices of LFM3 Audio. Each is one steady speaker, chosen by name in
+ * the checkpoint's speech prompt.
+ */
+export const LFM3_VOICES = ['female', 'male'] as const
+export type Lfm3Voice = (typeof LFM3_VOICES)[number]
+export const DEFAULT_LFM3_VOICE: Lfm3Voice = 'female'
+
+/** Anything that is not an LFM3 voice gives the default one. */
+export function toLfm3Voice(value: unknown): Lfm3Voice {
+  return LFM3_VOICES.find((voice) => voice === value) ?? DEFAULT_LFM3_VOICE
+}
+
 /** One selectable speaker. */
 export interface VoiceTtsVoice {
-  /** `local:<modelId>:<speakerId>` or `system:<name>`. Stable across restarts. */
+  /** `local:<modelId>:<speakerId>`, `system:<name>` or `lfm3:<voice>`. Stable across restarts. */
   id: string
   label: string
   engine: VoiceTtsEngineId
@@ -206,6 +219,11 @@ export type VoiceSpeechSource =
   | 'preview'
   /** The user pressed the speak button on one message. */
   | 'manual'
+  /**
+   * The reply of the LFM3 voice assistant to something the user just said to
+   * it. The user is waiting for it, so it is always spoken.
+   */
+  | 'voice_chat'
 
 export interface VoiceSpeechRequest {
   text: string
@@ -260,6 +278,8 @@ export const VOICE_TTS_SETTING_KEYS = {
   engine: 'voice_tts_engine',
   modelId: 'voice_tts_model_id',
   voiceId: 'voice_tts_voice_id',
+  /** Kept apart from `voiceId`, which is cleared when the engine changes. */
+  lfm3Voice: 'voice_tts_lfm3_voice',
   speed: 'voice_tts_speed',
   maxChars: 'voice_tts_max_chars',
   speakActionResults: 'voice_tts_speak_results',

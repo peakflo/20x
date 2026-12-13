@@ -42,6 +42,8 @@ export type VoiceActionDb = Pick<
   // Reading the last answer must work after the session has been released from
   // memory, so the durable transcript is the second source.
   | 'getTranscriptParts'
+  // Whether Mastermind has asked something that is not answered yet.
+  | 'getTranscriptPartsSinceLastUserMessage'
 >
 
 export type VoiceActionAgents = Pick<
@@ -367,6 +369,11 @@ export class VoiceActionService {
 
       case 'cancel':
         return { status: 'cancelled', turnId }
+
+      // Standalone LFM3 tool calls never run here: `isVoiceIntent` already
+      // refuses them, and this case keeps the switch exhaustive.
+      case 'lfm3_tool':
+        return { status: 'rejected', turnId, reason: 'unrecognized', message: 'That command is not supported.' }
     }
   }
 

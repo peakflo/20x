@@ -152,6 +152,51 @@ Guards:
 - **Settings → Voice → Keep talking** switches the loop off; the words are then
   written into the box for you to send yourself.
 
+### LFM3 turns
+
+An LFM3 turn ends by itself after a pause, with Keep talking on or off. Keep
+talking only decides whether the microphone opens again after the reply. A
+click on the microphone sends at once.
+
+- The pause is 1.6 s by default. A value chosen in Voice settings wins.
+- `voice-turn-detector.ts` compares the voice with the room, not with a fixed
+  level.
+- Everything LFM3 says has one voice, Female (default) or Male, chosen in
+  Settings → Voice → Voice and used from the next reply on. The worker writes a
+  reply and speaks it sentence by sentence in the model's speech mode, the only
+  mode with a choice of voice. Its interleaved text and audio mode takes another
+  speaker from reply to reply, whatever the prompt says.
+- The worker spells numbers out, because the speech mode misreads digits.
+- With no speech for 10 s of audio, or no audio for 10 s, the turn ends with a
+  message. Two empty turns in a row stop Keep talking.
+- Each turn is logged to `<userData>/logs/voice.log`: turn, microphone, levels,
+  speech start, end and errors. Never audio or words.
+- Direct tool calls add `tools offered` (count and request kind), `tool called`
+  (name), `tool rejected` (reason), `tool result` (ok or error) and
+  `direct answer`. Never arguments or reply text.
+- "Open the dark mode task" shows a task. "Tell the agent on the dark mode task
+  to add tests" sends a message. Rules in `voice-standalone-target.ts` split the
+  words into target and text; the model does not choose either. If not exactly
+  one task matches, LFM3 asks.
+- A message always shows a card with the target and the exact text, whatever the
+  settings. It goes only to an agent that has already worked on the task. It
+  wakes a stopped one, and so can move a completed task back to in progress. It
+  is refused while the agent waits for an approval.
+- What LFM3 cannot do goes to Mastermind: "ask Mastermind to check the logs", or
+  a request that needs logs, code, GitHub, the web, an agent or many tasks at
+  once. Rules in `voice-standalone-handoff.ts` decide. It is also offered when a
+  tool failed, or when LFM3's reply says it cannot, or promises work that it has
+  no tool for. The model is not given the tool. The card
+  shows everything that is sent: the user's own words, and earlier ones under
+  "Earlier I said:" when the request points at them. Only a click sends it.
+- The Mastermind drawer opens and sends the text like a typed message, so it
+  starts the session if there is none. While Mastermind waits for an approval or
+  an answer, the drawer opens and nothing is sent.
+- A spoken "send" at the end is left out when it is a sentence of its own. A
+  doubtful one stays, and the card shows it.
+- `voice-lfm3-tools.eval.test.ts` runs spoken-style requests through the real
+  model. It is skipped unless `VOICE_LFM3_EVAL=1`; the file lists the variables.
+
 ### The listening bubble
 
 While a turn is open, a bubble sits at the bottom of the window with three

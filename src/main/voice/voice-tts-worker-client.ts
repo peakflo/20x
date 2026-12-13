@@ -23,7 +23,6 @@ export const VOICE_TTS_RELOAD_TIMEOUT_MS = 60 * 1000
 
 export interface VoiceTtsLoadRequest {
   engine: VoiceTtsEngineId
-  lfm3?: { pythonPath: string; modelDir: string }
   /** Required for the local engine, absent for the system voice. */
   model?: ResolvedTtsModel
   /** Operating-system voice name for the system engine. */
@@ -139,7 +138,6 @@ export class VoiceTtsWorkerClient extends EventEmitter {
     this.send({
       t: 'load',
       engine: request.engine,
-      ...(request.lfm3 ? { lfm3: request.lfm3 } : {}),
       modelId: request.model?.id ?? '',
       systemVoice: request.systemVoice ?? '',
       ...(request.model
@@ -403,9 +401,6 @@ function sameRequest(a: VoiceTtsLoadRequest | null, b: VoiceTtsLoadRequest): boo
   if (!a) return false
   if (a.engine !== b.engine) return false
   if (a.engine === 'system') return (a.systemVoice ?? '') === (b.systemVoice ?? '')
-  if (a.engine === 'lfm3') {
-    return a.lfm3?.pythonPath === b.lfm3?.pythonPath && a.lfm3?.modelDir === b.lfm3?.modelDir
-  }
   return a.model?.dir === b.model?.dir
 }
 

@@ -70,7 +70,10 @@ export class VoiceWorkerClient extends EventEmitter {
   setLfm3PythonPath(pythonPath: string | null): void {
     if (this.lfm3PythonPath === pythonPath) return
     this.lfm3PythonPath = pythonPath
-    if (this.loadedModel?.family === 'lfm3-audio-mlx') this.stop()
+    // The path reaches the worker as an environment variable, so a running
+    // worker never sees a new one: restart it, or LFM3 loads in a worker that
+    // still reports the runtime missing.
+    if (this.isRunning || this.loadedModel?.family === 'lfm3-audio-mlx') this.stop()
   }
 
   get isRunning(): boolean {

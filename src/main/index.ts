@@ -27,6 +27,7 @@ import { registerDataTransferHandlers } from './data-transfer-handlers'
 import { panelBrowserBroker } from './panel-browser-broker'
 import { getAgentBrowserSession } from './agent-browser-session'
 import { VoiceSessionManager } from './voice/voice-session-manager'
+import { createVoiceLog } from './voice/voice-log'
 import { assistantTextParts } from './voice/voice-answer-parts'
 import { EnterpriseAuth } from './enterprise-auth'
 import { RecurrenceScheduler } from './recurrence-scheduler'
@@ -467,6 +468,7 @@ function createWindow(): void {
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     console.error(`[Main] Renderer crashed: reason=${details.reason}, exitCode=${details.exitCode}`)
     if (details.reason !== 'clean-exit') {
+      voiceSessionManager?.rendererGone()
       console.log('[Main] Attempting to reload renderer...')
       setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -512,6 +514,8 @@ function createWindow(): void {
     : null // file:// URL set after loadFile
   const mw = mainWindow // capture non-null reference for closure
   mw.webContents.on('did-navigate', (_event, url) => {
+    // A reload drops the microphone, so main must not go on listening to it.
+    voiceSessionManager?.rendererGone()
     const appOrigins = ['http://localhost:', 'file://']
     const isAppUrl = appOrigins.some((origin) => url.startsWith(origin))
     if (!isAppUrl) {
@@ -1111,6 +1115,7 @@ app.whenReady().then(async () => {
     agents: agentManager,
     notify: broadcastVoiceEvent,
     notifyRenderer: sendVoiceEventToRenderer,
+    log: createVoiceLog(join(app.getPath('userData'), 'logs', 'voice.log')),
     taskMcpCall: (name, args) => callToolForScope(name, args, FULL_ACCESS_SCOPE, (route, params) => handleRoute(db!, route, params))
   })
   void voiceSessionManager.initialize()

@@ -327,7 +327,10 @@ const mockElectronAPI = {
     onHotkey: vi.fn((cb: (event: unknown) => void) => {
       eventCallbacks.onVoiceHotkey = cb
       return vi.fn()
-    })
+    }),
+    onConversation: vi.fn((_cb: (event: unknown) => void) => vi.fn()),
+    getConversation: vi.fn().mockResolvedValue({ entries: [] }),
+    clearConversation: vi.fn().mockResolvedValue({ entries: [] })
   },
   updater: {
     check: vi.fn().mockResolvedValue({ success: true }),

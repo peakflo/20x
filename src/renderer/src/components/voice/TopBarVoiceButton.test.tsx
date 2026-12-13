@@ -10,6 +10,7 @@ vi.mock('@/lib/voice-capture', () => ({
   },
 }))
 
+import { Profiler } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MASTERMIND_COMPOSER_KEY, TopBarVoiceButton } from './TopBarVoiceButton'
 import { VoiceMicButton } from './VoiceMicButton'
@@ -42,6 +43,7 @@ function voiceReady(conversation = true): void {
     conversation,
     turnId: null,
     state: 'idle',
+    standalone: false,
   })
 }
 
@@ -61,6 +63,24 @@ beforeEach(() => {
   clearDictationTarget()
   useUIStore.setState({ showOrchestrator: false })
   voiceReady()
+})
+
+describe('loudness', () => {
+  it('renders only the microphone that listens, however many composers are open', async () => {
+    const renders = vi.fn()
+    await act(async () => {
+      render(
+        <Profiler id="idle" onRender={renders}>
+          <VoiceMicButton />
+          <VoiceMicButton />
+        </Profiler>
+      )
+    })
+    act(() => useVoiceStore.setState({ turnId: 't1', state: 'listening', mode: 'command' }))
+    renders.mockClear()
+    for (let i = 1; i <= 20; i++) act(() => useVoiceStore.setState({ level: i / 20 }))
+    expect(renders).not.toHaveBeenCalled()
+  })
 })
 
 describe('TopBarVoiceButton', () => {
@@ -280,5 +300,127 @@ describe('TopBarVoiceButton', () => {
     expect(mic.className).toContain('bg-primary')
     expect(mic.className).toContain('text-[#061b2c]')
     expect(mic.className).not.toContain('bg-primary/10')
+  })
+
+  describe('with LFM3 Audio as the active model (standalone)', () => {
+    it('starts a command turn that goes to LFM3, not dictation into Mastermind', async () => {
+      const startTurn = vi.fn(async () => undefined)
+      useVoiceStore.setState({ standalone: true, startTurn: startTurn as never })
+      mountMastermindComposer()
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      const button = screen.getByTestId('voice-mic-button')
+      expect(button).toHaveAttribute('title', 'Talk to LFM3')
+
+      await act(async () => {
+        fireEvent.click(button)
+      })
+
+      expect(startTurn).toHaveBeenCalledTimes(1)
+      expect(startTurn).toHaveBeenLastCalledWith('command')
+      // No Mastermind drawer and no composer claimed: LFM3 answers out loud.
+      expect(useUIStore.getState().showOrchestrator).toBe(false)
+      expect(insertDictation('should go nowhere')).toBe(false)
+    })
+
+    it('dictates again as soon as another model is selected', async () => {
+      const startTurn = vi.fn(async () => undefined)
+      useVoiceStore.setState({ standalone: false, conversation: false, startTurn: startTurn as never })
+      mountMastermindComposer()
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('voice-mic-button'))
+      })
+      expect(startTurn).toHaveBeenLastCalledWith('dictation')
+      expect(useUIStore.getState().showOrchestrator).toBe(true)
+    })
+
+    it('shows that the microphone is open during the reply, and closes it', async () => {
+      const cancel = vi.fn(async () => undefined)
+      // LFM3 is working on the answer, so the button used to be disabled here.
+      useVoiceStore.setState({ standalone: true, replyMic: true, state: 'executing', cancel: cancel as never })
+      render(<TopBarVoiceButton />)
+      const button = screen.getByTestId('voice-mic-button')
+      expect(button).toBeEnabled()
+      expect(button).toHaveAttribute('aria-pressed', 'true')
+      expect(button).toHaveAttribute('title', 'Stop LFM3 and the mic')
+      fireEvent.click(button)
+      expect(cancel).toHaveBeenCalledTimes(1)
+      act(() => useVoiceStore.setState({ replyMic: false }))
+    })
+
+    it('leaves the microphone inside a message box dictating', async () => {
+      const startTurn = vi.fn(async () => undefined)
+      useVoiceStore.setState({ standalone: true, conversation: false, startTurn: startTurn as never })
+      await act(async () => {
+        render(<VoiceMicButton />)
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('voice-mic-button'))
+      })
+      expect(startTurn).toHaveBeenLastCalledWith('dictation')
+    })
+  })
+
+  /**
+   * The reported bug: LFM3 Audio "In use", voice on, and no microphone in the
+   * top bar, because LFM3's Python runtime was not found.
+   */
+  describe('LFM3 selected but its Python runtime is missing', () => {
+    const lfm3Model = { id: 'lfm3-audio-2b-mlx-4bit', active: true, installed: true } as never
+
+    beforeEach(() => {
+      useVoiceStore.setState({
+        engine: { state: 'engine_missing', message: 'LFM3 needs its Python runtime.' },
+        models: [lfm3Model],
+        standalone: true,
+        lfm3Runtime: { ready: false, installing: false } as never,
+      })
+      useUIStore.setState({ activeModal: null })
+    })
+
+    it('keeps a microphone in the bar that explains what is missing', async () => {
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      expect(screen.queryByTestId('voice-mic-button')).not.toBeInTheDocument()
+      const setup = screen.getByTestId('voice-mic-setup')
+      expect(setup).toHaveAttribute('title', 'LFM3 needs its Python runtime. Open Voice settings.')
+    })
+
+    it('opens Voice settings when clicked', async () => {
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      fireEvent.click(screen.getByTestId('voice-mic-setup'))
+      expect(useUIStore.getState().activeModal).toBe('settings')
+      expect(useUIStore.getState().settingsTab).toBe('voice')
+    })
+
+    it('becomes the real LFM3 microphone as soon as LFM3 is ready, with no restart', async () => {
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      act(() => {
+        useVoiceStore.setState({
+          engine: { state: 'ready', modelId: 'lfm3-audio-2b-mlx-4bit', engine: 'lfm3-audio-mlx' },
+          lfm3Runtime: { ready: true, installing: false } as never,
+        })
+      })
+      expect(screen.queryByTestId('voice-mic-setup')).not.toBeInTheDocument()
+      expect(screen.getByTestId('voice-mic-button')).toHaveAttribute('title', 'Talk to LFM3')
+    })
+
+    it('shows nothing while voice is switched off', async () => {
+      useVoiceStore.setState({ enabled: false })
+      await act(async () => {
+        render(<TopBarVoiceButton />)
+      })
+      expect(screen.queryByTestId('voice-mic-setup')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('voice-mic-button')).not.toBeInTheDocument()
+    })
   })
 })

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
+const mastermind = vi.hoisted(() => ({ fire: null as ((request: Record<string, unknown>) => void) | null, result: vi.fn(async () => undefined) }))
 const hotkey = vi.hoisted(() => ({ fire: null as ((event: { action: string }) => void) | null }))
 
 vi.mock('@/lib/ipc-client', async (importOriginal) => ({
@@ -8,6 +9,11 @@ vi.mock('@/lib/ipc-client', async (importOriginal) => ({
   // here, so the rest are quiet no-ops.
   voiceApi: new Proxy(
     {
+      onMastermind: (cb: (request: Record<string, unknown>) => void) => {
+        mastermind.fire = cb
+        return () => undefined
+      },
+      mastermindResult: mastermind.result,
       onHotkey: (cb: (event: { action: string }) => void) => {
         hotkey.fire = cb
         return () => {
@@ -59,6 +65,8 @@ beforeEach(() => {
   useUIStore.setState({ showOrchestrator: false })
   useVoiceStore.setState({
     conversation: true,
+    standalone: false,
+    turnId: null,
     toggleTurn: toggleTurn as never,
     initialize: (async () => undefined) as never,
     setContextProvider: vi.fn() as never,
@@ -108,5 +116,50 @@ describe('the global shortcut', () => {
       hotkey.fire?.({ action: 'toggle' })
     })
     expect(toggleTurn).toHaveBeenCalledWith('dictation')
+  })
+
+  it('runs a command turn for LFM3 when LFM3 Audio is the active model', async () => {
+    useVoiceStore.setState({ standalone: true })
+    registerComposer(MASTERMIND_COMPOSER_KEY, { getField: () => null, submit: vi.fn() })
+    await act(async () => {
+      render(<Harness />)
+    })
+
+    await act(async () => {
+      hotkey.fire?.({ action: 'toggle' })
+    })
+
+    expect(toggleTurn).toHaveBeenCalledWith('command')
+    // LFM3 answers out loud; Mastermind is neither opened nor written into.
+    expect(useUIStore.getState().showOrchestrator).toBe(false)
+    expect(getActiveComposer()).toBeNull()
+  })
+})
+
+describe('a request for Mastermind', () => {
+  it('opens the drawer and gives it the text once', async () => {
+    const taken: Array<{ message: string; handoff: { done: (result: string) => void } }> = []
+    const take = (event: Event): void => {
+      event.preventDefault()
+      taken.push((event as CustomEvent).detail)
+    }
+    window.addEventListener('mastermind-prefill', take)
+    await act(async () => void render(<Harness />))
+    await act(async () => mastermind.fire?.({ requestId: 'r1', text: 'check the logs', expiresAt: 5 }))
+    window.removeEventListener('mastermind-prefill', take)
+    expect(useUIStore.getState().showOrchestrator).toBe(true)
+    expect(taken).toMatchObject([{ message: 'check the logs', handoff: { expiresAt: 5 } }])
+    expect(mastermind.result).not.toHaveBeenCalled()
+    taken[0].handoff.done('sent')
+    expect(mastermind.result.mock.calls).toEqual([['r1', 'sent']])
+  })
+
+  it('only opens the drawer without a text, and reports when nobody took it', async () => {
+    await act(async () => void render(<Harness />))
+    await act(async () => mastermind.fire?.({ requestId: 'r1' }))
+    expect(useUIStore.getState().showOrchestrator).toBe(true)
+    expect(mastermind.result).not.toHaveBeenCalled()
+    await act(async () => mastermind.fire?.({ requestId: 'r2', text: 'x' }))
+    expect(mastermind.result.mock.calls).toEqual([['r2', 'failed']])
   })
 })

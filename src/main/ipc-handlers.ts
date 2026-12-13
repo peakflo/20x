@@ -42,6 +42,7 @@ import type {
 } from './database'
 import type { AgentManager } from './agent-manager'
 import { TaskStatus } from '../shared/constants'
+import { VOICE_MASTERMIND_RESULTS } from '../shared/voice'
 import { isVoiceTtsEngineId } from '../shared/voice-tts'
 import type { GitHubManager } from './github-manager'
 import type { GitLabManager } from './gitlab-manager'
@@ -2810,7 +2811,7 @@ else:
   const VOICE_TURN_MODES = ['dictation', 'command', 'conversation'] as const
   type VoiceTurnModeName = (typeof VOICE_TURN_MODES)[number]
 
-  ipcMain.handle('voice:startTurn', async (_, payload: { mode?: string; context?: Record<string, unknown> }) => {
+  ipcMain.handle('voice:startTurn', async (_, payload: { mode?: string; context?: Record<string, unknown>; interruption?: { playedMs?: unknown } }) => {
     // Validate against the whole set. Coercing an unknown value to 'dictation'
     // silently threw away 'conversation', which ended the loop after the first
     // sentence instead of keeping the microphone open.
@@ -2819,7 +2820,12 @@ else:
       : 'dictation'
     return requireVoice().startTurn(
       mode,
-      (payload?.context ?? {}) as Parameters<import('./voice/voice-session-manager').VoiceSessionManager['startTurn']>[1]
+      (payload?.context ?? {}) as Parameters<import('./voice/voice-session-manager').VoiceSessionManager['startTurn']>[1],
+      payload?.interruption
+        ? typeof payload.interruption.playedMs === 'number' && payload.interruption.playedMs >= 0
+          ? { playedMs: payload.interruption.playedMs }
+          : {}
+        : undefined
     )
   })
 
@@ -2829,6 +2835,20 @@ else:
   ipcMain.handle('voice:pushAudio', (_, payload: { turnId: string; chunk: Uint8Array }) => {
     if (!voiceSessionManager || !payload?.turnId || !payload.chunk) return
     voiceSessionManager.pushAudio(payload.turnId, Buffer.from(payload.chunk))
+  })
+
+  // Only these fields, and short: the log holds no audio and no words.
+  const VOICE_CAPTURE_EVENTS = ['open', 'error', 'silent', 'sound', 'lost', 'late', 'held'] as const
+  ipcMain.handle('voice:noteCapture', (_, payload: { event?: unknown; device?: unknown; detail?: unknown }) => {
+    const event = VOICE_CAPTURE_EVENTS.find((known) => known === payload?.event)
+    if (!event) return
+    const short = (value: unknown): string | undefined => (typeof value === 'string' ? value.slice(0, 200) : undefined)
+    voiceSessionManager?.noteCapture({ event, device: short(payload.device), detail: short(payload.detail) })
+  })
+
+  ipcMain.handle('voice:mastermindResult', (_, payload: { requestId?: unknown; result?: unknown }) => {
+    const result = VOICE_MASTERMIND_RESULTS.find((known) => known === payload?.result)
+    if (typeof payload?.requestId === 'string' && result) voiceSessionManager?.mastermindResult(payload.requestId, result)
   })
 
   ipcMain.handle('voice:endTurn', (_, payload: { turnId: string }) => {
@@ -2894,6 +2914,33 @@ else:
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
     if (result.canceled || result.filePaths.length === 0) return { dir: null }
     return { dir: result.filePaths[0] }
+  })
+
+  // The LFM3 Audio Python runtime (voice-lfm3-runtime.ts).
+  ipcMain.handle('voice:lfm3:getRuntime', async () => {
+    if (!voiceSessionManager) return null
+    return voiceSessionManager.refreshLfm3Runtime()
+  })
+
+  ipcMain.handle('voice:lfm3:detectRuntime', async () => {
+    return requireVoice().reloadLfm3Runtime()
+  })
+
+  ipcMain.handle('voice:lfm3:setPython', async (_, payload: { path: string }) => {
+    return requireVoice().setLfm3PythonPath(String(payload?.path ?? ''))
+  })
+
+  ipcMain.handle('voice:lfm3:pickPython', async () => {
+    const result = await dialog.showOpenDialog({
+      title: 'Choose Python for LFM3',
+      properties: ['openFile', 'showHiddenFiles', 'treatPackageAsDirectory'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return { path: null }
+    return { path: result.filePaths[0] }
+  })
+
+  ipcMain.handle('voice:lfm3:installRuntime', async () => {
+    return requireVoice().installLfm3Runtime()
   })
 
   ipcMain.handle('voice:setEndpointSilence', async (_, payload: { seconds: number }) => {
@@ -2974,6 +3021,10 @@ else:
   ipcMain.handle('voice:tts:preview', async (_, payload: { voiceId: string }) => {
     return { spoken: await requireVoice().speakPreview(String(payload?.voiceId ?? '')) }
   })
+
+  // The LFM3 voice conversation shown in the overlay, and "new conversation".
+  ipcMain.handle('voice:getConversation', () => voiceSessionManager?.getConversation() ?? { entries: [] })
+  ipcMain.handle('voice:clearConversation', () => voiceSessionManager?.clearConversation() ?? { entries: [] })
 
   ipcMain.handle('voice:tts:speak', async (_, payload: { text: string; taskId?: string }) => {
     return { spoken: await requireVoice().speakText(String(payload?.text ?? ''), payload?.taskId) }

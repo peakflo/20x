@@ -140,7 +140,7 @@ export function HarnessUpdateNotice() {
 
   return (
     <div
-      className="fixed top-4 right-4 z-50 w-80 rounded-lg border border-border bg-card shadow-lg p-4 space-y-3 animate-in fade-in slide-in-from-top-2"
+      className="app-corner-notice fixed right-4 z-50 w-80 rounded-lg border border-border bg-card shadow-lg p-4 space-y-3 animate-in fade-in slide-in-from-top-2"
       data-testid="harness-update-notice"
       role="status"
     >
