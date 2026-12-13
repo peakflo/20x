@@ -11,8 +11,9 @@
  *    task to a coding agent (`agent_id`, `auto_start_agent`, `skill_ids`, ...)
  *    are not even expressible.
  *  - Any tool that starts, stops or answers an agent session is refused by
- *    name, even if someone adds it to the catalogue by mistake. The one
- *    exception is `send_message`, which the user always confirms on screen.
+ *    name, even if someone adds it to the catalogue by mistake. The two
+ *    exceptions are `send_message` and `ask_mastermind`, which the user always
+ *    confirms on screen.
  *  - Arguments are validated against the schema before anything runs: unknown
  *    keys, wrong types, values outside an enum and missing required keys are
  *    all rejected.
@@ -80,7 +81,8 @@ const quote = (value: unknown): string => `“${String(value ?? '')}”`
 
 /**
  * The allow-list. Every tool here exists in the task-management MCP server with
- * the same name; the schemas below are a strict subset of the MCP schemas.
+ * the same name, except `ask_mastermind`; the schemas below are a strict subset
+ * of the MCP schemas.
  */
 export const STANDALONE_VOICE_TOOLS: readonly StandaloneToolSpec[] = [
   {
@@ -215,15 +217,38 @@ export const STANDALONE_VOICE_TOOLS: readonly StandaloneToolSpec[] = [
     // The card shows the words themselves below this line.
     summarize: (args, title) => `Message the agent on ${title ? quote(title) : `task ${String(args.task_id)}`}`,
   },
+  {
+    // Not an MCP tool: the loop gives the text to the Mastermind drawer.
+    name: 'ask_mastermind',
+    description: 'Hand the exact words of the user to Mastermind.',
+    mutating: true,
+    byRuleOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: { text: { type: 'string', minLength: 1, maxLength: 4000, description: 'The exact words of the user' } },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    summarize: () => 'Ask Mastermind',
+  },
 ]
 
-// ── Agent tools are not reachable, except one ───────────────
+// ── Agent tools are not reachable, except two ───────────────
 
 /**
- * The only agent tool voice may use. The user confirms the target and the
+ * The only agent tool voice may use on a task. The user confirms the target and the
  * exact words on screen, every time (see `voice-standalone-loop.ts`).
  */
 export const STANDALONE_MESSAGE_TOOL = 'send_message'
+
+/** Hands a request to Mastermind. Confirmed on screen in the same way. */
+export const STANDALONE_HANDOFF_TOOL = 'ask_mastermind'
+
+/** The exceptions, with the only arguments they may have. */
+const CONFIRMED_AGENT_TOOLS: ReadonlyMap<string, string> = new Map([
+  [STANDALONE_MESSAGE_TOOL, 'task_id,text'],
+  [STANDALONE_HANDOFF_TOOL, 'text'],
+])
 
 /**
  * Task-management MCP tools that start, stop, steer or answer a coding-agent
@@ -248,13 +273,13 @@ export const STANDALONE_BLOCKED_AGENT_TOOLS: ReadonlySet<string> = new Set([
 
 /**
  * True for any name that addresses an agent session, listed or not. Only the
- * exact name of the message tool passes, not a variation of it.
+ * exact names of the two confirmed tools pass, not a variation of them.
  */
 export function isAgentControlTool(name: string): boolean {
-  if (name === STANDALONE_MESSAGE_TOOL) return false
+  if (CONFIRMED_AGENT_TOOLS.has(name)) return false
   const n = name.trim().toLowerCase()
   if (STANDALONE_BLOCKED_AGENT_TOOLS.has(n)) return true
-  return /(^|_)(start|stop|send|respond|checkpoint|message|messages|subtask|subtasks|session|agent|agents|approval|approvals)(_|$)/.test(n)
+  return /(^|_)(start|stop|send|respond|checkpoint|message|messages|subtask|subtasks|session|agent|agents|approval|approvals|mastermind)(_|$)/.test(n)
 }
 
 /** Checks a catalogue and indexes it by name. A mistake fails loudly, at load. */
@@ -264,9 +289,10 @@ export function indexCatalogue(tools: readonly StandaloneToolSpec[]): Map<string
     if (isAgentControlTool(tool.name)) {
       throw new Error(`Standalone voice catalogue must not contain agent tool ${tool.name}`)
     }
-    // The exception holds for a confirmed text to one task, and nothing more.
-    if (tool.name === STANDALONE_MESSAGE_TOOL && !(tool.mutating && Object.keys(tool.inputSchema.properties).sort().join() === 'task_id,text')) {
-      throw new Error(`${STANDALONE_MESSAGE_TOOL} must be a confirmed call with only task_id and text`)
+    // The exception holds for a confirmed text, written by the rules, and nothing more.
+    const only = CONFIRMED_AGENT_TOOLS.get(tool.name)
+    if (only && !(tool.mutating && tool.byRuleOnly && Object.keys(tool.inputSchema.properties).sort().join() === only)) {
+      throw new Error(`${tool.name} must be a confirmed call with only ${only.replace(',', ' and ')}`)
     }
     byName.set(tool.name, tool)
   }
@@ -465,7 +491,7 @@ export function validateArguments(schema: StandaloneObjectSchema, args: unknown)
   return errors.length ? { ok: false, errors } : { ok: true, value: { ...(args as Record<string, unknown>) } }
 }
 
-/** The answer to "start / stop / approve the agent". */
+/** A call to an agent tool. "Start the agent" gets an offer to ask Mastermind instead. */
 export const STANDALONE_AGENT_REFUSAL = 'I cannot start, stop or approve agents. I can only message one.'
 
 export type ToolCallCheck =
@@ -657,7 +683,7 @@ export const STANDALONE_SPEAK_PROMPT = [
 
 /** The answer to "what can you do". Fixed, so that it is always true. */
 export const STANDALONE_CAPABILITIES =
-  'I can list, find, open, create and update your 20x tasks, message the agent on a task, and answer general questions. I cannot start or stop agents.'
+  'I can list, find, open, create and update your 20x tasks, message the agent on a task, and answer general questions. For anything else I can ask Mastermind.'
 
 // ── Spoken results ──────────────────────────────────────────
 

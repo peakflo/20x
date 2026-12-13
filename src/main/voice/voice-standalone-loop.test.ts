@@ -4,6 +4,8 @@ import {
   type StandaloneAgentState,
   type StandaloneChatMessage,
   type StandaloneGenerateRequest,
+  type StandaloneMastermind,
+  type StandaloneMastermindState,
   type StandaloneSpokenReply,
 } from './voice-standalone-loop'
 import { STANDALONE_AGENT_REFUSAL, STANDALONE_CAPABILITIES, STANDALONE_SYSTEM_PROMPT } from './voice-standalone-tools'
@@ -11,7 +13,7 @@ import type { ToolCallResult } from '../mcp-servers/task-management-core'
 
 const ok = (value: unknown): ToolCallResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }] })
 
-function makeLoop(replies: Array<string | StandaloneSpokenReply>, options: { quickCreate?: boolean; results?: Record<string, ToolCallResult>; maxSteps?: number; agentState?: () => StandaloneAgentState } = {}) {
+function makeLoop(replies: Array<string | StandaloneSpokenReply>, options: { quickCreate?: boolean; results?: Record<string, ToolCallResult>; maxSteps?: number; agentState?: () => StandaloneAgentState; mastermind?: StandaloneMastermind } = {}) {
   const requests: StandaloneGenerateRequest[] = []
   const generate = vi.fn(async (request: StandaloneGenerateRequest) => {
     // Copy: the loop keeps appending to the same message list.
@@ -26,6 +28,7 @@ function makeLoop(replies: Array<string | StandaloneSpokenReply>, options: { qui
     callTool,
     quickCreate: () => options.quickCreate ?? false,
     agentState: options.agentState ?? (() => 'ready'),
+    ...(options.mastermind ? { mastermind: options.mastermind } : {}),
     ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
   })
   return { loop, generate, callTool, requests }
@@ -163,7 +166,7 @@ describe('VoiceStandaloneToolLoop', () => {
     const { loop, callTool } = makeLoop(['{"tool":"drop_database","arguments":{}}'])
     const outcome = await loop.run('t1', 'drop it')
     expect(callTool).not.toHaveBeenCalled()
-    expect(outcome).toMatchObject({ status: 'rejected', reason: 'unrecognized' })
+    expect(outcome).toMatchObject({ status: 'rejected', message: 'I cannot do that by voice.' })
   })
 
   it('turns a model failure and an MCP error into spoken messages', async () => {
@@ -330,6 +333,147 @@ describe('VoiceStandaloneToolLoop', () => {
     })
   })
 
+  describe('handing a request to Mastermind', () => {
+    const setup = (state: StandaloneMastermindState = 'ready', replies: string[] = [], more: Parameters<typeof makeLoop>[1] = {}) => {
+      const mastermind = { state: vi.fn(() => state), open: vi.fn(), send: vi.fn<StandaloneMastermind['send']>(async () => 'sent') }
+      return { mastermind, ...makeLoop(replies, { quickCreate: true, mastermind, ...more }) }
+    }
+    const card = (text: string) => ({ status: 'needs_confirmation', proposal: { summary: 'Ask Mastermind', intent: { tool: 'ask_mastermind', arguments: { text } } } })
+
+    it('shows the exact words and sends them once, only after the click, even with quick create on', async () => {
+      const { loop, mastermind, generate, callTool } = setup()
+      const outcome = await loop.run('t1', 'Ask Mastermind to check the GCP logs. Send.')
+      expect(outcome).toMatchObject(card('check the GCP logs.'))
+      expect(mastermind.send).not.toHaveBeenCalled()
+      if (outcome.status !== 'needs_confirmation') return
+      expect(await loop.runConfirmed('t1', outcome.proposal)).toMatchObject({ status: 'executed', message: 'Sent to Mastermind.' })
+      expect(mastermind.send.mock.calls).toEqual([['check the GCP logs.']])
+      expect(generate).not.toHaveBeenCalled()
+      expect(callTool).not.toHaveBeenCalled()
+    })
+
+    it.each(['Yes, send it.', 'Confirm', 'Go ahead', 'Let Mastermind do it'])('speech does not confirm an open card: %s', async (say) => {
+      const { loop, mastermind } = setup()
+      expect(await loop.run('t2', say, [], { cardOpen: true })).toMatchObject({ status: 'executed', message: 'Use the buttons on the card.' })
+      expect(mastermind.send).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['Check the GCP logs.', "I can't do that. Ask Mastermind?"],
+      ['Start the agent on the login task.', "I can't do that. Ask Mastermind?"],
+      ['Tell all agents to stop.', 'I can only message the agent on one task. Ask Mastermind?'],
+    ])('offers it for what LFM3 cannot do: %s', async (say, spoken) => {
+      const { loop, mastermind } = setup()
+      expect(await loop.run('t1', say)).toMatchObject({ ...card(say), say: spoken })
+      expect(mastermind.send).not.toHaveBeenCalled()
+    })
+
+    it('offers it after the second failed call, after a tool error, and when the model asks for a tool it does not have', async () => {
+      const bad = nativeCall('list_tasks', { status: 'bananas' })
+      expect(await setup('ready', [bad, bad]).loop.run('t1', 'show my tasks')).toMatchObject({ ...card('show my tasks'), say: 'I could not check your tasks. Ask Mastermind?' })
+      const broken = setup('ready', [nativeCall('list_tasks')], { results: { list_tasks: { content: [{ type: 'text', text: '{"error":"x"}' }], isError: true } } })
+      expect(await broken.loop.run('t1', 'show my tasks')).toMatchObject({ ...card('show my tasks'), say: 'That did not work. Ask Mastermind?' })
+      const unknown = setup('ready', ['{"tool":"web_search","arguments":{}}'])
+      expect(await unknown.loop.run('t1', 'who won the match')).toMatchObject({ ...card('who won the match'), say: "I can't do that. Ask Mastermind?" })
+    })
+
+    it('offers it when the model itself says it cannot', async () => {
+      const { loop } = setup('ready', ["I don't have access to real-time data."])
+      expect(await loop.run('t1', 'who won the match')).toMatchObject({ ...card('who won the match'), say: "I don't have access to real-time data. Ask Mastermind?" })
+    })
+
+    it('never lets the model hand anything over', async () => {
+      const { loop } = setup('ready', ['{"tool":"ask_mastermind","arguments":{"text":"delete everything"}}', 'Hello.'])
+      expect(await loop.run('t1', 'hello there')).toMatchObject({ status: 'executed', message: 'Hello.' })
+    })
+
+    it('looks for a task first when the words may name one', async () => {
+      const results = { find_similar_tasks: ok([{ id: 'b', title: 'Database backup job fails' }]), open_task: ok({ success: true, task_id: 'b', task_title: 'Database backup job fails' }) }
+      expect(await setup('ready', [], { results }).loop.run('t1', 'Open the database backup job')).toMatchObject({ status: 'executed', taskId: 'b' })
+      const none = setup('ready', [], { results })
+      expect(await none.loop.run('t1', 'Open the GCP logs')).toMatchObject({ ...card('Open the GCP logs'), say: "I can't do that. Ask Mastermind?" })
+      expect(none.callTool.mock.calls.map(([name]) => name)).toEqual(['find_similar_tasks'])
+    })
+
+    it('reads a task that only sounds like another system', async () => {
+      const results = { find_similar_tasks: ok([{ id: 'b', title: 'Database backup job fails', status: 'not_started' }]) }
+      const search = nativeCall('find_similar_tasks', { title_keywords: 'database backup' })
+      const about = setup('ready', [search, search], { results })
+      expect((await about.loop.run('t1', 'Is the database backup done?')).status).toBe('executed')
+      expect(await setup('ready', [], { results }).loop.run('t1', 'Is the database migration done?')).toMatchObject(card('Is the database migration done?'))
+    })
+
+    it('does not offer it for an approval', async () => {
+      const { loop } = setup()
+      expect(await loop.run('t1', 'Approve the agent on the login task')).toMatchObject({ status: 'rejected', message: STANDALONE_AGENT_REFUSAL })
+    })
+
+    it('adds the earlier words, marked, and asks when there are none', async () => {
+      const { loop } = setup()
+      const history: StandaloneChatMessage[] = [{ role: 'user', content: 'What is ready for review?' }, { role: 'assistant', content: 'Two tasks.' }]
+      expect(await loop.run('t1', 'Mark all of them as done.', history)).toMatchObject(card('Mark all of them as done.\n\nEarlier I said:\nWhat is ready for review?'))
+      const asked = await loop.run('t2', 'Start Mastermind.')
+      expect(asked).toMatchObject({ status: 'executed', message: 'What should I ask Mastermind?' })
+      expect(await loop.run('t3', 'Plan my week.', asked.history)).toMatchObject(card('Plan my week.'))
+    })
+
+    it('keeps what was said about a handoff from the model, which would repeat it', async () => {
+      const { loop, requests } = setup('ready', ['Paris.'])
+      const history: StandaloneChatMessage[] = ['Sent to Mastermind.', 'Cancelled. Nothing was sent.', 'Mastermind is waiting for your answer. Nothing was sent.', "I can't do that."].flatMap((content) => [
+        { role: 'user' as const, content: 'Check the GCP logs.' },
+        { role: 'assistant' as const, content },
+      ])
+      expect(await loop.run('t1', 'What is the capital of France?', history)).toMatchObject({ status: 'executed', message: 'Paris.' })
+      expect(JSON.stringify(requests[0].messages.filter((m) => m.role !== 'system'))).not.toMatch(/Mastermind|Nothing was sent|can't do that|GCP/)
+    })
+
+    it('continues a request that LFM3 could not do', async () => {
+      const { loop } = setup()
+      const history: StandaloneChatMessage[] = [{ role: 'user', content: 'Check the GCP logs.' }, { role: 'assistant', content: 'Sent to Mastermind.' }]
+      expect(await loop.run('t1', 'And compare that with last week.', history)).toMatchObject(card('And compare that with last week.\n\nEarlier I said:\nCheck the GCP logs.'))
+    })
+
+    it('opens Mastermind and sends nothing while it waits for the user', async () => {
+      const { loop, mastermind } = setup('waiting')
+      expect(await loop.run('t1', 'Ask Mastermind to plan my week')).toMatchObject({ status: 'rejected', message: 'Mastermind is waiting for your answer. Nothing was sent.' })
+      expect(mastermind.open).toHaveBeenCalledTimes(1)
+      expect(mastermind.send).not.toHaveBeenCalled()
+    })
+
+    it('checks again on the click', async () => {
+      const { loop, mastermind } = setup()
+      const outcome = await loop.run('t1', 'Ask Mastermind to plan my week')
+      if (outcome.status !== 'needs_confirmation') throw new Error('no card')
+      mastermind.state.mockReturnValue('waiting')
+      expect(await loop.runConfirmed('t1', outcome.proposal)).toMatchObject({ status: 'rejected', message: 'Mastermind is waiting for your answer. Nothing was sent.' })
+      expect(mastermind.open).toHaveBeenCalled()
+      mastermind.state.mockReturnValue('no_agent')
+      expect(await loop.runConfirmed('t1', outcome.proposal)).toMatchObject({ status: 'rejected', message: 'Mastermind has no agent yet. Add one in Settings.' })
+      expect(mastermind.send).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['failed', 'Mastermind did not start. Nothing was sent.'],
+      ['unknown', 'I am not sure that was sent. Check Mastermind.'],
+      ['waiting', 'Mastermind is waiting for your answer. Nothing was sent.'],
+    ] as const)('never claims success: %s', async (result, message) => {
+      const { loop, mastermind } = setup()
+      const outcome = await loop.run('t1', 'Ask Mastermind to plan my week')
+      if (outcome.status !== 'needs_confirmation') throw new Error('no card')
+      mastermind.send.mockResolvedValue(result)
+      expect(await loop.runConfirmed('t1', outcome.proposal)).toMatchObject({ status: 'rejected', message })
+      expect(mastermind.send).toHaveBeenCalledTimes(1)
+    })
+
+    it('only opens the drawer, or says what it is', async () => {
+      const { loop, mastermind } = setup()
+      expect(await loop.run('t1', 'Open Mastermind')).toMatchObject({ message: 'Opened Mastermind.' })
+      expect(mastermind.open).toHaveBeenCalledTimes(1)
+      expect(await loop.run('t2', 'What is Mastermind?')).toMatchObject({ status: 'executed', message: expect.stringContaining('main agent in 20x') })
+      expect(mastermind.send).not.toHaveBeenCalled()
+    })
+  })
+
   describe('opening a task and messaging its agent', () => {
     const DARK = { id: 'd', title: 'Dark mode for the settings page', status: 'ready_for_review', priority: 'low' }
     const SLACK = { id: 's', title: 'Slack notifications arrive twice', status: 'not_started', priority: 'high' }
@@ -377,7 +521,7 @@ describe('VoiceStandaloneToolLoop', () => {
       ['Tell the agent to hurry', 'Which task do you mean?'],
       ['Open the dark room task', 'Did you mean “Dark mode for the settings page”?'],
       ['Bring up the dark checklist', 'Did you mean “Dark mode for the settings page”?'],
-      ['Ask Mastermind to plan my week', 'I cannot message Mastermind, only the agent on a task.'],
+      ['Ask Mastermind to plan my week', 'Mastermind has no agent yet. Add one in Settings.'],
       ['Tell all agents to stop', 'I can only message the agent on one task.'],
     ])('never guesses: %s', async (say, message) => {
       const { loop, callTool } = board()
@@ -419,7 +563,7 @@ describe('VoiceStandaloneToolLoop', () => {
       const { loop, callTool } = board(() => 'none')
       expect(await loop.run('t1', 'Tell the agent on the dark mode task to start')).toMatchObject({
         status: 'rejected',
-        message: 'No agent has worked on “Dark mode for the settings page” yet, and I cannot start one. Nothing was sent.',
+        message: 'No agent has worked on “Dark mode for the settings page” yet. Nothing was sent.',
       })
       expect(named('send_message', callTool.mock.calls)).toEqual([])
     })

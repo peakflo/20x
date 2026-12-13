@@ -105,7 +105,7 @@ export function VoiceOverlay() {
 
   // The exact words that will be sent, read from the call itself.
   const call = confirmation?.proposal.intent
-  const outgoing = call?.type === 'lfm3_tool' && call.tool === 'send_message' ? String(call.arguments.text) : null
+  const outgoing = call?.type === 'lfm3_tool' && (call.tool === 'send_message' || call.tool === 'ask_mastermind') ? String(call.arguments.text) : null
 
   return (
     <div

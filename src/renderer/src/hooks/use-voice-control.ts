@@ -14,7 +14,8 @@ import {
   setActiveComposer,
   taskIdOfComposer
 } from '@/lib/voice-dictation-target'
-import type { VoiceUiContext } from '@shared/voice'
+import type { VoiceMastermindResult, VoiceUiContext } from '@shared/voice'
+import type { MastermindPrefill } from '@/components/orchestrator/OrchestratorPanel'
 
 /**
  * Connects voice control to the application shell. Mount it once.
@@ -79,6 +80,17 @@ export function useVoiceControl(): void {
       ui.setSidebarView(destination)
     })
 
+    // A request the user confirmed on the card. The drawer opens first, so they
+    // see Mastermind take it, and the drawer sends it like a typed message.
+    const offMastermind = voiceApi.onMastermind(({ requestId, text, expiresAt }) => {
+      useUIStore.getState().setShowOrchestrator(true)
+      if (!text) return
+      const done = (result: VoiceMastermindResult): void => void voiceApi.mastermindResult(requestId, result)
+      const detail: MastermindPrefill = { message: text, handoff: { expiresAt: expiresAt ?? Infinity, done } }
+      const nobodyTookIt = window.dispatchEvent(new CustomEvent('mastermind-prefill', { detail, cancelable: true }))
+      if (nobodyTookIt) done('failed')
+    })
+
     const offHotkey = voiceApi.onHotkey(({ action }) => {
       if (action !== 'toggle') return
       // With LFM3 Audio selected the shortcut does what the top-bar microphone
@@ -133,6 +145,7 @@ export function useVoiceControl(): void {
 
     return () => {
       offNavigate()
+      offMastermind()
       offHotkey()
       offDictate()
       offSegment()

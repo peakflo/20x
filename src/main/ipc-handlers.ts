@@ -42,6 +42,7 @@ import type {
 } from './database'
 import type { AgentManager } from './agent-manager'
 import { TaskStatus } from '../shared/constants'
+import { VOICE_MASTERMIND_RESULTS } from '../shared/voice'
 import { isVoiceTtsEngineId } from '../shared/voice-tts'
 import type { GitHubManager } from './github-manager'
 import type { GitLabManager } from './gitlab-manager'
@@ -2837,12 +2838,17 @@ else:
   })
 
   // Only these fields, and short: the log holds no audio and no words.
-  const VOICE_CAPTURE_EVENTS = ['open', 'error', 'silent', 'sound', 'lost', 'late'] as const
+  const VOICE_CAPTURE_EVENTS = ['open', 'error', 'silent', 'sound', 'lost', 'late', 'held'] as const
   ipcMain.handle('voice:noteCapture', (_, payload: { event?: unknown; device?: unknown; detail?: unknown }) => {
     const event = VOICE_CAPTURE_EVENTS.find((known) => known === payload?.event)
     if (!event) return
     const short = (value: unknown): string | undefined => (typeof value === 'string' ? value.slice(0, 200) : undefined)
     voiceSessionManager?.noteCapture({ event, device: short(payload.device), detail: short(payload.detail) })
+  })
+
+  ipcMain.handle('voice:mastermindResult', (_, payload: { requestId?: unknown; result?: unknown }) => {
+    const result = VOICE_MASTERMIND_RESULTS.find((known) => known === payload?.result)
+    if (typeof payload?.requestId === 'string' && result) voiceSessionManager?.mastermindResult(payload.requestId, result)
   })
 
   ipcMain.handle('voice:endTurn', (_, payload: { turnId: string }) => {

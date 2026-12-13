@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   STANDALONE_BLOCKED_AGENT_TOOLS,
+  STANDALONE_HANDOFF_TOOL,
   STANDALONE_VOICE_TOOLS,
   checkStandaloneToolCall,
   clampSpoken,
@@ -24,7 +25,21 @@ const text = (value: unknown, isError = false) => ({
 describe('standalone tool catalogue', () => {
   it('only lists tools that exist in the task-management MCP server', () => {
     const mcpNames = new Set(listToolsForScope(FULL_ACCESS_SCOPE).map((t) => t.name))
-    for (const tool of STANDALONE_VOICE_TOOLS) expect(mcpNames.has(tool.name)).toBe(true)
+    for (const tool of STANDALONE_VOICE_TOOLS) expect(mcpNames.has(tool.name)).toBe(tool.name !== STANDALONE_HANDOFF_TOOL)
+  })
+
+  it('takes only a text for Mastermind, always asks first, and blocks every other way to it', () => {
+    const tool = findStandaloneTool(STANDALONE_HANDOFF_TOOL)!
+    expect(tool).toMatchObject({ mutating: true, byRuleOnly: true })
+    expect(Object.keys(tool.inputSchema.properties)).toEqual(['text'])
+    expect(checkStandaloneToolCall(STANDALONE_HANDOFF_TOOL, { text: 'plan my week' })).toMatchObject({ ok: true })
+    for (const args of [{}, { text: '' }, { text: 'x'.repeat(4001) }, { text: 'x', agent_id: 'a' }, { text: 1 }, { text: null }]) {
+      expect(checkStandaloneToolCall(STANDALONE_HANDOFF_TOOL, args).ok).toBe(false)
+    }
+    for (const name of ['Ask_Mastermind', ' ask_mastermind', 'start_mastermind', 'mastermind', 'ask_mastermind_now', 'start_task', 'stop_task', 'start_session']) {
+      expect(isAgentControlTool(name)).toBe(true)
+      expect(checkStandaloneToolCall(name, { text: 'x' })).toMatchObject({ ok: false, reason: 'blocked_agent_tool' })
+    }
   })
 
   it('contains no agent-control tool and no agent-assignment field', () => {
@@ -63,6 +78,10 @@ describe('standalone tool catalogue', () => {
     expect(() => indexCatalogue([{ ...message, mutating: false }])).toThrow('confirmed')
     const wider = { ...message.inputSchema, properties: { ...message.inputSchema.properties, approved: { type: 'boolean' as const } } }
     expect(() => indexCatalogue([{ ...message, inputSchema: wider }])).toThrow('only task_id and text')
+    const handoff = findStandaloneTool(STANDALONE_HANDOFF_TOOL)!
+    expect(() => indexCatalogue([{ ...handoff, mutating: false }])).toThrow('confirmed')
+    expect(() => indexCatalogue([{ ...handoff, byRuleOnly: false }])).toThrow()
+    expect(() => indexCatalogue([{ ...handoff, inputSchema: { ...handoff.inputSchema, properties: { ...handoff.inputSchema.properties, agent_id: { type: 'string' as const } } } }])).toThrow('only text')
   })
 
   it('every MCP tool that starts, stops or answers an agent is blocked', () => {

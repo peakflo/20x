@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { matchTasks, parseMessage, parseOpen, parseTaskRef } from './voice-standalone-target'
+import { matchTasks, parseMessage, parseOpen, parseTaskRef, stripSendCommand } from './voice-standalone-target'
 
 const board = ['Voice models for the app', 'Dark mode for the settings page', 'Dark mode', 'Onboarding bug on Safari', 'Onboarding for Safari', 'Webhook retries'].map(
   (title, i) => ({ id: String(i), title })
@@ -72,4 +72,24 @@ describe('parseMessage', () => {
     'not a message: %s',
     (text) => expect(parse(text)).toBeNull()
   )
+})
+
+describe('stripSendCommand', () => {
+  it.each([
+    ['the voice stops listening after ten seconds? Send: .', 'the voice stops listening after ten seconds?'],
+    ['Rebase on main. Send.', 'Rebase on main.'],
+    ['Rebase on main. Okay, send it now.', 'Rebase on main.'],
+    ['rebase on main, send', 'rebase on main'],
+  ])('drops the command: %s', (said, text) => expect(stripSendCommand(said)).toBe(text))
+
+  it.each([
+    'ask him which file to send',
+    'Find out why the welcome mails do not send.',
+    'use smaller chunks and send',
+    'Write the email to Anna. Send.',
+    'Write the email. Send it.',
+    'Zip the file, send.',
+    'Send the report to Anna.',
+    'Check the last send.',
+  ])('leaves the words: %s', (said) => expect(stripSendCommand(said)).toBe(said))
 })

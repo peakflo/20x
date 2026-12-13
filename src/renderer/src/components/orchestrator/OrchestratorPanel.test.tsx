@@ -169,3 +169,81 @@ describe('OrchestratorPanel — warming the session', () => {
     expect(agentSessionApi.send).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('OrchestratorPanel — a request handed over by voice', () => {
+  const TEXT = 'check the GCP logs'
+  async function handOver(expiresAt = Date.now() + 60_000): Promise<{ taken: boolean; done: ReturnType<typeof vi.fn> }> {
+    const done = vi.fn()
+    let taken = false
+    await act(async () => {
+      taken = !window.dispatchEvent(new CustomEvent('mastermind-prefill', { detail: { message: TEXT, handoff: { expiresAt, done } }, cancelable: true }))
+    })
+    return { taken, done }
+  }
+  const mount = async (prewarm: string | null = null): Promise<void> => {
+    settingsApi.get.mockResolvedValue(prewarm)
+    await act(async () => {
+      render(<OrchestratorPanel onClose={vi.fn()} />)
+    })
+  }
+  const patch = (change: Record<string, unknown>): void => {
+    const sessions = new Map(useAgentStore.getState().sessions)
+    sessions.set(MASTERMIND, { ...sessions.get(MASTERMIND)!, ...change } as never)
+    useAgentStore.setState({ sessions })
+  }
+
+  it('starts the session when there is none, then sends once', async () => {
+    await mount('false')
+    expect(agentSessionApi.start).not.toHaveBeenCalled()
+    const { taken, done } = await handOver()
+    expect(taken).toBe(true)
+    await waitFor(() => expect(done).toHaveBeenCalledWith('sent'))
+    expect(agentSessionApi.start).toHaveBeenCalledTimes(1)
+    expect(agentSessionApi.send).toHaveBeenCalledTimes(1)
+    expect(agentSessionApi.send).toHaveBeenCalledWith('session-1', TEXT, MASTERMIND, 'default-agent', undefined)
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['idle', 'working'])('uses the session that is there when it is %s', async (status) => {
+    await mount()
+    await waitFor(() => expect(useAgentStore.getState().sessions.get(MASTERMIND)?.sessionId).toBe('session-1'))
+    patch({ status })
+    const { done } = await handOver()
+    await waitFor(() => expect(done).toHaveBeenCalledWith('sent'))
+    expect(agentSessionApi.start).toHaveBeenCalledTimes(1)
+    expect(agentSessionApi.send).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['an approval', { pendingApproval: { action: 'x', description: 'y' } }],
+    ['a question', { messages: [{ id: 'q', role: 'assistant', content: 'Which one?', partType: 'question' }] }],
+  ])('never answers %s', async (_name, change) => {
+    await mount()
+    await waitFor(() => expect(useAgentStore.getState().sessions.get(MASTERMIND)?.sessionId).toBe('session-1'))
+    patch(change)
+    const { done } = await handOver()
+    await waitFor(() => expect(done).toHaveBeenCalledWith('waiting'))
+    expect(agentSessionApi.send).not.toHaveBeenCalled()
+    expect(agentSessionApi.respondToApproval).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing without an agent, after a failed start, or too late', async () => {
+    agentApi.getAll.mockResolvedValue([])
+    await mount('false')
+    const none = await handOver()
+    await waitFor(() => expect(none.done).toHaveBeenCalledWith('no_agent'))
+
+    // An agent added since then is found.
+    agentApi.getAll.mockResolvedValue([{ id: 'default-agent', name: 'Claude', is_default: true }])
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    agentSessionApi.start.mockRejectedValue(new Error('no CLI'))
+    const failed = await handOver()
+    await waitFor(() => expect(failed.done).toHaveBeenCalledWith('failed'))
+
+    agentSessionApi.start.mockResolvedValue({ sessionId: 'session-1' })
+    const late = await handOver(Date.now() - 1)
+    await waitFor(() => expect(late.done).toHaveBeenCalledWith('failed'))
+    expect(agentSessionApi.send).not.toHaveBeenCalled()
+    error.mockRestore()
+  })
+})

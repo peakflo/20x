@@ -25,7 +25,7 @@ export type TaskRef =
 // ── Words around a request ──────────────────────────────────
 
 const LEAD =
-  /^(?:(?:uh+|um+|er+|hmm+|ok(?:ay)?|so|well|hey|hi|hello|yes|yeah|yep|no|nope|great|nice|cool|thanks|thank you|right|alright|sorry|wait|stop|now|and|but|then|please|lfm|yes you can)\b[\s,.!-]*)+/i
+  /^(?:(?:uh+|um+|er+|hmm+|oh|fine(?!-)|ok(?:ay)?|so|well|hey|hi|hello|yes|yeah|yep|no|nope|great|nice|cool|thanks|thank you|right|alright|sorry|wait|stop|now|and|but|then|please|lfm|yes you can)\b[\s,.!-]*)+/i
 const POLITE =
   /^(?:(?:can|could|would|will) you(?: mind)?|please|i(?:'d| would) like (?:you )?to|i (?:want|need) (?:you )?to|let's|go ahead and|just|also|actually|kindly|quickly|maybe|perhaps)\b[\s,]*/i
 
@@ -38,7 +38,7 @@ export function stripLead(text: string): string {
   return text.replace(LEAD, '')
 }
 
-function stripPolite(text: string): { rest: string; asked: boolean } {
+export function stripPolite(text: string): { rest: string; asked: boolean } {
   let rest = stripLead(text)
   let asked = false
   for (;;) {
@@ -47,6 +47,26 @@ function stripPolite(text: string): { rest: string; asked: boolean } {
     if (/^(?:can|could|would|will) you/i.test(rest)) asked = true
     rest = next
   }
+}
+
+/** Something a person sends, so "send it" may belong to the message. */
+const SENDABLE = /\b(?:e-?mails?|mails?|messages?|files?|reports?|invoices?|drafts?|letters?|documents?|docs?|links?|summar(?:y|ies)|notes?|newsletters?|repl(?:y|ies)|pdfs?|screenshots?|photos?|list|update|it|them)\b/i
+/** Asks for something to be written and sent. */
+const WRITES = /\b(?:write|draft|compose|prepare)\b[^.!?]{0,40}\b(?:e-?mail|mail|message|letter|reply|invoice|report|note|newsletter)\b/i
+const SEND_COMMAND = /(^|[.!?:;…]|,|\n)\s*(?:(?:and|now|okay|ok|please|then)[\s,]+)*send(\s+(?:it|this|that|the message|message))?(?:[\s,]+(?:now|please|off))*[\s.,:;!?]*$/i
+
+/**
+ * Drops a spoken "send" at the end. It is a command for this assistant, and the
+ * recogniser writes it as a sentence of its own ("... ten seconds? Send: .").
+ * Words that may belong to the message stay: the user sees them on the card.
+ */
+export function stripSendCommand(text: string): string {
+  const found = SEND_COMMAND.exec(text)
+  if (!found) return text
+  const body = text.slice(0, found.index) + (/[.!?…]/.test(found[1]) ? found[1] : '')
+  // "Write the email. Send it." and "zip the file, send".
+  if (((found[2] || found[1] === ',') && SENDABLE.test(body)) || WRITES.test(body)) return text
+  return body.trim()
 }
 
 const TASK_WORD = String.raw`(?:task|ticket|to-?do)`
@@ -278,7 +298,6 @@ export interface MessageOption {
 export type MessageRequest =
   /** Ways to split target and message, the most likely first. */
   | { to: 'agent'; options: MessageOption[] }
-  | { to: 'mastermind' }
   /** Not the agent of one task: a person, or all agents. */
   | { to: 'other' }
   /** "Ask Claude to start on the login task": an agent start in other words. */
@@ -288,7 +307,6 @@ const AGENT = String.raw`(?:(?:coding|ai|claude(?: code)?|codex|opencode) )*(?:a
 const RELATION = String.raw`(?:(?:that|who|which)(?:'s| is| was)? )?(?:currently )?(?:working on|assigned to|running on|responsible for|in charge of|on|for|of|at|from|in|about|behind|handling|doing|fixing|with)`
 const DET = String.raw`(?:(?:the|that|this|my|our|its|your) )`
 
-const MASTERMIND = /^(?:the )?master ?mind\b/i
 const AGENT_ON = new RegExp(String.raw`^${DET}?${AGENT}s? ${RELATION} (.+)$`, 'i')
 const TASK_AGENT = new RegExp(String.raw`^(?:the|my|that) ((?:(?!\b(?:to|that|if|why|how|what|and|agent|agents)\b)[^:,.]){2,60}?) ${AGENT}\b(.*)$`, 'i')
 const ANY_AGENT = new RegExp(String.raw`^${DET}?${AGENT}\b(?: (?:there|here)\b)?(.*)$`, 'i')
@@ -319,7 +337,7 @@ const CONNECTOR =
 function cleanText(tail: string, asked: boolean, keepWith: boolean): string {
   let text = tail.replace(/^[\s:,.;–—-]+/, '')
   if (!(keepWith && /^with\b/i.test(text))) text = text.replace(CONNECTOR, '')
-  text = text.trim()
+  text = stripSendCommand(text.trim())
   const quoted = /^(["'])(.+)\1[.!?]?$/.exec(text)
   if (quoted) text = quoted[2]
   // "Can you tell it to add tests?": the question mark is for this assistant.
@@ -365,7 +383,6 @@ function splitTarget(rest: string, verb: string): Array<{ target: string; tail: 
 const NAMED_INSIDE = new RegExp(String.raw`\b(?:on|for|in|about|with|at) ((?:the|my) (?:(?!\b(?:to|that|the)\b)[^:,.;?!]){2,60}? ${TASK_WORD})\b`, 'i')
 
 function recipient(rest: string, verb: string, asked: boolean): MessageRequest | null {
-  if (MASTERMIND.test(rest)) return { to: 'mastermind' }
   const keepWith = !/^(?:reply|send)$/.test(verb)
   const options = (splits: Array<{ target: string; tail: string }>): MessageRequest => ({
     to: 'agent',
@@ -426,7 +443,7 @@ function parseAt(rest: string, asked: boolean): MessageRequest | null {
   }
 
   const say = SAY_TO.exec(rest)
-  if (say && !/^(?:it|that|this|them)$/i.test(say[1]) && (new RegExp(String.raw`^${DET}?(?:.{2,60} )?${AGENT}\b`, 'i').test(say[2]) || MASTERMIND.test(say[2]))) {
+  if (say && !/^(?:it|that|this|them)$/i.test(say[1]) && new RegExp(String.raw`^${DET}?(?:.{2,60} )?${AGENT}\b`, 'i').test(say[2])) {
     const found = recipient(`${say[2].replace(/[\s.!?]+$/, '')}: `, 'send', asked)
     if (found?.to === 'agent') return { to: 'agent', options: [{ ref: found.options[0].ref, text: cleanText(say[1], false, true) }] }
     if (found) return found
@@ -469,7 +486,7 @@ export function parseMessage(transcript: string, isTalk: (before: string) => boo
   const later = new RegExp(LATER.source, 'gi')
   for (let m = later.exec(whole); m; m = later.exec(whole)) {
     const tail = stripPolite(whole.slice(m.index + m[0].length))
-    if (!new RegExp(String.raw`^\S+(?: \S+){0,8}? (?:${AGENT}|master ?mind)\b`, 'i').test(tail.rest)) continue
+    if (!new RegExp(String.raw`^\S+(?: \S+){0,8}? ${AGENT}\b`, 'i').test(tail.rest)) continue
     const found = parseAt(tail.rest, tail.asked)
     if (found) return isTalk(whole.slice(0, m.index)) ? found : null
   }

@@ -13,19 +13,23 @@
  * own words into target and message (voice-standalone-target.ts), the target
  * comes from a lookup, and an unclear one is asked about.
  *
+ * What LFM3 cannot do is offered to Mastermind (voice-standalone-handoff.ts):
+ * the card shows the user's own words, and nothing is sent without a click.
+ *
  * The loop has no handle on the agent manager: its only side-effecting
- * dependency is `callTool`, and every call goes through the allow-list and the
- * schema check in `voice-standalone-tools.ts` first. Mutating tools stop the
+ * dependencies are `callTool` and `mastermind.send`, and every call goes through
+ * the allow-list and the schema check in `voice-standalone-tools.ts` first. Mutating tools stop the
  * loop and keep the existing confirmation card, so a single spoken sentence can
  * change at most one task. A message is always confirmed, and goes only to an
  * agent that has worked on the task and is not waiting for an approval.
  */
 
 import type { ToolCallResult } from '../mcp-servers/task-management-core'
-import type { VoiceActionOutcome, VoiceIntentProposal } from '../../shared/voice'
+import type { VoiceActionOutcome, VoiceIntentProposal, VoiceMastermindResult } from '../../shared/voice'
 import {
   STANDALONE_AGENT_REFUSAL,
   STANDALONE_CAPABILITIES,
+  STANDALONE_HANDOFF_TOOL,
   STANDALONE_MESSAGE_TOOL,
   STANDALONE_SYSTEM_PROMPT,
   alignFilters,
@@ -46,19 +50,23 @@ import {
   classifyOther,
   classifyRequest,
   hintsAtChange,
+  isApproval,
   isUntrueWithoutTool,
   normaliseRequest,
+  readMastermind,
   readMessage,
   refersBack,
   wantsDetails,
   type StandaloneRequestKind,
 } from './voice-standalone-intent'
+import { asksAdvice, continuesHandoff, handoffText, isBeyondLfm3, isFiller, possibleTask, replySignal } from './voice-standalone-handoff'
 import {
   inTitleOrder,
   matchTasks,
   parseOpen,
   parseTaskRef,
   searchWords,
+  stripSendCommand,
   tidy,
   type MessageOption,
   type TaskHit,
@@ -67,7 +75,7 @@ import {
 
 /** A question the assistant asked, so that "the second one" answers it. */
 export interface StandaloneQuestion {
-  action: 'open' | 'message'
+  action: 'open' | 'message' | 'handoff'
   /**
    * `yes`: the task it offered. `target`: which task. `text`: what to say.
    * `nothing`: it only did something, but "no, I meant ..." can still correct it.
@@ -117,12 +125,28 @@ export type StandaloneGenerate = (request: StandaloneGenerateRequest) => Promise
  */
 export type StandaloneAgentState = 'ready' | 'waiting' | 'none'
 
+/**
+ * Whether Mastermind can take a request. `waiting`: it has asked something or
+ * waits for an approval, and a new text would be taken for the answer.
+ */
+export type StandaloneMastermindState = 'ready' | 'waiting' | 'no_agent'
+
+export interface StandaloneMastermind {
+  state: () => StandaloneMastermindState
+  /** Shows its drawer. Sends nothing. */
+  open: () => void
+  /** Shows its drawer, starts it if needed, and sends the text once. */
+  send: (text: string) => Promise<VoiceMastermindResult>
+}
+
 export interface StandaloneLoopDeps {
   generate: StandaloneGenerate
   /** In-process task-management MCP dispatcher. */
   callTool: (name: string, args: Record<string, unknown>) => Promise<ToolCallResult>
   /** Read-only. Without it no message can be sent. */
   agentState?: (taskId: string) => StandaloneAgentState
+  /** Without it nothing can be handed to Mastermind. */
+  mastermind?: StandaloneMastermind
   /** Mirrors the "create a task without a confirmation" voice setting. */
   quickCreate: () => boolean
   /** Model turns per request. Bounded; defaults to 4. */
@@ -139,6 +163,11 @@ const ANY_TOOL = '*'
 const READ_FAILED = 'I could not check your tasks. Please try again.'
 const CHANGE_FAILED = 'That did not work. Nothing was changed.'
 const NOTHING_SENT = 'Nothing was sent.'
+const CANNOT = 'I can\'t do that.'
+const MASTERMIND_WAITS = 'Mastermind is waiting for your answer.'
+const MASTERMIND_NO_AGENT = 'Mastermind has no agent yet. Add one in Settings.'
+const MASTERMIND_IS = 'Mastermind is the main agent in 20x. I can pass it a request.'
+const ON_THE_CARD = 'Use the buttons on the card.'
 
 /** One executed step, kept for the outcome and for tests. */
 export interface StandaloneStep {
@@ -152,6 +181,8 @@ export type StandaloneOutcome = VoiceActionOutcome & {
   steps?: StandaloneStep[]
   /** True when the model already spoke `message`; nothing more to say. */
   spoken?: boolean
+  /** With a confirmation card: the sentence that goes with it. */
+  say?: string
   /**
    * What this turn adds to the conversation history: the user's words, any
    * tool call and compact result, and the reply. Absent while a confirmation
@@ -175,7 +206,7 @@ export class VoiceStandaloneToolLoop {
     turnId: string,
     transcript: string,
     history: readonly StandaloneChatMessage[] = [],
-    options: { speak?: boolean; signal?: AbortSignal } = {}
+    options: { speak?: boolean; signal?: AbortSignal; cardOpen?: boolean } = {}
   ): Promise<StandaloneOutcome> {
     const tools = standaloneToolsForModel()
     const user: StandaloneChatMessage = { role: 'user', content: transcript }
@@ -202,8 +233,47 @@ export class VoiceStandaloneToolLoop {
       return outcome
     }
 
+    /** The card that hands this request to Mastermind, or why there is none. */
+    const offer = (lead: string, fallback = lead): StandaloneOutcome => {
+      const text = handoffText(stripSendCommand(tidy(transcript)), saidBefore(history))
+      return remember(this.handoff(turnId, transcript, text, steps, { lead, fallback }))
+    }
+
     let kind = classifyRequest(transcript)
     event('tools offered', { count: tools.length, request: kind })
+    if (options.cardOpen && (CARD_TALK.test(tidy(transcript)) || (kind === 'mastermind' && isBareHandoff(transcript)))) {
+      // A card is confirmed by a click, never by speech.
+      return remember(this.executed(turnId, ON_THE_CARD, steps))
+    }
+    if (kind === 'mastermind') return this.runMastermind(turnId, transcript, history, steps, remember)
+    const asked = history[history.length - 1]?.ask
+    if (asked?.action === 'handoff' && !isFiller(transcript) && !NO.test(tidy(transcript))) {
+      // The answer to "What should I ask Mastermind?"
+      const text = handoffText(stripSendCommand(tidy(transcript)), saidBefore(history))
+      return remember(this.handoff(turnId, transcript, text, steps))
+    }
+    const before = saidBefore(history).filter((words) => !isFiller(words)).pop()
+    if (kind === 'other' && before && ['beyond', 'mastermind'].includes(classifyRequest(before)) && continuesHandoff(normaliseRequest(transcript))) kind = 'beyond'
+    const act = new ActRequest(
+      this.deps,
+      turnId,
+      transcript,
+      history,
+      turn,
+      steps,
+      (name, args) => {
+        const check = checkStandaloneToolCall(name, args)
+        if (!check.ok) return Promise.reject(new Error(check.message))
+        return this.execute(check.tool.name, check.arguments, check.tool.prepare)
+      },
+      offer
+    )
+    if (kind === 'beyond') {
+      // "Tell me about the database backup" is about a task, if there is one.
+      const topic = possibleTask(normaliseRequest(transcript))
+      if (!topic || !(await act.names(topic))) return offer(CANNOT)
+      kind = 'read'
+    }
     if (kind === 'capabilities') {
       event('direct answer', { afterTool: false })
       const yesNo = /^(?:do|can|could|are|have)\b/.test(normaliseRequest(transcript))
@@ -211,16 +281,15 @@ export class VoiceStandaloneToolLoop {
     }
     if (kind === 'agent') {
       event('tool rejected', { reason: 'agent request' })
+      if (!isApproval(transcript)) return offer(CANNOT, STANDALONE_AGENT_REFUSAL)
       return remember(this.rejected(turnId, 'unrecognized', STANDALONE_AGENT_REFUSAL, steps))
     }
 
-    const act = new ActRequest(this.deps, turnId, transcript, history, turn, steps, (name, args) => {
-      const check = checkStandaloneToolCall(name, args)
-      if (!check.ok) return Promise.reject(new Error(check.message))
-      return this.execute(check.tool.name, check.arguments, check.tool.prepare)
-    })
     const acted = await act.run(kind, options.signal)
     if (options.signal?.aborted) return cancelled()
+    if (kind === 'open' && acted?.outcome.status !== 'executed' && acted?.outcome.status !== 'needs_confirmation' && isBeyondLfm3(normaliseRequest(transcript), 'other')) {
+      return offer(CANNOT)
+    }
     if (acted) return remember(acted.outcome, acted.ask)
     // "Open" was only a word in some other request.
     if (kind === 'open') kind = classifyOther(normaliseRequest(transcript))
@@ -240,7 +309,7 @@ export class VoiceStandaloneToolLoop {
               ? 'update_task'
               : 'find_similar_tasks'
             : undefined
-    let answerOnly = false
+    let answerOnly = kind === 'other' && asksAdvice(normaliseRequest(transcript))
     let retried = false
     /** One more try at a required call, then an honest failure. */
     const failedCall = (reason: string, tool?: string): StandaloneOutcome | null => {
@@ -251,7 +320,7 @@ export class VoiceStandaloneToolLoop {
         if (kind === 'read') required = 'list_tasks'
         return null
       }
-      return remember(this.rejected(turnId, 'failed', kind === 'read' ? READ_FAILED : CHANGE_FAILED, steps))
+      return kind === 'read' ? offer('I could not check your tasks.', READ_FAILED) : offer('That did not work.', CHANGE_FAILED)
     }
 
     for (let step = 0; step < this.maxSteps; step++) {
@@ -278,6 +347,13 @@ export class VoiceStandaloneToolLoop {
         // and for the next turn's context.
         const text = clampSpoken(reply.text) || steps[steps.length - 1]?.spoken || '(spoken reply)'
         event('direct answer', { afterTool: steps.length > 0 })
+        const signal = steps.length ? null : replySignal(text)
+        // Corrects out loud what was just promised.
+        if (signal === 'promise') return offer(CANNOT)
+        if (signal) {
+          const offered = offer(text)
+          return offered.status === 'needs_confirmation' ? { ...offered, spoken: true } : remember({ ...this.executed(turnId, text, steps), spoken: true })
+        }
         return remember({ ...this.executed(turnId, text, steps), spoken: true })
       }
 
@@ -298,6 +374,8 @@ export class VoiceStandaloneToolLoop {
         }
         const text = clampSpoken(parsed.text) || steps[steps.length - 1]?.spoken || 'Done.'
         event('direct answer', { afterTool: steps.length > 0 })
+        const signal = steps.length ? null : replySignal(text)
+        if (signal) return offer(signal === 'promise' ? CANNOT : text)
         return remember(this.executed(turnId, text, steps))
       }
 
@@ -311,6 +389,8 @@ export class VoiceStandaloneToolLoop {
         } else {
           event('tool rejected', { reason: check.reason, tool: loggableTool(parsed.name) })
         }
+        // It looked for a tool it does not have.
+        if (check.reason !== 'invalid_arguments') return offer(CANNOT, check.message)
         return remember(this.rejected(turnId, check.reason === 'invalid_arguments' ? 'failed' : 'unrecognized', check.message, steps))
       }
       const { tool } = check
@@ -371,7 +451,8 @@ export class VoiceStandaloneToolLoop {
       steps.push(done)
       // A change ends the request: one spoken sentence changes one thing.
       if (tool.mutating || done.isError) {
-        if (!done.isError) turn.push(...callAndResult(tool.name, args, done.modelView))
+        if (done.isError) return offer('That did not work.', done.spoken)
+        turn.push(...callAndResult(tool.name, args, done.modelView))
         return remember(this.finish(turnId, steps))
       }
 
@@ -425,6 +506,7 @@ export class VoiceStandaloneToolLoop {
       this.deps.onEvent?.('tool rejected', { reason: check.reason, tool: loggableTool(proposal.intent.tool) })
       return this.rejected(turnId, 'unrecognized', check.message, [])
     }
+    if (check.tool.name === STANDALONE_HANDOFF_TOOL) return this.runHandoff(turnId, proposal.transcript, String(check.arguments.text))
     if (check.tool.name === STANDALONE_MESSAGE_TOOL) {
       // Things may have changed while the card was open.
       const refusal = messageRefusal(this.deps, { id: String(check.arguments.task_id), title: proposal.target ?? '' })
@@ -450,6 +532,97 @@ export class VoiceStandaloneToolLoop {
       ...(done.isError ? [] : callAndResult(check.tool.name, check.arguments, view)),
       { role: 'assistant', content: outcome.status === 'executed' || outcome.status === 'rejected' ? outcome.message : '' },
     ]
+    return outcome
+  }
+
+  // ── Mastermind ────────────────────────────────────────────
+
+  private runMastermind(
+    turnId: string,
+    transcript: string,
+    history: readonly StandaloneChatMessage[],
+    steps: StandaloneStep[],
+    remember: (outcome: StandaloneOutcome, ask?: StandaloneQuestion) => StandaloneOutcome
+  ): StandaloneOutcome {
+    const request = readMastermind(transcript)
+    if (request?.do === 'ask') {
+      const text = handoffText(request.text, saidBefore(history))
+      if (text) return remember(this.handoff(turnId, transcript, text, steps))
+      if (this.deps.mastermind?.state() !== 'ready') return remember(this.handoff(turnId, transcript, text, steps))
+      return remember(this.executed(turnId, 'What should I ask Mastermind?', steps), { action: 'handoff', need: 'text', tasks: [] })
+    }
+    if (request?.do === 'open') {
+      this.deps.mastermind?.open()
+      return remember(this.executed(turnId, 'Opened Mastermind.', steps))
+    }
+    if (request?.do === 'look') {
+      return remember(this.rejected(turnId, 'failed', 'I can only pass requests to Mastermind. Say “open Mastermind” to see it.', steps))
+    }
+    return remember(this.executed(turnId, MASTERMIND_IS, steps))
+  }
+
+  /** The card with the exact text. Nothing is sent here. */
+  private handoff(
+    turnId: string,
+    transcript: string,
+    text: string | null,
+    steps: StandaloneStep[],
+    offered?: { lead: string; fallback: string }
+  ): StandaloneOutcome {
+    const event = this.deps.onEvent ?? (() => undefined)
+    const state = this.deps.mastermind?.state() ?? 'no_agent'
+    const refuse = (reason: string, message: string): StandaloneOutcome => {
+      event('tool rejected', { reason, tool: STANDALONE_HANDOFF_TOOL })
+      return this.rejected(turnId, 'failed', message, steps)
+    }
+    if (state === 'no_agent') return refuse('no agent', offered?.fallback ?? MASTERMIND_NO_AGENT)
+    if (state === 'waiting') {
+      this.deps.mastermind?.open()
+      return refuse('waiting for the user', offered ? `${offered.lead} ${MASTERMIND_WAITS}` : `${MASTERMIND_WAITS} ${NOTHING_SENT}`)
+    }
+    const check = checkStandaloneToolCall(STANDALONE_HANDOFF_TOOL, { text })
+    if (!check.ok) return refuse(check.reason, offered?.fallback ?? 'That is too long to send.')
+    event('tool called', { tool: STANDALONE_HANDOFF_TOOL, offered: Boolean(offered) })
+    return {
+      status: 'needs_confirmation',
+      turnId,
+      proposal: {
+        intent: { type: 'lfm3_tool', tool: STANDALONE_HANDOFF_TOOL, arguments: check.arguments },
+        confidence: 1,
+        transcript,
+        source: 'lfm3',
+        summary: check.tool.summarize(check.arguments),
+      },
+      reason: 'policy',
+      steps: steps.map(publicStep),
+      ...(offered ? { say: `${offered.lead} Ask Mastermind?` } : {}),
+    }
+  }
+
+  /** Sends the confirmed text. It is said to be sent only after Mastermind's session took it. */
+  private async runHandoff(turnId: string, transcript: string, text: string): Promise<StandaloneOutcome> {
+    let result: VoiceMastermindResult
+    const state = this.deps.mastermind?.state() ?? 'no_agent'
+    if (state === 'ready') {
+      result = await this.deps.mastermind!.send(text).catch((): VoiceMastermindResult => 'unknown')
+    } else {
+      if (state === 'waiting') this.deps.mastermind?.open()
+      result = state
+    }
+    this.deps.onEvent?.('tool result', { tool: STANDALONE_HANDOFF_TOOL, result })
+    const failures: Record<Exclude<VoiceMastermindResult, 'sent'>, string> = {
+      waiting: `${MASTERMIND_WAITS} ${NOTHING_SENT}`,
+      no_agent: MASTERMIND_NO_AGENT,
+      failed: `Mastermind did not start. ${NOTHING_SENT}`,
+      unknown: 'I am not sure that was sent. Check Mastermind.',
+    }
+    const outcome = result === 'sent' ? this.executed(turnId, 'Sent to Mastermind.', []) : this.rejected(turnId, 'failed', failures[result], [])
+    if (outcome.status === 'executed' || outcome.status === 'rejected') {
+      outcome.history = [
+        { role: 'user', content: transcript },
+        { role: 'assistant', content: outcome.message },
+      ]
+    }
     return outcome
   }
 
@@ -520,6 +693,20 @@ function callAndResult(name: string, args: Record<string, unknown>, view: string
   ]
 }
 
+// ── Handing over to Mastermind ──────────────────────────────
+
+/** What the user said before, oldest first. */
+const saidBefore = (history: readonly StandaloneChatMessage[]): string[] => history.filter((m) => m.role === 'user').map((m) => m.content)
+
+const isBareHandoff = (transcript: string): boolean => {
+  const request = readMastermind(transcript)
+  return request?.do === 'ask' && !request.text
+}
+
+/** Words for an open card: "yes", "send it", "cancel". */
+const CARD_TALK =
+  /^(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?|right|please|no|nope|and|just)[\s,.!]*)*(?:(?:send|confirm|cancel|do|approve|dismiss)(?: (?:it|that|this))?|go ahead|never ?mind|ask (?:it|them))?(?:[\s,.!]*(?:please|now|thanks|thank you))*[\s,.!]*$/i
+
 // ── Opening a task, messaging its agent ─────────────────────
 
 interface Acted {
@@ -541,11 +728,12 @@ const followsTitle = (ref: TaskRef | null, found: Resolved): boolean =>
 function messageRefusal(
   deps: StandaloneLoopDeps,
   task: TaskHit
-): { reason: string; message: string; ask?: StandaloneQuestion } | null {
+): { reason: string; message: string; ask?: StandaloneQuestion; /** Mastermind can start one. */ lead?: string } | null {
   const state = deps.agentState?.(task.id) ?? 'none'
   const on = task.title ? ` on ${spokenTitle(task.title)}` : ''
   if (state === 'none') {
-    return { reason: 'no agent session', message: `No agent has worked${on} yet, and I cannot start one. ${NOTHING_SENT}` }
+    const lead = `No agent has worked${on} yet.`
+    return { reason: 'no agent session', message: `${lead} ${NOTHING_SENT}`, lead }
   }
   if (state === 'waiting') {
     return {
@@ -615,7 +803,9 @@ class ActRequest {
     private readonly history: readonly StandaloneChatMessage[],
     private readonly turn: StandaloneChatMessage[],
     private readonly steps: StandaloneStep[],
-    private readonly call: (name: string, args: Record<string, unknown>) => Promise<StandaloneStep & { modelView: string }>
+    private readonly call: (name: string, args: Record<string, unknown>) => Promise<StandaloneStep & { modelView: string }>,
+    /** Offers Mastermind instead. `fallback` is said when Mastermind has no agent. */
+    private readonly offer: (lead: string, fallback?: string) => StandaloneOutcome
   ) {
     this.shown = shownTasks(history)
   }
@@ -623,8 +813,8 @@ class ActRequest {
   /** Null: this is some other request, and the model handles it. */
   async run(kind: StandaloneRequestKind, signal?: AbortSignal): Promise<Acted | null> {
     const ask = this.history[this.history.length - 1]?.ask
-    if (ask && kind === 'other') {
-      const answered = await this.answer(ask)
+    if (ask && ask.action !== 'handoff' && kind === 'other') {
+      const answered = await this.answer({ ...ask, action: ask.action })
       if (answered) return answered
     }
     if (kind === 'message') return this.runMessage()
@@ -654,10 +844,16 @@ class ActRequest {
     return opened
   }
 
+  /** Whether these words name a task. */
+  async names(words: string): Promise<boolean> {
+    const found = await this.resolve({ kind: 'words', words, listed: false })
+    this.forget()
+    return isReal(found)
+  }
+
   private async runMessage(): Promise<Acted> {
     const request = readMessage(this.transcript)
-    if (request?.to === 'mastermind') return this.say('rejected', 'I cannot message Mastermind, only the agent on a task.')
-    if (request?.to !== 'agent') return this.say('rejected', 'I can only message the agent on one task.')
+    if (request?.to !== 'agent') return { outcome: this.offer('I can only message the agent on one task.') }
     // The shortest target that is a task. A longer one counts only if it goes on
     // as the title does: "... API docs to create a task" is not the target.
     let best: { option: MessageOption; found: Resolved } | null = null
@@ -685,12 +881,12 @@ class ActRequest {
   }
 
   /** Reads the reply to a question. Null: the user talks about something else. */
-  private async answer(ask: StandaloneQuestion): Promise<Acted | null> {
+  private async answer(ask: StandaloneQuestion & { action: 'open' | 'message' }): Promise<Acted | null> {
     const words = tidy(this.transcript)
     if (ask.need === 'nothing') return this.correct(ask, words)
     if (NO.test(words)) return this.say('executed', 'Okay.')
     const go = (task: TaskHit): Promise<Acted> | Acted => (ask.action === 'open' ? this.open(task) : this.message(task, ask.text ?? ''))
-    if (ask.need === 'text') return /\?$/.test(words) ? null : this.message(ask.tasks[0], words.replace(/^"(.+)"$/, '$1'))
+    if (ask.need === 'text') return /\?$/.test(words) ? null : this.message(ask.tasks[0], stripSendCommand(words).replace(/^"(.+)"$/, '$1'))
     if (ask.need === 'yes' && YES.test(words)) return go(ask.tasks[0])
     const phrase = withoutTalk(words)
     const ref = parseTaskRef(phrase)
@@ -709,7 +905,7 @@ class ActRequest {
   }
 
   /** "No, I meant the email one": the same request for another task. */
-  private async correct(ask: StandaloneQuestion, words: string): Promise<Acted | null> {
+  private async correct(ask: StandaloneQuestion & { action: 'open' | 'message' }, words: string): Promise<Acted | null> {
     if (!/^(?:no|nope|wait|sorry|actually|not that|i mean(?:t)?)\b/i.test(words) || /\?$/.test(words)) return null
     const ref = parseTaskRef(withoutTalk(words).replace(/\bother\s+/i, ''))
     if (ref?.kind !== 'words') return null
@@ -782,6 +978,7 @@ class ActRequest {
     const refusal = messageRefusal(this.deps, task)
     if (refusal) {
       this.deps.onEvent?.('tool rejected', { reason: refusal.reason, tool: STANDALONE_MESSAGE_TOOL })
+      if (refusal.lead) return { outcome: this.offer(refusal.lead, refusal.message) }
       return refusal.ask ? this.question(refusal.message, refusal.ask, 'rejected') : this.say('rejected', refusal.message)
     }
     if (!text) {
@@ -828,7 +1025,7 @@ class ActRequest {
       case 'unknown':
         return this.question('Which task do you mean?', ask('target', []))
       case 'error':
-        return this.say('rejected', READ_FAILED)
+        return { outcome: this.offer('I could not check your tasks.', READ_FAILED) }
       default:
         return this.say('rejected', `I could not find that task.${sent}`)
     }
@@ -867,7 +1064,8 @@ function loggableTool(name: string): string {
 
 /**
  * Leaves out turns in which the model, without a tool, denied its access to the
- * tasks or claimed a change. It believes its own history and would say it again.
+ * tasks or claimed a change, and those about a handoff. It believes its own
+ * history and would say it again: "Sent to Mastermind", with nothing sent.
  */
 export function withoutUntrueReplies(history: readonly StandaloneChatMessage[]): StandaloneChatMessage[] {
   const turns: StandaloneChatMessage[][] = []

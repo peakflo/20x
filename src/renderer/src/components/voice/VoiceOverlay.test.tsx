@@ -188,6 +188,22 @@ describe('VoiceOverlay', () => {
     expect(screen.getByTestId('voice-confirm-yes')).toHaveTextContent('Send')
   })
 
+  it('shows everything that goes to Mastermind, with Send and Cancel', () => {
+    const text = 'Do that for all of them.\n\nEarlier I said:\nShow my critical tasks.'
+    reset({
+      confirmation: {
+        turnId: 'turn-1',
+        reason: 'policy',
+        proposal: { intent: { type: 'lfm3_tool', tool: 'ask_mastermind', arguments: { text } }, confidence: 1, transcript: 'x', source: 'lfm3', summary: 'Ask Mastermind' },
+      },
+    })
+    render(<VoiceOverlay />)
+    expect(screen.getByTestId('voice-confirmation')).toHaveTextContent('Ask Mastermind')
+    expect(screen.getByTestId('voice-confirm-message').textContent).toBe(text)
+    expect(screen.getByTestId('voice-confirm-yes')).toHaveTextContent('Send')
+    expect(screen.getByTestId('voice-confirmation')).toHaveTextContent('Cancel')
+  })
+
   it('asks for a confirmation before the action runs', async () => {
     reset({ confirmation: { turnId: 'turn-1', proposal: CREATE_PROPOSAL, reason: 'policy' } })
     render(<VoiceOverlay />)

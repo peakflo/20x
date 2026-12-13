@@ -11,6 +11,7 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import { createId } from '@paralleldrive/cuid2'
 import {
+  MASTERMIND_SESSION_ID,
   VOICE_DEFAULT_ENDPOINT_SILENCE,
   VOICE_DEFAULT_SHORTCUT,
   VOICE_EVENTS,
@@ -38,6 +39,8 @@ import {
   type MicrophonePermission,
   type VoiceRuntimeStatus,
   type VoiceLfm3RuntimeStatus,
+  type VoiceMastermindRequest,
+  type VoiceMastermindResult,
 } from '../../shared/voice'
 import { interpretTranscript } from '../../shared/voice-intent-parser'
 import { VoiceModelManager } from './voice-model-manager'
@@ -58,12 +61,14 @@ import {
   type StandaloneAgentState,
   type StandaloneChatMessage,
   type StandaloneGenerate,
+  type StandaloneMastermindState,
   type StandaloneOutcome,
   type StandaloneSpokenReply,
 } from './voice-standalone-loop'
 import {
   STANDALONE_SPEAK_PROMPT,
   STANDALONE_SYSTEM_PROMPT,
+  STANDALONE_HANDOFF_TOOL,
   STANDALONE_MESSAGE_TOOL,
   findStandaloneTool,
   standaloneToolsForModel,
@@ -136,6 +141,11 @@ const LFM3_ASR_TIMEOUT_MS = 60_000
  * their audio service for the first turn, which took 14 s in a busy window.
  */
 export const LFM3_MIC_OPEN_TIMEOUT_MS = 30_000
+
+/** Starting Mastermind's agent takes seconds. After this the window sends nothing any more. */
+export const MASTERMIND_SEND_TIMEOUT_MS = 60_000
+/** A send that began just in time may still answer. */
+const MASTERMIND_ANSWER_GRACE_MS = 10_000
 
 /** The audio of one LFM3 turn. */
 interface Lfm3TurnAudio {
@@ -218,6 +228,8 @@ export class VoiceSessionManager {
   private segmentsSent = 0
   private engine: VoiceEngineStatus = { state: 'model_missing', message: 'No speech model is installed yet.' }
   private pending = new Map<string, PendingConfirmation>()
+  /** Requests on their way to the Mastermind drawer. */
+  private handoffs = new Map<string, (result: VoiceMastermindResult) => void>()
   private registeredShortcut: string | null = null
   private runtime: VoiceRuntimeStatus = RUNTIME_ABSENT
   private setupPhase: 'model' | null = null
@@ -313,7 +325,8 @@ export class VoiceSessionManager {
     this.speech.setSpeakingListener((speaking) => {
       if (speaking) {
         this.clearAnswerTimer()
-        this.setState('speaking')
+        // A card, or an open microphone, outlasts what is said meanwhile.
+        if (this.state !== 'awaiting_confirmation' && this.state !== 'listening') this.setState('speaking')
       } else {
         if (this.reply?.entryId) this.reply.complete = true
         if (this.latencyPending) this.reportLatency()
@@ -641,6 +654,7 @@ export class VoiceSessionManager {
   rendererGone(): void {
     this.cancelTurn()
     this.stopSpeaking()
+    for (const requestId of [...this.handoffs.keys()]) this.mastermindResult(requestId, 'unknown')
     for (const turnId of [...this.pending.keys()]) this.dismiss(turnId)
     if (this.state === 'speaking') this.setState('idle')
   }
@@ -942,6 +956,11 @@ export class VoiceSessionManager {
    * nobody — it talks over whatever the user turned their attention to.
    */
   private isListening(): boolean {
+    // An LFM3 turn also ends by itself, at a pause. An answer may not begin in
+    // the middle of the user's sentence, nor while that sentence is worked on.
+    if (this.turnId && this.turnMode === 'command' && this.isStandaloneMode()) {
+      return this.lfm3Turn !== null && !this.lfm3Turn.detector.heard
+    }
     return this.turnId !== null
   }
 
@@ -957,6 +976,8 @@ export class VoiceSessionManager {
     if (this.speech.streamingTaskId !== taskId) {
       if (!(await this.speech.beginStreamingAnswer(taskId, parts))) return
     }
+    // The last check against hearing 20x as the user (see `isReplyEcho`).
+    if (this.lfm3Turn) this.lfm3Turn.interrupted = parts.map((part) => part.content).join(' ')
     this.speech.pushStreamingAnswer(taskId, parts)
   }
 
@@ -980,6 +1001,7 @@ export class VoiceSessionManager {
       if (this.state === 'waiting_for_agent') this.setState('idle')
       return false
     }
+    if (this.lfm3Turn) this.lfm3Turn.interrupted = text
     const spoken = await this.speech.speakAgentAnswer(taskId, text)
     if (!spoken && this.state === 'waiting_for_agent') this.setState('idle')
     return spoken
@@ -1031,7 +1053,7 @@ export class VoiceSessionManager {
   dismiss(turnId: string): void {
     const entry = this.pending.get(turnId)
     if (entry?.proposal.intent.type === 'lfm3_tool') {
-      const text = entry.proposal.intent.tool === STANDALONE_MESSAGE_TOOL ? 'Cancelled. Nothing was sent.' : 'Cancelled. Nothing was changed.'
+      const text = [STANDALONE_MESSAGE_TOOL, STANDALONE_HANDOFF_TOOL].includes(entry.proposal.intent.tool) ? 'Cancelled. Nothing was sent.' : 'Cancelled. Nothing was changed.'
       this.chat.addEntry({ role: 'assistant', text })
       this.chat.addTurn([
         { role: 'user', content: entry.proposal.transcript },
@@ -1061,8 +1083,9 @@ export class VoiceSessionManager {
   }
 
   /**
-   * The loop for one request. Its only side effect is the guarded MCP caller
-   * below; of the agent manager it sees only whether a message can be sent.
+   * The loop for one request. Its side effects are the guarded MCP caller below
+   * and the confirmed text for Mastermind, which the window sends; of the agent
+   * manager it sees only whether a message can be sent.
    */
   private standaloneLoop(turnId: string, abort: AbortController | null, reply: Lfm3Reply): VoiceStandaloneToolLoop | { error: string } {
     const mcp = this.options.taskMcpCall
@@ -1083,10 +1106,15 @@ export class VoiceSessionManager {
       // Defence in depth: the loop validates every call already, and this
       // caller refuses anything outside the allow-list a second time.
       callTool: async (name, args) => {
-        if (!findStandaloneTool(name)) throw new Error(`The tool ${name} is not allowed in standalone voice mode.`)
+        if (!findStandaloneTool(name) || name === STANDALONE_HANDOFF_TOOL) throw new Error(`The tool ${name} is not allowed in standalone voice mode.`)
         return mcp(name, args)
       },
       agentState: (taskId) => this.messageTarget(taskId),
+      mastermind: {
+        state: () => this.mastermindState(),
+        open: () => this.notifyWindow({ requestId: createId() }),
+        send: (text) => this.sendToMastermind(turnId, text),
+      },
       quickCreate: () => this.options.db.getSetting(VOICE_SETTING_KEYS.quickCreate) === 'true',
       onEvent: (event, fields) => this.log(event, { turn: turnId, ...fields }),
     })
@@ -1106,6 +1134,51 @@ export class VoiceSessionManager {
       return this.options.agents.getSessionStatus(live.sessionId)?.status === 'waiting_approval' ? 'waiting' : 'ready'
     }
     return task.agent_id && task.session_id && !live ? 'ready' : 'none'
+  }
+
+  /**
+   * Whether Mastermind can take a request. An agent that asked a question may
+   * look idle (Claude Code ends its turn to ask), so the transcript is read too.
+   */
+  private mastermindState(): StandaloneMastermindState {
+    if (!this.options.db.getAgents().length) return 'no_agent'
+    const live = this.options.agents.findSessionByTaskId(MASTERMIND_SESSION_ID)
+    if (!live) return 'ready'
+    if (this.options.agents.getSessionStatus(live.sessionId)?.status === 'waiting_approval') return 'waiting'
+    const asked = this.options.db.getTranscriptPartsSinceLastUserMessage(MASTERMIND_SESSION_ID).some((part) => part.partType === 'question')
+    return asked ? 'waiting' : 'ready'
+  }
+
+  /** The desktop window only: a phone must not send the text a second time. */
+  private notifyWindow(request: VoiceMastermindRequest): void {
+    ;(this.options.notifyRenderer ?? this.options.notify)(VOICE_EVENTS.mastermind, request)
+  }
+
+  /**
+   * Gives a confirmed request to the Mastermind drawer, which starts its session
+   * when there is none and sends the text as if it had been typed there.
+   */
+  private async sendToMastermind(turnId: string, text: string): Promise<VoiceMastermindResult> {
+    const requestId = createId()
+    const result = await new Promise<VoiceMastermindResult>((resolve) => {
+      const timer = setTimeout(() => this.mastermindResult(requestId, 'unknown'), MASTERMIND_SEND_TIMEOUT_MS + MASTERMIND_ANSWER_GRACE_MS)
+      timer.unref?.()
+      this.handoffs.set(requestId, (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      })
+      this.notifyWindow({ requestId, text, expiresAt: Date.now() + MASTERMIND_SEND_TIMEOUT_MS })
+    })
+    // Asked by voice, so the answer may be read aloud like any other.
+    if (result === 'sent') this.expectSpokenAnswer(turnId, MASTERMIND_SESSION_ID)
+    return result
+  }
+
+  /** The window says what became of a request. Only the first answer counts. */
+  mastermindResult(requestId: string, result: VoiceMastermindResult): void {
+    const settle = this.handoffs.get(requestId)
+    this.handoffs.delete(requestId)
+    settle?.(result)
   }
 
   /**
@@ -1195,7 +1268,11 @@ export class VoiceSessionManager {
     const outcome: StandaloneOutcome =
       'error' in loop
         ? { status: 'rejected', turnId, reason: 'failed', message: loop.error }
-        : await loop.run(turnId, transcript, history, { speak: true, signal: abort.signal })
+        : await loop.run(turnId, transcript, history, {
+            speak: true,
+            signal: abort.signal,
+            cardOpen: [...this.pending.values()].some((entry) => entry.proposal.intent.type === 'lfm3_tool'),
+          })
     if (this.lfm3Abort === abort) this.lfm3Abort = null
     if (abort.signal.aborted) {
       // The user cut it short (barge-in, Escape, a new turn). Another turn may
@@ -1263,11 +1340,14 @@ export class VoiceSessionManager {
       // Remembered once the user has confirmed or cancelled it.
       this.chat.dropTurn(reply.memoryTurn)
       this.reply = null
+      // The window shows one card. An older one is gone with this one.
+      this.pending.clear()
       this.pending.set(turnId, { proposal: outcome.proposal, context })
-      this.chat.addEntry({ role: 'assistant', text: `${outcome.proposal.summary}? Confirm on screen.`, tools: [outcome.proposal.intent.type === 'lfm3_tool' ? outcome.proposal.intent.tool : ''] })
+      this.chat.addEntry({ role: 'assistant', text: outcome.say ?? `${outcome.proposal.summary}? Confirm on screen.`, tools: [outcome.proposal.intent.type === 'lfm3_tool' ? outcome.proposal.intent.tool : ''] })
       this.emitConversation()
       this.setState('awaiting_confirmation')
       this.options.notify(VOICE_EVENTS.outcome, outcome)
+      if (outcome.say && !outcome.spoken) await this.speech.speak({ text: outcome.say, source: 'voice_chat', voiceTurnId: turnId })
       return
     }
     if (outcome.status === 'executed' || outcome.status === 'rejected') {
@@ -1431,6 +1511,11 @@ export class VoiceSessionManager {
 
   /** The renderer owns the microphone; this puts what it saw next to the turn in the log. */
   noteCapture(report: VoiceCaptureReport): void {
+    if (report.event === 'held') {
+      // Sent all through an answer, and nothing to log.
+      if (this.lfm3Turn) this.lfm3Turn.lastAudioAt = Date.now()
+      return
+    }
     if (report.event === 'open' && this.lfm3Turn) {
       this.lfm3Turn.micOpen = true
       this.lfm3Turn.lastAudioAt = Date.now()

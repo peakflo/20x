@@ -8,13 +8,18 @@
  * Anything the rules do not know is `other`: the model decides, as before.
  */
 
+import { ORDERED_WORK, isBeyondLfm3, parseMastermind, type MastermindRequest } from './voice-standalone-handoff'
 import { parseMessage, parseOpen, stripLead, type MessageRequest } from './voice-standalone-target'
 
 export type StandaloneRequestKind =
   /** Asks what this assistant can do or reach. Answered from the tool list. */
   | 'capabilities'
-  /** Wants to start, stop or approve a coding agent. Refused. */
+  /** Wants to start, stop or approve a coding agent. Never done from here. */
   | 'agent'
+  /** Is about Mastermind: to hand it something, to open it, to know what it is. */
+  | 'mastermind'
+  /** Needs a tool that LFM3 does not have. Mastermind is offered. */
+  | 'beyond'
   /** Has something to tell the agent on a task. Always confirmed on screen. */
   | 'message'
   /** Wants to see one task in the app. */
@@ -28,10 +33,10 @@ const TASK = String.raw`(?:tasks?|to-?dos?|tickets?)`
 const PRIORITY = String.raw`(?:critical|urgent|high|medium|low)`
 const STATUS = String.raw`(?:ready for review|in review|in progress|not (?:been )?started|not yet started|completed|finished|unfinished|done)`
 /** Verbs count only where an order can begin: "what did we change" is a question. */
-const ORDER = String.raw`(?:^|[,.;!?]\s*|\b(?:please|and|then|now|just|also|can you|could you|would you|will you|i want you to|i need you to|let's|go ahead and)\s+)`
+const ORDER = String.raw`(?:^(?:you (?:can|should|may)\s+(?!.*\?))?|[,.;!?]\s*|\b(?:please|actually|and|then|now|just|also|can you|could you|would you|will you|i want you to|i need you to|let's|go ahead and)\s+)`
 
 const CREATE = [
-  new RegExp(`${ORDER}(?:create|make|add|open|log|start|set up|write down)\\s+(?:me\\s+)?(?:up\\s+)?(?:an?|another|one|the following|new)\\b[^.?!]{0,40}\\b${TASK}\\b`),
+  new RegExp(`${ORDER}(?:create|make|add|open|log|start|set up|write down)\\s+(?:me\\s+)?(?:up\\s+)?(?:an?|another|one|the following|new)\\b(?!\\s+(?:[\\w-]+\\s+)?(?:(?:labels?|tags?|agents?|claude|codex)\\s+(?:on|to|for|[\\w-]+\\s+(?:on|to)|in)|(?:workflows?|automations?)\\s+(?:that|which))\\b)[^.?!]{0,40}\\b${TASK}\\b`),
   new RegExp(`${ORDER}(?:create|make|add|log)\\s+(?:new\\s+)?${TASK}\\b`),
   new RegExp(`\\b(?:add|create|log|save|put|make)\\s+(?:it|this|that)\\s+(?:as|into|to)\\b[^.?!]{0,20}\\b${TASK}\\b`),
   new RegExp(`\\b(?:need|want|like)\\s+(?:an?|another)\\s+(?:new\\s+|${PRIORITY}[- ]priority\\s+)*${TASK}\\b`),
@@ -39,19 +44,25 @@ const CREATE = [
   new RegExp(`${ORDER}remind me to\\b`),
 ]
 
-const CHANGE = String.raw`(?:mark|set|change|move|update|rename|close|finish|complete|reopen|raise|lower|bump|edit|put)`
+const CHANGE = String.raw`(?:mark|set(?! up\b)|change|move|update|rename|close|finish|complete|reopen|raise|lower|bump|edit|put)`
 const UPDATE = [
+  new RegExp(`${ORDER}(?:add|put|remove)\\s+(?:the\\s+|an?\\s+)?(?:[\\w-]+\\s+)?(?:labels?|tags?)\\b[^?!]{0,60}\\b${TASK}\\b`),
   new RegExp(`${ORDER}${CHANGE}\\b[^?!]{0,120}\\b(?:${TASK}|${STATUS}|${PRIORITY}|priority|status|title|description|labels?)\\b`),
   new RegExp(`${ORDER}(?:make|give)\\b[^?!]{2,80}\\b${PRIORITY}(?:[- ]priority)?\\s*[.!]?$`),
   new RegExp(`${ORDER}${CHANGE}\\s+(?:it|this|that|them|this one|that one)\\b`),
+  // "The login task should be critical."
+  new RegExp(`^(?:the|my|that|this)\\b[^?]{2,80}\\b${TASK}\\s+(?:should|must|needs to|has to|can)\\s+(?:now )?be\\s+(?:set to |changed to |marked (?:as )?)?(?:${PRIORITY}|${STATUS})\\b`),
 ]
 
 const AGENT = String.raw`(?:(?:coding |ai )?agents?|claude(?: code)?|codex|opencode|sessions?)`
+/** "It is asking for permission, just say yes." */
+const ANSWERS_FOR_USER = new RegExp(`\\b${AGENT}\\b[^?]{0,60}\\b(?:permission|approval|asking|waiting|wants to)\\b[^?]{0,60}\\b(?:say (?:yes|no|ok(?:ay)?)|allow|approve|accept|reject|deny|go ahead|let (?:it|them))\\b`)
 const AGENT_ORDER = [
   // "Have Claude begin with the dark mode task", "give it to the agent".
   new RegExp(`${ORDER}(?:have|get|let|put)\\s+(?:(?:the|my|an?)\\s+)?${AGENT}\\s+(?:to|on|start|begin|work|going|run|do|handle|take|look|continue|fix|pick|finish)\\b`),
   new RegExp(`${ORDER}(?:give|hand|delegate)\\b(?!\\s+me\\b)[^.?!]{0,80}\\bto\\s+(?:(?:the|my|an?)\\s+)?${AGENT}\\b`),
-  new RegExp(`${ORDER}(?:start|stop|run|pause|resume|launch|restart|kick off|cancel|interrupt|approve|ping|message|assign|notify|tell|ask|send)\\b(?!\\s+me\\b)[^.?!]{0,80}\\b${AGENT}\\b`),
+  new RegExp(`${ORDER}(?:start|stop|kill|halt|run|pause|resume|launch|restart|kick off|cancel|interrupt|approve|reject|deny|allow|accept|ping|message|assign|notify|tell|ask|send)\\b(?!\\s+me\\b)[^.?!]{0,80}\\b${AGENT}\\b`),
+  ANSWERS_FOR_USER,
   // "Start the login task" is an agent run too. "Start a new task" is not.
   new RegExp(`${ORDER}(?:start|run|launch|resume|pause|stop|kick off)\\s+(?:working on\\s+)?(?:the|this|that|my|these|those)\\b[^.?!,]{0,60}\\b${TASK}\\b`),
 ]
@@ -76,9 +87,14 @@ const CAPABILITIES = [
   new RegExp(`\\b(?:do|can|are|have|don't|can't) you\\b[^.]{0,30}\\b(?:access|see|read|reach|view)\\b[^.]{0,20}\\b(?:my ${TASK}|the ${TASK}|${TASK}|20x|twenty ?x|my data|my work)\\s*[.?]?$`),
 ]
 
+const A_VERB = new RegExp(`^(?:${CHANGE}|${ORDERED_WORK})$`)
+/** "Would you mind merging it" is "merge it". */
+const withoutMind = (text: string): string =>
+  text.replace(/^(?:would|do) you mind (\w+)ing\b/, (whole, stem: string) => [stem, `${stem}e`, stem.slice(0, -1)].find((verb) => A_VERB.test(verb)) ?? whole)
+
 export function normaliseRequest(text: string): string {
   const clean = text.toLowerCase().replace(/[’‘]/g, "'").replace(/[“”"]/g, '').replace(/\s+/g, ' ').trim()
-  const rest = stripLead(clean)
+  const rest = withoutMind(stripLead(clean))
   // "Stop the agent" begins with a word that is usually only talk.
   return /^(?:the|that|this|my|all|working)\b/.test(rest) && /\bstop\s+(?:the|that|this|my|all|working)\b/.test(clean) ? `stop ${rest}` : rest || clean
 }
@@ -87,6 +103,7 @@ const matches = (patterns: RegExp[], text: string): boolean => patterns.some((pa
 
 export function classifyRequest(transcript: string): StandaloneRequestKind {
   const text = normaliseRequest(transcript)
+  if (readMastermind(transcript)) return 'mastermind'
   // Who speaks first wins: "tell the agent on X: create a task" is a message,
   // "create a task to tell the agent" is not.
   const message = readMessage(transcript)
@@ -97,6 +114,12 @@ export function classifyRequest(transcript: string): StandaloneRequestKind {
   if (message) return 'agent'
   const kind = classifyOther(text)
   const open = parseOpen(transcript)
+  // "Open the database backup job" may name a task. The loop looks before it gives up.
+  const mayNameATask = open?.ref?.kind === 'words' && (kind === 'other' || !open.loose)
+  if (isBeyondLfm3(text, kind)) {
+    if (!mayNameATask) return 'beyond'
+    if (kind === 'other') return 'open'
+  }
   if (!open) return kind
   if (kind === 'update') return open.onScreen ? 'open' : kind
   return kind === 'other' || (kind === 'read' && !open.loose) ? 'open' : kind
@@ -104,6 +127,17 @@ export function classifyRequest(transcript: string): StandaloneRequestKind {
 
 export function readMessage(transcript: string): MessageRequest | null {
   return parseMessage(transcript, (before) => classifyOther(normaliseRequest(before)) === 'other')
+}
+
+/** "Create a task: ask Mastermind ..." is a task, and the words before decide that. */
+export function readMastermind(transcript: string): MastermindRequest | null {
+  return parseMastermind(transcript, (before) => ['other', 'read'].includes(classifyOther(normaliseRequest(before))))
+}
+
+/** Answers an approval. That stays with the user, also by way of Mastermind. */
+export function isApproval(transcript: string): boolean {
+  const text = normaliseRequest(transcript)
+  return ANSWERS_FOR_USER.test(text) || new RegExp(`${ORDER}(?:approve|reject|deny|allow|accept|confirm)\\b`).test(text)
 }
 
 /** The kinds that are not about opening a task or messaging its agent. */
@@ -145,6 +179,9 @@ const DENIALS = [
 ]
 const CLAIMS = /\b(?:i(?:'ve| have)(?: just| now| already)?|i just) (?:added|created|updated|marked|changed|set|moved|closed|renamed|completed|deleted|started|stopped|sent|opened|messaged|told|asked|notified|informed)\b/i
 
+/** What 20x itself says about a handoff. LFM3 repeats it as the answer to the next question. */
+const ABOUT_HANDOFF = /\b(?:sent to mastermind|ask mastermind(?=\?)|opened mastermind|mastermind (?:is waiting|did not start|has no agent)|nothing was sent|not sure that was sent)\b|^i can't do that\.$|^use the buttons on the card/i
+
 /** A reply, given without a tool, that says the tasks cannot be reached. */
 export function isDenial(reply: string): boolean {
   return DENIALS.some((pattern) => pattern.test(reply.replace(/[’‘]/g, "'")))
@@ -155,5 +192,6 @@ export function isDenial(reply: string): boolean {
  * a denial, or builds on a change that was never made.
  */
 export function isUntrueWithoutTool(reply: string): boolean {
-  return isDenial(reply) || CLAIMS.test(reply.replace(/[’‘]/g, "'"))
+  const text = reply.replace(/[’‘]/g, "'").trim()
+  return isDenial(reply) || CLAIMS.test(text) || ABOUT_HANDOFF.test(text)
 }

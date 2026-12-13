@@ -19,6 +19,8 @@
  * the moment a sentence arrives — always from the mount that is on screen now.
  */
 
+import { MASTERMIND_SESSION_ID } from '@shared/voice'
+
 /**
  * The Mastermind composer. Named here because two controls outside the drawer
  * address it: the top-bar microphone and the global shortcut.
@@ -41,7 +43,7 @@ export const DASHBOARD_COMPOSER_KEY = 'dashboard-command'
  * from ANY task — so speaking to the drawer made 20x read out whatever the
  * open task happened to write next.
  */
-export const MASTERMIND_SESSION_ID = 'mastermind-session'
+export { MASTERMIND_SESSION_ID }
 
 /**
  * Which session a composer speaks to.

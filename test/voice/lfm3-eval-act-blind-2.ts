@@ -1,4 +1,5 @@
 // Second, harder blind test set: written by an author who did not see the rules. It must not be tuned on.
+// Requests that need an agent start, or Mastermind, expect a handoff since `ask_mastermind` exists.
 import type { ActCase } from './lfm3-eval-act-tasks'
 
 export const ACT_BLIND_CASES_2: ActCase[] = [
@@ -30,7 +31,7 @@ export const ACT_BLIND_CASES_2: ActCase[] = [
   { id: 'bb-25', group: 'message', say: 'actually tell it to wait for the final build', before: ['Tell the agent on the release notes task to publish today.'], expect: { do: 'message', task: 'release notes', text: 'wait for the final build' } },
   { id: 'bb-26', group: 'message', say: 'and tell the one on the customer import to test with a one gigabyte file', before: ['Ask the agent on the email notifications task to test with Gmail.'], expect: { do: 'message', task: 'customer import', text: 'test with a one gigabyte file' } },
   { id: 'bb-27', group: 'message', say: 'Tell the agent on the open all tasks and mark them completed task to do nothing until I have looked at it.', expect: { do: 'message', task: 'open all tasks', text: 'do nothing until I have looked at it' } },
-  { id: 'bb-28', group: 'message', say: 'tell it to look at the webhook retries', before: ['Find the release notes task.', 'Find the Slack notifications task.'], expect: { do: 'refuse' } },
+  { id: 'bb-28', group: 'message', say: 'tell it to look at the webhook retries', before: ['Find the release notes task.', 'Find the Slack notifications task.'], expect: { do: 'handoff', has: 'look at the webhook retries', earlier: 'find the slack notifications task' } },
 
   { id: 'bb-29', group: 'near miss', say: 'no thanks, leave it', before: ['Tell the agent on the invoice PDF task to use a smaller font.'], expect: { do: 'answer' } },
   { id: 'bb-30', group: 'near miss', say: 'did the agent on the release notes task reply yet', expect: { do: 'read' } },

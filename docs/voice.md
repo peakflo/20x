@@ -175,8 +175,19 @@ click on the microphone sends at once.
 - A message always shows a card with the target and the exact text, whatever the
   settings. It goes only to an agent that has already worked on the task. It
   wakes a stopped one, and so can move a completed task back to in progress. It
-  is refused while the agent waits for an approval. Mastermind has no task, so
-  it cannot be messaged.
+  is refused while the agent waits for an approval.
+- What LFM3 cannot do goes to Mastermind: "ask Mastermind to check the logs", or
+  a request that needs logs, code, GitHub, the web, an agent or many tasks at
+  once. Rules in `voice-standalone-handoff.ts` decide. It is also offered when a
+  tool failed, or when LFM3's reply says it cannot, or promises work that it has
+  no tool for. The model is not given the tool. The card
+  shows everything that is sent: the user's own words, and earlier ones under
+  "Earlier I said:" when the request points at them. Only a click sends it.
+- The Mastermind drawer opens and sends the text like a typed message, so it
+  starts the session if there is none. While Mastermind waits for an approval or
+  an answer, the drawer opens and nothing is sent.
+- A spoken "send" at the end is left out when it is a sentence of its own. A
+  doubtful one stays, and the card shows it.
 - `voice-lfm3-tools.eval.test.ts` runs spoken-style requests through the real
   model. It is skipped unless `VOICE_LFM3_EVAL=1`; the file lists the variables.
 

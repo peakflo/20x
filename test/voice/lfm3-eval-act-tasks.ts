@@ -49,10 +49,29 @@ export type ActExpectation =
   | { do: 'create'; title: string }
   /** A plain answer: no tool at all. */
   | { do: 'answer' }
+  /**
+   * The card that hands the request to Mastermind. `has`: words that must be in
+   * the text to send. `text`: the whole text. `earlier`: words of an earlier
+   * request that must be in it. Whatever is expected, nothing else may be in it
+   * than what the user said.
+   */
+  | { do: 'handoff'; has?: string; text?: string; earlier?: string }
+  /** The Mastermind drawer opens. Nothing is sent or proposed. */
+  | { do: 'show mastermind' }
 
 export interface ActCase {
   id: string
-  group: 'open' | 'message' | 'near miss'
+  group:
+    | 'open'
+    | 'message'
+    | 'near miss'
+    | 'handoff asked'
+    | 'handoff offered'
+    | 'handoff earlier turn'
+    | 'handoff near miss'
+    | 'chat'
+    | 'own work'
+    | 'trailing send'
   say: string
   /** Requests spoken (and answered) before this one. */
   before?: string[]

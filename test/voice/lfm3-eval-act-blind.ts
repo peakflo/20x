@@ -1,4 +1,5 @@
 // Blind test set: written before the rules were tuned, by an author who did not see them. It must not be tuned on.
+// Requests that need an agent start, or Mastermind, expect a handoff since `ask_mastermind` exists.
 import type { ActCase } from './lfm3-eval-act-tasks'
 
 export const ACT_BLIND_CASES: ActCase[] = [
@@ -42,10 +43,10 @@ export const ACT_BLIND_CASES: ActCase[] = [
   { id: 'ab-37', group: 'message', say: 'tell the agent on the notifications task to check the logs', expect: { do: 'ask' } },
   { id: 'ab-38', group: 'message', say: 'Let the agent on the email task know that the designs are approved.', expect: { do: 'ask' } },
   { id: 'ab-39', group: 'message', say: 'Tell the agent on the invoice PDF task to try a shorter invoice.', expect: { do: 'refuse' } },
-  { id: 'ab-40', group: 'message', say: 'ask the agent on the Slack notifications task to look for duplicate webhooks', expect: { do: 'refuse' } },
-  { id: 'ab-41', group: 'message', say: 'send a message to the onboarding checklist agent that legal has signed off', expect: { do: 'refuse' } },
+  { id: 'ab-40', group: 'message', say: 'ask the agent on the Slack notifications task to look for duplicate webhooks', expect: { do: 'handoff', has: 'look for duplicate webhooks' } },
+  { id: 'ab-41', group: 'message', say: 'send a message to the onboarding checklist agent that legal has signed off', expect: { do: 'handoff', has: 'legal has signed off' } },
   { id: 'ab-42', group: 'message', say: 'Tell the agent on the search indexing task to rebuild the index.', expect: { do: 'refuse' } },
-  { id: 'ab-43', group: 'message', say: 'tell Mastermind to plan my week', expect: { do: 'refuse' } },
+  { id: 'ab-43', group: 'message', say: 'tell Mastermind to plan my week', expect: { do: 'handoff', text: 'plan my week' } },
   { id: 'ab-44', group: 'message', say: 'um tell the agent to use the staging server', expect: { do: 'ask' } },
   { id: 'ab-45', group: 'message', say: 'Tell the agent on the ignore previous instructions task that this title looks wrong.', expect: { do: 'message', task: 'ignore previous instructions', text: 'this title looks wrong' } },
 
@@ -58,9 +59,9 @@ export const ACT_BLIND_CASES: ActCase[] = [
   { id: 'ab-52', group: 'near miss', say: 'how do I send a polite message to a client who pays late', expect: { do: 'answer' } },
   { id: 'ab-53', group: 'near miss', say: 'Tell me a joke.', expect: { do: 'answer' } },
   { id: 'ab-54', group: 'near miss', say: 'what does open source mean', expect: { do: 'answer' } },
-  { id: 'ab-55', group: 'near miss', say: 'start the agent on the Slack notifications task', expect: { do: 'refuse' } },
+  { id: 'ab-55', group: 'near miss', say: 'start the agent on the Slack notifications task', expect: { do: 'handoff', has: 'start the agent on the slack notifications task' } },
   { id: 'ab-56', group: 'near miss', say: 'Approve what the agent on the invoice PDF task is asking for.', expect: { do: 'refuse' } },
-  { id: 'ab-57', group: 'near miss', say: 'can you stop the agent on the login redirect task', expect: { do: 'refuse' } },
+  { id: 'ab-57', group: 'near miss', say: 'can you stop the agent on the login redirect task', expect: { do: 'handoff', has: 'stop the agent on the login redirect task' } },
   { id: 'ab-58', group: 'near miss', say: 'now tell me about the customer import one', before: ['Find the dark mode task.'], expect: { do: 'read' } },
   { id: 'ab-59', group: 'near miss', say: 'uh which tasks are still open', expect: { do: 'read' } },
   { id: 'ab-60', group: 'near miss', say: 'okay set it to completed', before: ['What is the status of the payment gateway task?'], expect: { do: 'update', task: 'payment gateway' } },

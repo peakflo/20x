@@ -42,6 +42,8 @@ export type VoiceActionDb = Pick<
   // Reading the last answer must work after the session has been released from
   // memory, so the durable transcript is the second source.
   | 'getTranscriptParts'
+  // Whether Mastermind has asked something that is not answered yet.
+  | 'getTranscriptPartsSinceLastUserMessage'
 >
 
 export type VoiceActionAgents = Pick<

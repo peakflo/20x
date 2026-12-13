@@ -70,6 +70,8 @@ import type {
   VoiceStateEvent,
   VoiceTurnMode,
   VoiceInterruption,
+  VoiceMastermindRequest,
+  VoiceMastermindResult,
   VoiceUiContext,
   VoiceViewName,
   MicrophonePermission
@@ -696,6 +698,8 @@ interface ElectronAPI {
     onDictate: (callback: (event: { turnId: string; text: string }) => void) => () => void
     onRuntimeProgress: (callback: (event: VoiceRuntimeProgressEvent) => void) => () => void
     onHotkey: (callback: (event: { action: string }) => void) => () => void
+    onMastermind: (callback: (request: VoiceMastermindRequest) => void) => () => void
+    mastermindResult: (requestId: string, result: VoiceMastermindResult) => Promise<void>
     /** The LFM3 voice conversation (your words and the replies). */
     getConversation: () => Promise<VoiceConversationEvent>
     clearConversation: () => Promise<VoiceConversationEvent>

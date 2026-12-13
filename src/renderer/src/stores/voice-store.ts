@@ -380,11 +380,36 @@ let replyMicTimer: ReturnType<typeof setTimeout> | null = null
 /** The microphone stays open this long after a reply: the last word may overlap it. */
 const REPLY_TAIL_MS = 300
 
+/** The end of an answer still echoes in the room until then. */
+let answerTailUntil = 0
+/** Main ends a turn that gets no audio, so it is told that the audio is held on purpose. */
+let heldReportAt = 0
+const HELD_REPORT_MS = 2000
+
 const micHandlers: VoiceCaptureHandlers = {
   onAudio: (chunk) => {
     const s = useVoiceStore.getState()
     if (openingAudio) {
       openingAudio.push(chunk)
+      return
+    }
+    if (s.turnId && s.standalone && s.mode === 'command' && (s.speaking || Date.now() < answerTailUntil)) {
+      // An agent's answer is read while LFM3 listens. The same detector as for
+      // LFM3's own replies tells the user's voice from the loudspeaker's.
+      const words = interruptDetector.push(chunk)
+      if (!words) {
+        if (Date.now() - heldReportAt > HELD_REPORT_MS) {
+          heldReportAt = Date.now()
+          voiceApi.noteCapture({ event: 'held' })
+        }
+        return
+      }
+      if (s.speaking) {
+        stopPlaybackForUser()
+        void voiceTtsApi.stop()
+      }
+      answerTailUntil = 0
+      for (const frame of words) void voiceApi.pushAudio(s.turnId, frame)
       return
     }
     if (s.turnId) {
@@ -1045,6 +1070,9 @@ if (hasVoiceBridge()) {
   // stop the reply (barge-in) or record it.
   useVoiceStore.subscribe(() => maybeContinueChat())
   useVoiceStore.subscribe(() => closeReplyMicWhenDone())
+  useVoiceStore.subscribe((now, before) => {
+    if (before.speaking && !now.speaking && now.turnId) answerTailUntil = Date.now() + REPLY_TAIL_MS
+  })
 
   voiceApi.onError((event) => {
     useVoiceStore.setState({ result: { kind: 'error', message: event.message, at: Date.now() } })
@@ -1069,6 +1097,7 @@ if (hasTtsBridge()) {
       })
     }
     openPassageId = event.speechId
+    if (!useVoiceStore.getState().speaking && useVoiceStore.getState().turnId) interruptDetector.reset()
     useVoiceStore.setState({ speaking: true, speechText: event.text })
     bargeInGate.setSpeaking(true)
     if (event.source === 'voice_chat') void openReplyMic()

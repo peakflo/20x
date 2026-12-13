@@ -1,10 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'events'
-import { VoiceSessionManager } from './voice-session-manager'
+import { MASTERMIND_SEND_TIMEOUT_MS, VoiceSessionManager } from './voice-session-manager'
 import { formatVoiceLogLine } from './voice-log'
 import type { VoiceWorkerClient } from './voice-worker-client'
 import type { VoiceSpeechService } from './voice-speech-service'
-import type { VoiceActionOutcome } from '../../shared/voice'
+import type { VoiceActionOutcome, VoiceMastermindRequest } from '../../shared/voice'
 import type { ToolCallResult } from '../mcp-servers/task-management-core'
 import { STANDALONE_AGENT_REFUSAL } from './voice-standalone-tools'
 import type { StandaloneGenerateRequest } from './voice-standalone-loop'
@@ -81,6 +81,7 @@ class FakeSpeech {
 function makeManager(settings: Record<string, string>, replies: string[], results: Record<string, ToolCallResult> = {}, withMcp = true) {
   const store: Record<string, string> = { voice_enabled: 'true', ...settings }
   const notify = vi.fn()
+  const notifyRenderer = vi.fn()
   const worker = new FakeWorker()
   const speech = new FakeSpeech()
   const db = {
@@ -88,7 +89,8 @@ function makeManager(settings: Record<string, string>, replies: string[], result
     getTask: vi.fn(() => undefined),
     createTask: vi.fn(() => undefined),
     updateTask: vi.fn(() => undefined),
-    getAgents: vi.fn(() => []),
+    getAgents: vi.fn((): unknown[] => []),
+    getTranscriptPartsSinceLastUserMessage: vi.fn((): Array<{ partType: string }> => []),
     getTranscriptParts: vi.fn(() => []),
     getSetting: vi.fn((key: string) => store[key]),
     setSetting: vi.fn((key: string, value: string) => {
@@ -120,6 +122,7 @@ function makeManager(settings: Record<string, string>, replies: string[], result
     db: db as never,
     agents: agents as never,
     notify,
+    notifyRenderer,
     modelRootDir: '/tmp/voice-models-test',
     runtimeRootDir: '/tmp/voice-runtime-test-absent',
     worker: worker as unknown as VoiceWorkerClient,
@@ -137,7 +140,7 @@ function makeManager(settings: Record<string, string>, replies: string[], result
     tokens: 't',
   })
   worker.emit('status', { state: 'ready', modelId: 'test-model', engine: 'fake' })
-  return { manager, worker, speech, notify, db, agents, generate, taskMcpCall, logs }
+  return { manager, worker, speech, notify, notifyRenderer, db, agents, generate, taskMcpCall, logs }
 }
 
 type Ctx = ReturnType<typeof makeManager>
@@ -289,6 +292,104 @@ describe('standalone LFM3 tool calling', () => {
       await ctx.manager.confirm(turnId)
       expect(sent(ctx)).toEqual([])
       expect(outcomes(ctx.notify)[1]).toMatchObject({ status: 'rejected' })
+    })
+  })
+
+  describe('a request for Mastermind', () => {
+    const SAY = 'Ask Mastermind to check the GCP logs'
+    const withMastermind = (live?: { status: string }, asked = false): Ctx => {
+      const ctx = makeManager({ ...ON, voice_quick_create: 'true' }, [])
+      ctx.db.getAgents.mockReturnValue([{ id: 'a1' }])
+      ctx.db.getTranscriptPartsSinceLastUserMessage.mockReturnValue(asked ? [{ partType: 'question' }] : [{ partType: 'text' }])
+      ctx.agents.findSessionByTaskId.mockImplementation(() => live && { sessionId: 'm1', session: live })
+      ctx.agents.getSessionStatus.mockImplementation(() => live)
+      return ctx
+    }
+    const requests = (ctx: Ctx): VoiceMastermindRequest[] =>
+      ctx.notifyRenderer.mock.calls.filter(([channel]) => channel === 'voice:mastermind').map(([, data]) => data)
+    const confirmed = async (ctx: Ctx): Promise<{ done: Promise<unknown> }> => {
+      const turnId = await speak(ctx, SAY)
+      const done = Promise.all([ctx.manager.confirm(turnId), ctx.manager.confirm(turnId)])
+      await vi.waitFor(() => expect(requests(ctx)).toHaveLength(1))
+      return { done }
+    }
+    const last = (ctx: Ctx): unknown => outcomes(ctx.notify).filter((o) => !('reason' in o && o.reason === 'stale_turn')).pop()
+
+    it.each([
+      ['no session', undefined],
+      ['an idle session', { status: 'idle' }],
+      ['a busy session', { status: 'working' }],
+    ])('%s: waits for the click, then goes once, to the desktop window only', async (_name, live) => {
+      const ctx = withMastermind(live)
+      const turnId = await speak(ctx, SAY)
+      expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'needs_confirmation', proposal: { intent: { tool: 'ask_mastermind', arguments: { text: 'check the GCP logs' } } } })
+      expect(requests(ctx)).toEqual([])
+      const done = Promise.all([ctx.manager.confirm(turnId), ctx.manager.confirm(turnId)])
+      await vi.waitFor(() => expect(requests(ctx)).toHaveLength(1))
+      expect(requests(ctx)[0]).toMatchObject({ text: 'check the GCP logs', expiresAt: expect.any(Number) })
+      expect(ctx.notify.mock.calls.some(([channel]) => channel === 'voice:mastermind')).toBe(false)
+      // Nothing is claimed before the window answers.
+      expect(ctx.speech.spoken.map((s) => s.text)).not.toContain('Sent to Mastermind.')
+      const { requestId } = requests(ctx)[0]
+      ctx.manager.mastermindResult('someone-else', 'sent')
+      ctx.manager.mastermindResult(requestId, 'sent')
+      ctx.manager.mastermindResult(requestId, 'failed')
+      await done
+      expect(last(ctx)).toMatchObject({ status: 'executed', message: 'Sent to Mastermind.' })
+      expect(ctx.speech.spoken.filter((s) => s.text === 'Sent to Mastermind.')).toHaveLength(1)
+      expect(ctx.speech.expectations.map((e) => e.taskId)).toEqual(['mastermind-session'])
+      expect(requests(ctx)).toHaveLength(1)
+      expect(ctx.taskMcpCall).not.toHaveBeenCalled()
+      for (const start of [ctx.agents.startTask, ctx.agents.sendByTaskId, ctx.agents.respondToPermission]) expect(start).not.toHaveBeenCalled()
+      expect(ctx.logs.join('\n')).not.toMatch(/GCP/)
+    })
+
+    it.each([
+      ['an approval', { status: 'waiting_approval' }, false],
+      ['a question, although the session is idle', { status: 'idle' }, true],
+    ])('opens Mastermind and sends nothing while it waits for %s', async (_name, live, asked) => {
+      const ctx = withMastermind(live, asked)
+      await speak(ctx, SAY)
+      expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'rejected', message: 'Mastermind is waiting for your answer. Nothing was sent.' })
+      expect(requests(ctx)).toEqual([{ requestId: expect.any(String) }])
+      expect(ctx.agents.respondToPermission).not.toHaveBeenCalled()
+    })
+
+    it('says so when there is no agent', async () => {
+      const ctx = withMastermind()
+      ctx.db.getAgents.mockReturnValue([])
+      await speak(ctx, SAY)
+      expect(outcomes(ctx.notify)[0]).toMatchObject({ status: 'rejected', message: 'Mastermind has no agent yet. Add one in Settings.' })
+      expect(requests(ctx)).toEqual([])
+    })
+
+    it('is not sent when the card is cancelled', async () => {
+      const ctx = withMastermind()
+      const turnId = await speak(ctx, SAY)
+      ctx.manager.dismiss(turnId)
+      await ctx.manager.confirm(turnId)
+      expect(requests(ctx)).toEqual([])
+    })
+
+    it('does not claim anything when the window goes away or never answers', async () => {
+      const gone = withMastermind()
+      const first = await confirmed(gone)
+      gone.manager.rendererGone()
+      await first.done
+      expect(gone.speech.expectations).toEqual([])
+      expect(JSON.stringify(outcomes(gone.notify))).not.toContain('Sent to Mastermind')
+
+      const silent = withMastermind()
+      const turnId = await speak(silent, SAY)
+      vi.useFakeTimers()
+      try {
+        const done = silent.manager.confirm(turnId)
+        await vi.advanceTimersByTimeAsync(MASTERMIND_SEND_TIMEOUT_MS + 10_000)
+        await done
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(last(silent)).toMatchObject({ status: 'rejected', message: 'I am not sure that was sent. Check Mastermind.' })
     })
   })
 

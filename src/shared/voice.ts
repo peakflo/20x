@@ -202,7 +202,8 @@ export type VoiceCancelReason =
 
 /** What the renderer saw of the microphone. Goes to the voice log. */
 export interface VoiceCaptureReport {
-  event: 'open' | 'error' | 'silent' | 'sound' | 'lost' | 'late'
+  /** `held`: the microphone works, but hears an answer being read, so no audio is sent. */
+  event: 'open' | 'error' | 'silent' | 'sound' | 'lost' | 'late' | 'held'
   device?: string
   detail?: string
 }
@@ -212,6 +213,24 @@ export interface VoiceCandidate {
   label: string
   kind: 'task' | 'agent'
 }
+
+/**
+ * Main asks the window to show the Mastermind drawer, and with `text` to send
+ * it there once. Main has no Mastermind of its own: the drawer owns the session.
+ */
+export interface VoiceMastermindRequest {
+  requestId: string
+  text?: string
+  /** After this moment (ms) nothing may be sent any more. */
+  expiresAt?: number
+}
+
+export const VOICE_MASTERMIND_RESULTS = ['sent', 'waiting', 'no_agent', 'failed', 'unknown'] as const
+/** `sent`: the session took the text. `unknown`: the window did not answer in time. */
+export type VoiceMastermindResult = (typeof VOICE_MASTERMIND_RESULTS)[number]
+
+/** The Mastermind session is a session like any other, and this is its id. */
+export const MASTERMIND_SESSION_ID = 'mastermind-session'
 
 export type VoiceConfirmReason =
   | 'destructive'
@@ -468,6 +487,8 @@ export const VOICE_EVENTS = {
   status: 'voice:status',
   /** Main asks the renderer to move: `{ destination, taskId? }` */
   navigate: 'voice:navigate',
+  /** Main hands a confirmed request to the Mastermind drawer: `VoiceMastermindRequest` */
+  mastermind: 'voice:mastermind',
   /** Main asks the renderer to insert dictated text: `{ turnId, text }` */
   dictate: 'voice:dictate',
   /** Main asks the renderer to start/stop a push-to-talk turn from the hotkey. */

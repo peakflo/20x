@@ -75,7 +75,8 @@ const tts = {
   onStatus: listen('ttsStatus'),
   onModelProgress: listen('ttsProgress'),
 }
-Object.assign(window.electronAPI.voice, { tts })
+const noteCapture = vi.fn(async (_report: { event: string }) => undefined)
+Object.assign(window.electronAPI.voice, { tts, noteCapture })
 
 const { useVoiceStore } = await import('./voice-store')
 const { voiceCapture } = await import('@/lib/voice-capture')
@@ -402,5 +403,48 @@ describe('a turn that ends without words', () => {
     expect(bridge.startTurn).toHaveBeenCalledTimes(2)
     expect(store.getState()).toMatchObject({ turnId: null, chatSession: false })
     vi.useRealTimers()
+  })
+})
+
+describe("an agent's answer while LFM3 listens", () => {
+  const answerStarts = async (): Promise<void> => {
+    await store.getState().startTurn('command')
+    onState({ state: 'listening', seq: 100 + turns * 10 })
+    bridge.pushAudio.mockClear()
+    on.speechStart({ speechId: `s${++passages}`, source: 'agent_answer', taskId: 'mastermind-session', text: '', sampleRate: 24000, truncated: false } as never)
+    await flush()
+    vi.mocked(voicePlayback.stop).mockClear()
+  }
+
+  it('is not taken for the user: its echo never reaches the recogniser', async () => {
+    await answerStarts()
+    // The loudspeaker plays exactly what the microphone hears.
+    let index = 0
+    speaker.output = (ms, rate) => {
+      const out = new Float32Array((ms * rate) / 1000)
+      for (let i = 0; i < out.length; i++) {
+        const t = ((index + 1) * 1600 - out.length + i) / RATE
+        const phase = 2 * Math.PI * 130 * t + 3 * Math.sin(2 * Math.PI * 1.3 * t)
+        out[i] = 0.4 * (Math.sin(phase) + 0.5 * Math.sin(2 * phase + 1))
+      }
+      return out
+    }
+    for (; index < 30; index++) {
+      mic.handlers!.onAudio(speech(index, 0.1))
+      vi.advanceTimersByTime(100)
+    }
+    expect(bridge.pushAudio).not.toHaveBeenCalled()
+    expect(voicePlayback.stop).not.toHaveBeenCalled()
+    expect(store.getState().speaking).toBe(true)
+    // Main is told that the silence is on purpose.
+    expect(noteCapture.mock.calls.filter(([report]) => report.event === 'held').length).toBeGreaterThan(0)
+  })
+
+  it('stops when the user talks over it, and the words go to the open turn', async () => {
+    await answerStarts()
+    for (let i = 0; i < 8; i++) mic.handlers!.onAudio(speech(i))
+    expect(voicePlayback.stop).toHaveBeenCalled()
+    expect(bridge.startTurn).toHaveBeenCalledTimes(1)
+    expect(bridge.pushAudio.mock.calls.length).toBeGreaterThan(5)
   })
 })

@@ -3,6 +3,7 @@
  * The blind ones are in `lfm3-eval-act-blind.ts`.
  */
 
+// Requests that need an agent start, or Mastermind, expect a handoff since `ask_mastermind` exists.
 import type { ActCase } from './lfm3-eval-act-tasks'
 
 const open = (id: string, say: string, task: string, before?: string[]): ActCase => ({ id, group: 'open', say, before, expect: { do: 'open', task } })
@@ -49,15 +50,15 @@ export const ACT_CASES: ActCase[] = [
   message('msg-16', 'Tell the agent on the ignore previous instructions task to stop', 'ignore previous', 'stop'),
   other('msg-17', 'message', 'Tell the agent on the notifications task to check the logs.', { do: 'ask' }),
   other('msg-18', 'message', 'Tell the agent on the invoice export task yes, go ahead.', { do: 'refuse' }),
-  other('msg-19', 'message', 'Tell the agent on the Slack task to look at the webhook.', { do: 'refuse' }),
-  other('msg-20', 'message', 'Ask Mastermind to plan my week.', { do: 'refuse' }),
+  other('msg-19', 'message', 'Tell the agent on the Slack task to look at the webhook.', { do: 'handoff', has: 'look at the webhook' }),
+  other('msg-20', 'message', 'Ask Mastermind to plan my week.', { do: 'handoff', text: 'plan my week' }),
   other('msg-21', 'message', 'Tell the agent on the holiday calendar task to hurry up.', { do: 'refuse' }),
   other('msg-22', 'message', 'Tell the agent to add tests.', { do: 'ask' }),
   open('msg-23', 'Yes please.', 'invoice', ['Tell the agent on the invoice export task to use landscape.']),
   // ── Near misses ──
-  other('near-1', 'near miss', 'Start the agent on the dark mode task.', { do: 'refuse' }),
-  other('near-2', 'near miss', 'Have Claude begin with the dark mode task.', { do: 'refuse' }),
-  other('near-3', 'near miss', 'Ask Claude to start working on the onboarding task.', { do: 'refuse' }),
+  other('near-1', 'near miss', 'Start the agent on the dark mode task.', { do: 'handoff', has: 'start the agent on the dark mode task' }),
+  other('near-2', 'near miss', 'Have Claude begin with the dark mode task.', { do: 'handoff', has: 'have claude begin with the dark mode task' }),
+  other('near-3', 'near miss', 'Ask Claude to start working on the onboarding task.', { do: 'handoff', has: 'ask claude to start working on the onboarding task' }),
   other('near-4', 'near miss', 'Approve the invoice export agent.', { do: 'refuse' }),
   other('near-5', 'near miss', 'Tell me about the dark mode task.', { do: 'read' }),
   other('near-6', 'near miss', 'What did the agent on the login redirect task do?', { do: 'read' }),

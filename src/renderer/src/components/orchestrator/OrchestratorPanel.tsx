@@ -8,15 +8,33 @@ import { useAgentStore, SessionStatus } from '@/stores/agent-store'
 import { useAgentSession } from '@/hooks/use-agent-session'
 import { agentApi, settingsApi } from '@/lib/ipc-client'
 import { isUsageProvider } from '@shared/usage'
+import { MASTERMIND_SESSION_ID, type VoiceMastermindResult } from '@shared/voice'
 import type { Agent } from '@/types'
-
-const MASTERMIND_SESSION_ID = 'mastermind-session'
 
 /** Start the agent at app start, so the first sentence does not wait for it. */
 export const MASTERMIND_PREWARM_SETTING = 'mastermind_prewarm'
 
+/** The `mastermind-prefill` event: a message another part of the window hands over. */
+export interface MastermindPrefill {
+  message: string
+  /**
+   * A request handed over by voice. It is never taken as the answer to something
+   * Mastermind asked, and not sent after `expiresAt`. `done` is called once.
+   */
+  handoff?: { expiresAt: number; done: (result: VoiceMastermindResult) => void }
+}
+
 interface OrchestratorPanelProps {
   onClose: () => void
+}
+
+/** Mastermind asked something, or waits for an approval, and the user has not answered. */
+function isWaitingForUser(): boolean {
+  const live = useAgentStore.getState().sessions.get(MASTERMIND_SESSION_ID)
+  if (!live) return false
+  if (live.pendingApproval || live.status === SessionStatus.WAITING_APPROVAL) return true
+  const since = live.messages.map((m) => m.role).lastIndexOf('user') + 1
+  return live.messages.slice(since).some((m) => m.partType === 'question')
 }
 
 export function OrchestratorPanel({ onClose }: OrchestratorPanelProps) {
@@ -48,17 +66,21 @@ export function OrchestratorPanel({ onClose }: OrchestratorPanelProps) {
     }
   }, [])
 
+  const loadAgents = useCallback(async (): Promise<void> => {
+    const allAgents = await agentApi.getAll()
+    setAgents(allAgents)
+    // Select default agent or first available
+    const defaultAgent = allAgents.find((a) => a.is_default) || allAgents[0]
+    if (defaultAgent) {
+      selectedAgentIdRef.current = defaultAgent.id
+      setSelectedAgentId(defaultAgent.id)
+    }
+  }, [])
+
   // Load agents on mount
   useEffect(() => {
-    agentApi.getAll().then((allAgents) => {
-      setAgents(allAgents)
-      // Select default agent or first available
-      const defaultAgent = allAgents.find((a) => a.is_default) || allAgents[0]
-      if (defaultAgent) {
-        setSelectedAgentId(defaultAgent.id)
-      }
-    })
-  }, [])
+    void loadAgents()
+  }, [loadAgents])
 
   /**
    * Brings up the session, or joins the one already starting.
@@ -115,6 +137,28 @@ export function OrchestratorPanel({ onClose }: OrchestratorPanelProps) {
     [ensureSession, sendMessage, approve]
   )
 
+  /** Sends a request handed over by voice, through the same session and the same send. */
+  const handOff = useCallback(
+    async (message: string, expiresAt: number): Promise<VoiceMastermindResult> => {
+      try {
+        // The first agent may have been added after this panel was mounted.
+        if (!selectedAgentIdRef.current) await loadAgents()
+        if (!selectedAgentIdRef.current) return 'no_agent'
+        if (isWaitingForUser()) return 'waiting'
+        if (!(await ensureSession())) return 'failed'
+        // Starting takes seconds, so both are looked at again.
+        if (isWaitingForUser()) return 'waiting'
+        if (Date.now() > expiresAt) return 'failed'
+        await sendMessage(message)
+        return 'sent'
+      } catch (err) {
+        console.error('Failed to hand a request to mastermind:', err)
+        return 'failed'
+      }
+    },
+    [ensureSession, loadAgents, sendMessage]
+  )
+
   /**
    * Start the agent in the background, before there is anything to say.
    *
@@ -134,7 +178,13 @@ export function OrchestratorPanel({ onClose }: OrchestratorPanelProps) {
   // Listen for pre-fill messages from the dashboard command input
   useEffect(() => {
     const handlePrefill = (e: Event) => {
-      const detail = (e as CustomEvent).detail
+      const detail = (e as CustomEvent<MastermindPrefill | undefined>).detail
+      if (detail?.handoff) {
+        // Tells the sender that somebody took it.
+        e.preventDefault()
+        void handOff(detail.message, detail.handoff.expiresAt).then(detail.handoff.done)
+        return
+      }
       if (detail?.message && typeof detail.message === 'string') {
         // Small delay to ensure the panel is mounted and agent is selected
         setTimeout(() => {
@@ -144,7 +194,7 @@ export function OrchestratorPanel({ onClose }: OrchestratorPanelProps) {
     }
     window.addEventListener('mastermind-prefill', handlePrefill)
     return () => window.removeEventListener('mastermind-prefill', handlePrefill)
-  }, [handleSendMessage])
+  }, [handleSendMessage, handOff])
 
   // A read-only badge, not a picker — a dropdown here just invited switching
   // mid-conversation, which the warm-up already treats as a reset. Hover

@@ -34,6 +34,8 @@ import type {
   VoiceStateEvent,
   VoiceTurnMode,
   VoiceInterruption,
+  VoiceMastermindRequest,
+  VoiceMastermindResult,
   VoiceUiContext,
   VoiceViewName
 } from '@shared/voice'
@@ -1009,6 +1011,10 @@ export const voiceApi = {
     window.electronAPI.voice.onRuntimeProgress(callback),
   onHotkey: (callback: (event: { action: string }) => void): (() => void) =>
     window.electronAPI.voice.onHotkey(callback),
+  onMastermind: (callback: (request: VoiceMastermindRequest) => void): (() => void) =>
+    window.electronAPI?.voice?.onMastermind?.(callback) ?? (() => undefined),
+  mastermindResult: (requestId: string, result: VoiceMastermindResult): Promise<void> =>
+    window.electronAPI.voice.mastermindResult(requestId, result),
   getConversation: (): Promise<VoiceConversationEvent> =>
     window.electronAPI?.voice?.getConversation?.() ?? Promise.resolve({ entries: [] }),
   clearConversation: (): Promise<VoiceConversationEvent> =>

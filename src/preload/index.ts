@@ -823,6 +823,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('voice:conversation', handler)
       return () => ipcRenderer.removeListener('voice:conversation', handler)
     },
+    onMastermind: (callback: (data: unknown) => void): (() => void) => {
+      const handler = (_: unknown, d: unknown): void => callback(d)
+      ipcRenderer.on('voice:mastermind', handler)
+      return () => ipcRenderer.removeListener('voice:mastermind', handler)
+    },
+    mastermindResult: (requestId: string, result: string): Promise<void> =>
+      ipcRenderer.invoke('voice:mastermindResult', { requestId, result }),
     onHotkey: (callback: (data: { action: string }) => void): (() => void) => {
       const handler = (_: unknown, d: { action: string }): void => callback(d)
       ipcRenderer.on('voice:hotkey', handler)

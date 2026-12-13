@@ -15,7 +15,8 @@
  *  4. Not the reply itself: 20x knows exactly what it is playing, so audio that
  *     matches it (at any delay up to `ECHO_MAX_DELAY_MS`) is echo.
  *
- * Only LFM3 replies use this. Spoken agent answers keep `BargeInGate`.
+ * LFM3 replies use this, and agent answers that are read while LFM3 listens.
+ * Agent answers in every other mode keep `BargeInGate`.
  */
 
 import { VOICE_SAMPLE_RATE } from '@shared/voice'
