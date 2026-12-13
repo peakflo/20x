@@ -17,6 +17,7 @@ import {
   type UsageSummary,
   type UsageSummaryQuery
 } from '../shared/usage'
+import { PROMPT_SUGGESTION_CHANNEL, type PromptSuggestionEvent } from '../shared/prompt-suggestion'
 import { USAGE_LIMIT_RECOVERY_UPDATED_CHANNEL, type UsageLimitRecovery } from '../shared/usage-limit-recovery'
 import {
   HARNESS_MAINTENANCE_PROGRESS_CHANNEL,
@@ -264,6 +265,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_: unknown, data: unknown): void => callback(data)
     ipcRenderer.on('agent:approval', handler)
     return () => ipcRenderer.removeListener('agent:approval', handler)
+  },
+  promptSuggestion: {
+    get: (taskId: string): Promise<PromptSuggestionEvent | null> => ipcRenderer.invoke('promptSuggestion:get', taskId)
+  },
+  onPromptSuggestion: (callback: (event: PromptSuggestionEvent) => void): (() => void) => {
+    const handler = (_: unknown, data: PromptSuggestionEvent): void => callback(data)
+    ipcRenderer.on(PROMPT_SUGGESTION_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(PROMPT_SUGGESTION_CHANNEL, handler)
   },
   usage: {
     getLimits: (): Promise<ProviderUsageLimits[]> => ipcRenderer.invoke('usage:getLimits'),

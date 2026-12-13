@@ -431,6 +431,12 @@ async function routeGet(pathname: string, url: URL, req?: IncomingMessage): Prom
     return { subscription: row ? JSON.parse(row.subscription) : null }
   }
 
+  // GET /api/tasks/:taskId/prompt-suggestion — the live next-prompt suggestion, if any.
+  const suggestionMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/prompt-suggestion$/)
+  if (suggestionMatch) {
+    return agentRef?.getPromptSuggestion(decodeURIComponent(suggestionMatch[1])) ?? null
+  }
+
   // GET /api/tasks/:taskId/transcript — full durable transcript snapshot.
   // Mobile is a PURE READER of the projection: read straight from the DB, never
   // via AgentManager.getTranscriptSnapshot (which can trigger the one-time

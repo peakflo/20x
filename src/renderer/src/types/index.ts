@@ -13,6 +13,7 @@ export enum SettingsTab {
   ENTERPRISE = 'enterprise',
   PLUGINS = 'plugins',
   USAGE = 'usage',
+  LABS = 'labs',
   ADVANCED = 'advanced'
 }
 
@@ -29,6 +30,7 @@ export const SETTINGS_TABS: { value: SettingsTab; label: string; icon: string }[
   { value: SettingsTab.ENTERPRISE, label: 'Enterprise', icon: 'Building2' },
   { value: SettingsTab.PLUGINS, label: 'Plugins', icon: 'Puzzle' },
   { value: SettingsTab.USAGE, label: 'Usage', icon: 'Gauge' },
+  { value: SettingsTab.LABS, label: 'Labs', icon: 'FlaskConical' },
   { value: SettingsTab.ADVANCED, label: 'Advanced', icon: 'Wrench' }
 ]
 

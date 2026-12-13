@@ -174,6 +174,10 @@ export const api = {
     stop: (sessionId: string) =>
       post<{ success: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/stop`)
   },
+  promptSuggestion: {
+    get: (taskId: string) =>
+      get<import('@shared/prompt-suggestion').PromptSuggestionEvent | null>(`/api/tasks/${encodeURIComponent(taskId)}/prompt-suggestion`)
+  },
   transcript: {
     /** Resync for the `transcript:changed` stream: the whole transcript, or the
      *  parts changed since `sinceRev`, plus the stream position it matches. */

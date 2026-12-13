@@ -1,11 +1,17 @@
-import { useEffect, useState, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useState, useRef } from 'react'
 import { api } from '../api/client'
+import { canAcceptSuggestion } from '@shared/prompt-suggestion'
 
 export interface ChatInputAttachment {
   id: string
   filename: string
   size: number
   mime_type: string
+}
+
+export interface ChatInputHandle {
+  /** Fills an empty draft with the current suggestion. */
+  acceptSuggestion: () => void
 }
 
 interface ChatInputProps {
@@ -15,6 +21,12 @@ interface ChatInputProps {
   attachments?: ChatInputAttachment[]
   onRemoveAttachment?: (attachmentId: string) => void
   onOpenAttachmentPicker?: () => void
+  /** Labs "Suggest next prompt": the parent shows it in the transcript; Tab uses it here. */
+  suggestion?: string | null
+  onDismissSuggestion?: () => void
+  /** Id of the suggestion's description, announced with the textarea. */
+  suggestionDescriptionId?: string
+  onDraftChange?: (hasText: boolean) => void
 }
 
 function formatFileSize(bytes: number): string {
@@ -24,14 +36,18 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export function ChatInput({
+export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInput({
   onSend,
   disabled,
   placeholder = 'Write a message...',
   attachments = [],
   onRemoveAttachment,
-  onOpenAttachmentPicker
-}: ChatInputProps) {
+  onOpenAttachmentPicker,
+  suggestion,
+  onDismissSuggestion,
+  suggestionDescriptionId,
+  onDraftChange
+}, ref) {
   const [value, setValue] = useState('')
   const [voiceNote, setVoiceNote] = useState<string | null>(null)
   const [voiceReason, setVoiceReason] = useState<string | null>(null)
@@ -63,7 +79,39 @@ export function ChatInput({
     }
   }
 
+  const activeSuggestion = suggestion && !disabled && !value.trim() ? suggestion : null
+  const hasText = Boolean(value.trim())
+  useEffect(() => {
+    onDraftChange?.(hasText)
+  }, [hasText, onDraftChange])
+
+  /** Fills an empty draft only; a late accept never prepends to typed text. */
+  const acceptSuggestion = () => {
+    if (!canAcceptSuggestion(value, suggestion)) return
+    setValue(suggestion)
+    requestAnimationFrame(() => {
+      autoResize()
+      const el = textareaRef.current
+      el?.focus()
+      el?.setSelectionRange(suggestion.length, suggestion.length)
+    })
+  }
+
+  useImperativeHandle(ref, () => ({ acceptSuggestion }))
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (activeSuggestion && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'ArrowRight' && !value && !e.shiftKey)) {
+        e.preventDefault()
+        acceptSuggestion()
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onDismissSuggestion?.()
+        return
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSend()
@@ -125,7 +173,7 @@ export function ChatInput({
             </svg>
           </button>
         )}
-        <div className="glass-composer flex min-w-0 flex-1 items-center">
+        <div className="glass-composer relative flex min-w-0 flex-1 items-center">
         <textarea
           ref={textareaRef}
           value={value}
@@ -133,6 +181,7 @@ export function ChatInput({
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           disabled={disabled}
+          aria-describedby={activeSuggestion ? suggestionDescriptionId : undefined}
           rows={1}
           className={`w-full bg-transparent pl-4 ${voiceReason ? 'pr-12' : 'pr-4'} py-[13px] leading-[22px] text-sm text-foreground placeholder:text-[var(--glass-placeholder)] resize-none overflow-hidden max-h-32 focus:outline-none min-h-[48px] disabled:opacity-40`}
         />
@@ -164,4 +213,4 @@ export function ChatInput({
       </div>
     </div>
   )
-}
+})

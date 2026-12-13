@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useLayoutEffect, useState, useMemo, useCallback } from 'react'
+import React, { useId, useRef, useEffect, useLayoutEffect, useState, useMemo, useCallback } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { StopCircle, Loader2, Terminal, Send, ChevronRight, ChevronDown, Wrench, AlertTriangle, CheckCircle2, Circle, Clock, RotateCcw, ListTodo, FileText, ArrowDown, ArrowUp, Paperclip, Pencil, Search, X, Image as ImageIcon, GitPullRequest, MonitorPlay } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -8,6 +8,9 @@ import { SessionStatus } from '@/stores/agent-store'
 import { serializeTranscriptForDebug, type RawTranscriptMessage } from '@/lib/serialize-transcript-debug'
 import { agentSessionApi, artifactApi, voiceApi } from '@/lib/ipc-client'
 import { cn } from '@/lib/utils'
+import { PromptSuggestionCard } from '@/components/agents/PromptSuggestionCard'
+import { usePromptSuggestionStore, selectPromptSuggestion } from '@/stores/prompt-suggestion-store'
+import { canAcceptSuggestion } from '@shared/prompt-suggestion'
 import { useArtifactStore } from '@/stores/artifact-store'
 import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifacts'
 import { findChatScadArtifact } from '@shared/scad-chat'
@@ -914,6 +917,11 @@ function mergeAttachments(current: ComposerAttachment[], added: ComposerAttachme
   return merged
 }
 
+/** Coarse pointers have no Tab key, so the hint becomes a tap target label. */
+function isTouchDevice(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+}
+
 export function AgentTranscriptPanel({
   title = 'Agent transcript',
   headerLeading,
@@ -944,6 +952,14 @@ export function AgentTranscriptPanel({
   const panelRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [inputHasValue, setInputHasValue] = useState(false)
+  // Labs "Suggest next prompt": a card after the last message while the composer is empty.
+  const suggestion = usePromptSuggestionStore((state) => selectPromptSuggestion(state, taskId))
+  useEffect(() => {
+    if (!taskId) return undefined
+    const unsubscribe = usePromptSuggestionStore.getState().init()
+    void usePromptSuggestionStore.getState().hydrate(taskId)
+    return unsubscribe
+  }, [taskId])
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [isSearchOpen, setIsSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -1147,6 +1163,19 @@ export function AgentTranscriptPanel({
     }
   }, [activeSearchResult, searchResultIndexes.length])
 
+  const suggestionDescriptionId = useId()
+  const suggestionText = suggestion && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
+    ? suggestion.text
+    : null
+
+  // The card sits below the last row, so the list's bottom clearance grows by
+  // its measured height and following the transcript keeps it above the composer.
+  const [suggestionHeight, setSuggestionHeight] = useState(0)
+  const measureSuggestion = useCallback((node: HTMLDivElement | null) => {
+    if (node) setSuggestionHeight(node.offsetHeight)
+  }, [])
+  const suggestionSpace = suggestionText ? suggestionHeight : 0
+
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
@@ -1155,8 +1184,8 @@ export function AgentTranscriptPanel({
       : 16,
     // Rows can pass behind the glass composer during scrolling. At the end,
     // leave room for its overlap, a visible gap, and the working indicator.
-    paddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
-    scrollPaddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
+    paddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace : 16,
+    scrollPaddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace : 16,
     // Transcript rows can change indexes when adjacent tool/reasoning parts are
     // grouped. Keep measured heights attached to the message/group itself,
     // rather than allowing an index to inherit the previous row's height.
@@ -1267,6 +1296,21 @@ export function AgentTranscriptPanel({
       case SessionStatus.WAITING_APPROVAL: return 'Waiting for approval'
       default: return 'Idle'
     }
+  }
+
+  /** Fills an empty draft only; a late accept never prepends to text being typed. */
+  const acceptSuggestion = () => {
+    const el = inputRef.current
+    if (!el || !suggestion || !canAcceptSuggestion(el.value, suggestion.text)) return
+    el.value = suggestion.text
+    setInputHasValue(true)
+    autoResize()
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  }
+
+  const dismissSuggestion = () => {
+    if (suggestion) usePromptSuggestionStore.getState().dismiss(suggestion.runId)
   }
 
   const handleSend = () => {
@@ -1622,6 +1666,17 @@ export function AgentTranscriptPanel({
                       Agent is working...
                     </div>
                   )}
+                  {suggestionText && (virtualRows[virtualRows.length - 1]?.index ?? transcriptItems.length - 1) === transcriptItems.length - 1 && (
+                    <div ref={measureSuggestion}>
+                      <PromptSuggestionCard
+                        text={suggestionText}
+                        onAccept={acceptSuggestion}
+                        onDismiss={dismissSuggestion}
+                        touch={isTouchDevice()}
+                        descriptionId={suggestionDescriptionId}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             </>
@@ -1696,14 +1751,35 @@ export function AgentTranscriptPanel({
                   <Paperclip className="h-4 w-4" />
                 </Button>
               )}
-              <div className="glass-composer flex min-w-0 flex-1 items-center">
+              <div className="glass-composer relative flex min-w-0 flex-1 items-center">
                 <textarea
                   ref={inputRef}
                   rows={1}
                   disabled={isStarting}
+                  aria-describedby={suggestionText ? suggestionDescriptionId : undefined}
                   placeholder={isStarting ? 'Starting agent…' : 'Write a message...'}
                   className="w-full min-h-[32px] bg-transparent px-5 py-[5px] leading-[22px] text-sm text-foreground placeholder:text-[var(--glass-placeholder)] focus:outline-none resize-none overflow-hidden max-h-32 disabled:opacity-60"
                   onKeyDown={(e) => {
+                    if (suggestionText && !e.nativeEvent.isComposing) {
+                      const draftEmpty = !e.currentTarget.value
+                      if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                        e.preventDefault()
+                        acceptSuggestion()
+                        return
+                      }
+                      // No composer menu exists here, so Right arrow is free while the draft is empty.
+                      if (e.key === 'ArrowRight' && draftEmpty && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                        e.preventDefault()
+                        acceptSuggestion()
+                        return
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        dismissSuggestion()
+                        return
+                      }
+                    }
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault()
                       handleSend()

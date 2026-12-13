@@ -82,6 +82,12 @@ export interface SessionConfig {
   secretEnvVars?: Record<string, string>
   /** Whether the OpenCode tillDone runtime plugin should enforce todo completion for this session. */
   tillDone?: boolean
+  /**
+   * Labs "Suggest next prompt": ask the harness to predict the user's next
+   * message after a turn. Only set for attended sessions (never for background
+   * work). Read when the harness session starts.
+   */
+  suggestNextPrompt?: boolean
 }
 
 /**
@@ -185,6 +191,12 @@ export interface AdapterDiscreteUsageReport {
 }
 
 export type AdapterUsageReport = AdapterCumulativeUsageReport | AdapterDiscreteUsageReport
+
+/** A predicted next user message produced by a harness after a finished turn. */
+export interface AdapterPromptSuggestion {
+  sessionId: string
+  text: string
+}
 
 /** Subscription plan-limit signal from a provider runtime. */
 export type AdapterUsageLimitsEvent =
@@ -392,6 +404,13 @@ export interface CodingAgentAdapter {
    * subscription plan limits call it with full snapshots or sparse updates.
    */
   onUsageLimits?: (event: AdapterUsageLimitsEvent) => void
+
+  /**
+   * Optional callback set by agent-manager. Adapters call it with a predicted
+   * next user message after a finished turn. The manager decides whether to
+   * keep it (latest run, attended task, no attachment repeat).
+   */
+  onPromptSuggestion?: (suggestion: AdapterPromptSuggestion) => void
 
   /**
    * Read the provider's current subscription plan limits on demand.

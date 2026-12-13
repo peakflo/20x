@@ -1,4 +1,4 @@
-import { Settings, Users, Server, Workflow, Wrench, KeyRound, Building2, Puzzle, Cable, Mic, Gauge, Terminal, X, Palette } from 'lucide-react'
+import { Settings, Users, Server, Workflow, Wrench, KeyRound, Building2, Puzzle, Cable, Mic, Gauge, Terminal, X, Palette, FlaskConical } from 'lucide-react'
 import * as Tabs from '@radix-ui/react-tabs'
 import { useUIStore } from '@/stores/ui-store'
 import { SettingsTab } from '@/types'
@@ -17,6 +17,7 @@ import { AdvancedSettings } from './tabs/AdvancedSettings'
 import { ConnectorsSettings } from './tabs/ConnectorsSettings'
 import { PluginsSettings } from './tabs/PluginsSettings'
 import { UsageSettings } from './tabs/UsageSettings'
+import { LabsSettings } from './tabs/LabsSettings'
 
 const ICON_MAP = {
   Settings,
@@ -30,6 +31,7 @@ const ICON_MAP = {
   Building2,
   Puzzle,
   Gauge,
+  FlaskConical,
   Wrench,
   Terminal
 } as const
@@ -50,6 +52,7 @@ export function SettingsWorkspace() {
     { value: SettingsTab.ENTERPRISE, label: 'Enterprise', iconName: 'Building2' },
     { value: SettingsTab.PLUGINS, label: 'Plugins', iconName: 'Puzzle' },
     { value: SettingsTab.USAGE, label: 'Usage', iconName: 'Gauge' },
+    { value: SettingsTab.LABS, label: 'Labs', iconName: 'FlaskConical' },
     { value: SettingsTab.ADVANCED, label: 'Advanced', iconName: 'Wrench' }
   ] as const
 
@@ -150,6 +153,10 @@ export function SettingsWorkspace() {
 
             <Tabs.Content value={SettingsTab.USAGE} className="focus-visible:outline-none space-y-6">
               <UsageSettings />
+            </Tabs.Content>
+
+            <Tabs.Content value={SettingsTab.LABS} className="focus-visible:outline-none space-y-6">
+              <LabsSettings />
             </Tabs.Content>
 
             <Tabs.Content value={SettingsTab.ADVANCED} className="focus-visible:outline-none space-y-6">

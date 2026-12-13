@@ -610,6 +610,10 @@ interface ElectronAPI {
     copyImageToClipboard: (pngBytes: ArrayBuffer) => Promise<{ success: boolean }>
     saveImage: (pngBytes: ArrayBuffer, defaultFileName: string) => Promise<{ saved: boolean; filePath?: string }>
   }
+  promptSuggestion: {
+    get: (taskId: string) => Promise<import('@shared/prompt-suggestion').PromptSuggestionEvent | null>
+  }
+  onPromptSuggestion: (callback: (event: import('@shared/prompt-suggestion').PromptSuggestionEvent) => void) => () => void
   onUsageLimitRecoveryUpdated: (callback: (recovery: import('@shared/usage-limit-recovery').UsageLimitRecovery) => void) => () => void
   onUsageModelPricesUpdated: (callback: (prices: import('@shared/usage').CustomModelPrice[]) => void) => () => void
   onUsageLimitsUpdated: (callback: (limits: import('@shared/usage').ProviderUsageLimits) => void) => () => void
