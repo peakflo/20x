@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../renderer/src/components/agents/PromptSuggestionCard.tsx";
 
 /* ══════════════════════════════════════════════════════════════════════════
    20x Mobile — shares the "Aperture" design system with the desktop app.
