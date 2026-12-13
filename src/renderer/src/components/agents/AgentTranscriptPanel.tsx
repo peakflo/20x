@@ -1168,14 +1168,6 @@ export function AgentTranscriptPanel({
     ? suggestion.text
     : null
 
-  // The card sits below the last row, so the list's bottom clearance grows by
-  // its measured height and following the transcript keeps it above the composer.
-  const [suggestionHeight, setSuggestionHeight] = useState(0)
-  const measureSuggestion = useCallback((node: HTMLDivElement | null) => {
-    if (node) setSuggestionHeight(node.offsetHeight)
-  }, [])
-  const suggestionSpace = suggestionText ? suggestionHeight : 0
-
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
@@ -1184,8 +1176,8 @@ export function AgentTranscriptPanel({
       : 16,
     // Rows can pass behind the glass composer during scrolling. At the end,
     // leave room for its overlap, a visible gap, and the working indicator.
-    paddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace : 16,
-    scrollPaddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace : 16,
+    paddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
+    scrollPaddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
     // Transcript rows can change indexes when adjacent tool/reasoning parts are
     // grouped. Keep measured heights attached to the message/group itself,
     // rather than allowing an index to inherit the previous row's height.
@@ -1668,6 +1660,16 @@ export function AgentTranscriptPanel({
                             />
                           )}
                         </div>
+                        {/* Measure the suggestion with the last row so wrapping and late updates resize the scroll area. */}
+                        {suggestionText && virtualRow.index === transcriptItems.length - 1 && (
+                          <PromptSuggestionCard
+                            text={suggestionText}
+                            onAccept={acceptSuggestion}
+                            onDismiss={dismissSuggestion}
+                            touch={isTouchDevice()}
+                            descriptionId={suggestionDescriptionId}
+                          />
+                        )}
                       </div>
                     )
                   })}
@@ -1677,17 +1679,6 @@ export function AgentTranscriptPanel({
                     <div className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
                       <Loader2 className="h-3 w-3 animate-spin" />
                       Agent is working...
-                    </div>
-                  )}
-                  {suggestionText && (virtualRows[virtualRows.length - 1]?.index ?? transcriptItems.length - 1) === transcriptItems.length - 1 && (
-                    <div ref={measureSuggestion}>
-                      <PromptSuggestionCard
-                        text={suggestionText}
-                        onAccept={acceptSuggestion}
-                        onDismiss={dismissSuggestion}
-                        touch={isTouchDevice()}
-                        descriptionId={suggestionDescriptionId}
-                      />
                     </div>
                   )}
                 </div>

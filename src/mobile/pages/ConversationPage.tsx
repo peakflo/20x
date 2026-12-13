@@ -417,13 +417,6 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const [hasDraft, setHasDraft] = useState(false)
   const suggestionDescriptionId = useId()
   const suggestionText = session?.status === SessionStatus.IDLE && !hasDraft && !session.pendingSend ? suggestion : null
-  // The card sits below the last row, so the list's bottom clearance grows by
-  // its measured height and following the transcript keeps it above the composer.
-  const [suggestionHeight, setSuggestionHeight] = useState(0)
-  const measureSuggestion = useCallback((node: HTMLDivElement | null) => {
-    if (node) setSuggestionHeight(node.offsetHeight)
-  }, [])
-  const suggestionSpace = suggestionText ? suggestionHeight : 0
   const hasLeadingContent = Boolean(session?.systemStatus || artifacts.length)
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
@@ -431,8 +424,8 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
     paddingStart: hasLeadingContent ? 0 : headerClearance,
     // Rows can pass behind the glass composer during scrolling. At the end,
     // leave room for its overlap, a visible gap, and the working indicator.
-    paddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace,
-    scrollPaddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0) + suggestionSpace,
+    paddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
+    scrollPaddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
     estimateSize: () => 120,
     overscan: 8
   })
@@ -816,6 +809,16 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                         onBlockOpenChange={handleBlockOpenChange}
                       />
                     </div>
+                    {/* Measure the suggestion with the last row so wrapping and late updates resize the scroll area. */}
+                    {suggestionText && virtualRow.index === transcriptItems.length - 1 && (
+                      <PromptSuggestionCard
+                        text={suggestionText}
+                        onAccept={() => chatInputRef.current?.acceptSuggestion()}
+                        onDismiss={() => setSuggestion(null)}
+                        touch
+                        descriptionId={suggestionDescriptionId}
+                      />
+                    )}
                   </div>
                 )
               })}
@@ -837,25 +840,6 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                     <span className="w-1.5 h-1.5 bg-green-400 rounded-full animate-pulse [animation-delay:0.4s]" />
                   </div>
                   <span className="text-xs text-muted-foreground">Agent is working...</span>
-                </div>
-              )}
-              {suggestionText && (
-                <div
-                  ref={measureSuggestion}
-                  style={{
-                    position: 'absolute',
-                    top: virtualizer.getTotalSize() - COMPOSER_OVERLAP - COMPOSER_GAP - suggestionSpace,
-                    left: 0,
-                    right: 0
-                  }}
-                >
-                  <PromptSuggestionCard
-                    text={suggestionText}
-                    onAccept={() => chatInputRef.current?.acceptSuggestion()}
-                    onDismiss={() => setSuggestion(null)}
-                    touch
-                    descriptionId={suggestionDescriptionId}
-                  />
                 </div>
               )}
             </div>

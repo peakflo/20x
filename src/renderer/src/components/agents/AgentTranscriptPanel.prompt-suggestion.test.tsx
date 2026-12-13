@@ -4,16 +4,6 @@ import { AgentTranscriptPanel } from './AgentTranscriptPanel'
 import { SessionStatus } from '@/stores/agent-store'
 import { usePromptSuggestionStore } from '@/stores/prompt-suggestion-store'
 
-vi.mock('@tanstack/react-virtual', () => {
-  const virtualizer = {
-    getTotalSize: () => 0,
-    getVirtualItems: () => [],
-    scrollToIndex: vi.fn(),
-    measureElement: vi.fn()
-  }
-  return { useVirtualizer: () => virtualizer }
-})
-
 const event = (over: Record<string, unknown> = {}) => ({
   taskId: 'task-1', sessionId: 's1', runId: 's1:1', text: 'run the tests', ...over
 })
@@ -28,12 +18,14 @@ const textarea = () => document.querySelector('textarea') as HTMLTextAreaElement
 
 describe('AgentTranscriptPanel next-prompt suggestion card', () => {
   beforeEach(() => {
+    // Give the real virtualizer a viewport in happy-dom.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
     usePromptSuggestionStore.setState({ byTask: {}, dismissed: {} })
   })
   afterEach(() => {
     cleanup()
     document.body.innerHTML = ''
-    vi.clearAllMocks()
+    vi.restoreAllMocks()
   })
 
   const push = (over: Record<string, unknown> = {}) =>
@@ -43,6 +35,9 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
     renderPanel()
     expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
     push()
+    // The virtualizer observes this row when the suggestion wraps or changes.
+    const row = screen.getByText('done').closest('[data-index]')
+    expect(row).toContainElement(screen.getByTestId('prompt-suggestion-card'))
     expect(screen.getByTestId('prompt-suggestion-text')).toHaveTextContent('run the tests')
     expect(screen.getByTestId('prompt-suggestion-hint')).toHaveTextContent('Tab')
     expect(textarea().placeholder).toBe('Write a message...')
