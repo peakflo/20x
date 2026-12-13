@@ -2,6 +2,7 @@ import type { WorkfloTask, CreateTaskDTO, UpdateTaskDTO, FileAttachment, Agent, 
 import type { AgentOutputEvent, AgentOutputBatchEvent, AgentStatusEvent, AgentApprovalRequest, GhCliStatus, GlabCliStatus, GitHubRepo, GitHubCollaborator, WorktreeProgressEvent, WorkspaceCleanupProgressEvent, McpTestResult, SkillSyncResult, DepsStatus, AgentMessageAttachment, TranscriptChangedEvent, TranscriptSync } from '@/types/electron'
 import type { ArtifactApi } from '@shared/artifacts'
 import type { EnterpriseRunnersApi } from '@shared/enterprise-runners'
+import type { PromptSuggestionEvent } from '@shared/prompt-suggestion'
 import type { UsageLimitRecovery } from '@shared/usage-limit-recovery'
 import type { CustomModelPrice, ProviderUsageLimits, TokenUsageRecord, UsageLimitsRefreshResult, UsageParallelismResponse, UsageSummary, UsageSummaryQuery } from '@shared/usage'
 import type { HarnessInstanceView } from '@shared/harness-instances'
@@ -473,6 +474,14 @@ export const onUsageLimitRecoveryUpdated = (callback: (recovery: UsageLimitRecov
 
 export const onUsageModelPricesUpdated = (callback: (prices: CustomModelPrice[]) => void): (() => void) => {
   return window.electronAPI.onUsageModelPricesUpdated(callback)
+}
+
+export const promptSuggestionApi = {
+  get: (taskId: string) => window.electronAPI.promptSuggestion.get(taskId)
+}
+
+export const onPromptSuggestion = (callback: (event: PromptSuggestionEvent) => void): (() => void) => {
+  return window.electronAPI.onPromptSuggestion(callback)
 }
 
 export const onUsageLimitsUpdated = (callback: (limits: ProviderUsageLimits) => void): (() => void) => {

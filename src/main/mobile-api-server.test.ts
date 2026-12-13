@@ -438,6 +438,30 @@ describe('mobile remote task state', () => {
     } finally { setMobileRemoteStateProvider(null); stopMobileApiServer(); db.close() }
   })
 
+  it('serves both the prompt-suggestion and the remote-state routes, each behind the session check', async () => {
+    const { db } = createTestDb()
+    const token = 'both-routes-token'
+    db.createMobileSession('both-phone', createHash('sha256').update(token).digest('hex'), 'Phone')
+    const suggestion = { taskId: 't1', sessionId: 's1', runId: 's1:1', text: 'run the tests' }
+    const state = { taskId: 't1', sync: 'live' }
+    const getPromptSuggestion = vi.fn(() => suggestion)
+    const provider = vi.fn(() => state as never)
+    setMobileRemoteStateProvider(provider)
+    const port = await startMobileApiServer(db, { getPromptSuggestion } as never, {} as never, 21000 + Math.floor(Math.random() * 40000))
+    try {
+      const base = `http://127.0.0.1:${port}/api/tasks/t1`
+      for (const route of ['prompt-suggestion', 'remote-state']) {
+        expect((await fetch(`${base}/${route}`)).status).toBe(401)
+        expect((await fetch(`${base}/${route}`, { headers: { Authorization: 'Bearer wrong' } })).status).toBe(401)
+      }
+      expect(getPromptSuggestion).not.toHaveBeenCalled()
+      expect(provider).not.toHaveBeenCalled()
+      const headers = { Authorization: `Bearer ${token}` }
+      expect(await (await fetch(`${base}/prompt-suggestion`, { headers })).json()).toEqual(suggestion)
+      expect(await (await fetch(`${base}/remote-state`, { headers })).json()).toEqual(state)
+    } finally { setMobileRemoteStateProvider(null); stopMobileApiServer(); db.close() }
+  })
+
   it('broadcasts enterprise-runners:task-state to connected WebSocket clients', async () => {
     const { db } = createTestDb()
     const token = 'remote-ws-token'

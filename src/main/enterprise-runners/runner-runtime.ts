@@ -28,6 +28,8 @@ export interface RuntimeDeps {
   auth: EnterpriseAuth
   getSyncManager: () => SyncManager | undefined
   emitState: (event: RemoteTaskStateEvent) => void
+  /** Told when a task's "Run on" choice changes. */
+  onRunOnChanged?: (taskId: string) => void
   /** Ends the live session of a task (agent-manager). */
   endTaskSession: (taskId: string) => Promise<void>
   openExternal?: (url: string) => void
@@ -90,6 +92,7 @@ export function createEnterpriseRunnerRuntime(deps: RuntimeDeps): EnterpriseRunn
       db.updateTask(taskId, { session_id: null })
     },
     emitState: deps.emitState,
+    onRunOnChanged: deps.onRunOnChanged,
     openExternal: deps.openExternal,
     cacheFile: join(deps.userDataDir, 'spaces-artifact-cache.json')
   })

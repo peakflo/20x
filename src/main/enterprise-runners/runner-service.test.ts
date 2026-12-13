@@ -193,6 +193,13 @@ describe('Spaces artifacts: cache, offline and read-only', () => {
 })
 
 describe('Run on: routing inputs and validation', () => {
+  it('announces a "Run on" change, so a local prompt suggestion can be dropped', () => {
+    const onRunOnChanged = vi.fn()
+    const { d } = deps({ onRunOnChanged })
+    new EnterpriseRunnerService(d).setTaskRunOn('t1', { kind: 'runner', runnerId: R1, runnerName: 'x' })
+    expect(onRunOnChanged).toHaveBeenCalledWith('t1')
+  })
+
   it('rejects malformed IPC choices and bounds the runner name', () => {
     const { d } = deps()
     const svc = new EnterpriseRunnerService(d)

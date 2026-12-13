@@ -23,19 +23,21 @@ describe('CLAUDE_MODELS', () => {
 })
 
 describe('CODEX_MODELS', () => {
-  it('lists GPT-6.2 Astra first as the recommended model', () => {
+  it('lists GPT-6.3 Astra first as the recommended model', () => {
     expect(CODEX_MODELS[0]).toEqual({
-      id: CodexModel.GPT_6_2_ASTRA,
-      name: 'GPT-6.2 Astra (Recommended)'
+      id: CodexModel.GPT_6_3_ASTRA,
+      name: 'GPT-6.3 Astra (Recommended)'
     })
   })
 
   it('lists the supported Codex models in preferred order', () => {
     expect(CODEX_MODELS).toEqual([
-      { id: CodexModel.GPT_6_2_ASTRA, name: 'GPT-6.2 Astra (Recommended)' },
+      { id: CodexModel.GPT_6_3_ASTRA, name: 'GPT-6.3 Astra (Recommended)' },
+      { id: CodexModel.GPT_6_2_ASTRA, name: 'GPT-6.2 Astra' },
       { id: CodexModel.GPT_6_2_SOL, name: 'GPT-6.2 Sol' },
       { id: CodexModel.GPT_6_ASTRA, name: 'GPT-6 Astra' },
       { id: CodexModel.GPT_6_1_SOL, name: 'GPT-6.1 Sol' },
+      { id: CodexModel.GPT_6_1_TERRA, name: 'GPT-6.1 Terra' },
       { id: CodexModel.GPT_6_SOL, name: 'GPT-6 Sol' },
       { id: CodexModel.GPT_6_LUNA, name: 'GPT-6 Luna' },
       { id: CodexModel.GPT_5_6_SOL, name: 'GPT-5.6 Sol' },

@@ -83,6 +83,8 @@ export interface EnterpriseRunnerServiceDeps {
   getRepoDir(taskId: string, repository: string | null): { dir: string; exists: boolean; repository: string } | null
   /** Test seam for git. */
   git?(args: string[], cwd: string | undefined): Promise<void>
+  /** The task's "Run on" choice changed (local ↔ runner). */
+  onRunOnChanged?(taskId: string): void
   /** Ends the current remote session and clears the task's session id. */
   restartOnRunner(taskId: string): Promise<void>
   emitState(event: RemoteTaskStateEvent): void
@@ -236,6 +238,7 @@ export class EnterpriseRunnerService {
       throw new Error('This agent is not synced from Spaces, so it cannot run on a runner.')
     }
     this.deps.store.set(runOnKey(taskId), JSON.stringify(choice))
+    this.deps.onRunOnChanged?.(taskId)
     return this.getTaskRunOn(taskId)
   }
 

@@ -1102,6 +1102,7 @@ app.whenReady().then(async () => {
         mainWindow?.webContents.send('enterprise-runners:task-state', event)
         broadcastRemoteState(event)
       },
+      onRunOnChanged: (taskId) => agentManager!.clearPromptSuggestion(taskId),
       endTaskSession: async (taskId) => { await agentManager!.stopByTaskId(taskId) },
       userDataDir: app.getPath('userData')
     })
