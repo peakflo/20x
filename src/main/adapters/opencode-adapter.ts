@@ -1103,8 +1103,11 @@ export class OpencodeAdapter implements CodingAgentAdapter {
       ...(config.workspaceDir && { query: { directory: config.workspaceDir } })
     })
 
+    if (getResult.response?.status === 404) {
+      throw new Error('THREAD_NOT_FOUND: OpenCode session does not exist')
+    }
     if (getResult.error || !getResult.data) {
-      throw new Error('Session no longer exists on server')
+      throw new Error(`Cannot resume OpenCode session (HTTP ${getResult.response?.status || 'unknown'})`)
     }
 
     // ── Clean up stale session state from previous app instance ──

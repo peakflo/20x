@@ -249,6 +249,17 @@ describe('/update_task - triage status guard', () => {
     expect(updatedTask.agent_id).toBe(agent!.id) // Agent assigned
   })
 
+  it('clears a prior prompt reservation when update_task resets the task', async () => {
+    const task = db.createTask(makeTask({ status: TaskStatus.ReadyForReview }))!
+    const key = `task-prompt-sent:${task.id}`
+    db.setSetting(key, 'saved-session')
+    expect(await handleRoute(db, '/update_task', { task_id: task.id, status: TaskStatus.NotStarted })).toMatchObject({ success: true })
+    expect(db.getSetting(key)).toBeUndefined()
+    db.setSetting(key, 'saved-session')
+    await handleRoute(db, '/update_task', { task_id: task.id, status: TaskStatus.NotStarted })
+    expect(db.getSetting(key)).toBe('saved-session')
+  })
+
   it('allows an agent to complete a source-less task directly', async () => {
     const task = db.createTask(makeTask({ title: 'Normal task' }))!
     expect(task.status).toBe('not_started')
@@ -1109,5 +1120,19 @@ describe('/create_subtask automation inheritance', () => {
 
     expect(trigger).toHaveBeenCalled()
     setTaskAutomationTrigger(null)
+  })
+})
+
+describe('session anchor on API reassignment', () => {
+  it('keeps a different harness session ID until the task resolver records its replacement', async () => {
+    const from = db.createAgent(makeAgent({ config: { coding_agent: 'codex' } }))!
+    const to = db.createAgent(makeAgent({ config: { coding_agent: 'claude-code' } }))!
+    const task = db.createTask(makeTask())!
+    db.updateTask(task.id, { agent_id: from.id, session_id: 'old-thread' })
+    // The previous session already accepted its initial handoff.
+    db.deleteSetting(`context-handoff:${task.id}`)
+    await handleRoute(db, '/update_task', { task_id: task.id, agent_id: to.id })
+    expect(db.getTask(task.id)?.session_id).toBe('old-thread')
+    expect(JSON.parse(db.getSetting(`context-handoff:${task.id}`)!)).toMatchObject({ fromAgentId: from.id })
   })
 })

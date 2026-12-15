@@ -86,6 +86,7 @@ function setup(opts: {
     setSetting: vi.fn((key: string, value: string) => { settings.set(key, value) }),
     deleteSetting: vi.fn((key: string) => { settings.delete(key) }),
     getTranscriptParts: vi.fn(() => TRANSCRIPT),
+    upsertTranscriptParts: vi.fn(() => null),
     getWorkspaceDir: vi.fn(() => '/tmp/test-workspace'),
     getMcpServer: vi.fn(() => null),
     getSecretsByIds: vi.fn(() => []),

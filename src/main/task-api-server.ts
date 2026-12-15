@@ -38,7 +38,7 @@ import {
 import { buildSimilarTasksQuery } from './task-search'
 import { limitsByInstance, summarizeAgentUsage } from './usage/agent-usage-summary'
 import { agentInstanceId } from '../shared/harness-instances'
-import { isSameHarness, toolOutputPage } from './context-handoff'
+import { toolOutputPage } from './context-handoff'
 import {
   createRegisteredTaskArtifact,
   editRegisteredTaskArtifactFile,
@@ -644,13 +644,8 @@ export async function handleRoute(db: DatabaseManager, route: string, params: Re
       const previousAgentId = params.agent_id !== undefined
         ? (rawDb.prepare('SELECT agent_id FROM tasks WHERE id = ?').get(params.task_id) as { agent_id: string | null } | undefined)?.agent_id ?? null
         : undefined
-      // A new agent of another harness does not resume the old session. DatabaseManager.updateTask does the same.
-      if (previousAgentId !== undefined && params.agent_id !== previousAgentId && params.session_id === undefined) {
-        const fromAgent = previousAgentId ? db.getAgent(previousAgentId) : undefined
-        const toAgent = params.agent_id ? db.getAgent(String(params.agent_id)) : undefined
-        const keepSession = !!fromAgent && !!toAgent && isSameHarness(fromAgent.config?.coding_agent, toAgent.config?.coding_agent)
-        if (!keepSession) { updates.push('session_id = ?'); qParams.push(null) }
-      }
+      // Keep the old resume anchor for every reassignment. The task resolver
+      // records agent_changed if the new harness needs a fresh conversation.
       // Lets a caller with no window hand the task straight to its agent.
       if (params.auto_start_agent !== undefined) {
         updates.push('auto_start_agent = ?')

@@ -840,3 +840,27 @@ describe('AcpAgentAdapter spawn failures', () => {
     await expect(result).rejects.not.toThrow(/CURSOR_CLI_MISSING/)
   })
 })
+
+describe('ACP resume error classification', () => {
+  it.each([
+    ['Session saved-session not found', 'INCOMPATIBLE_SESSION_ID'],
+    ['Session API key not found', 'Session API key not found'],
+    ['Session model not found', 'Session model not found'],
+    ['Session credentials not found', 'Session credentials not found'],
+    ['Session request timeout', 'Session request timeout'],
+    ['Session at capacity', 'Session at capacity'],
+    ['Session already has an active writer', 'Session already has an active writer'],
+  ])('preserves the meaning of %s', async (message, expected) => {
+    const adapter = new AcpAgentAdapter({ command: 'fake-agent', args: [] })
+    const priv = adapter as unknown as { sendRpcRequest: (...args: unknown[]) => Promise<unknown>; performHandshake: () => Promise<unknown>; authenticateSession: () => Promise<void> }
+    const cp = await import('child_process')
+    const { proc } = createFakeProcess()
+    vi.mocked(cp.spawn).mockReturnValue(proc as never)
+    vi.spyOn(priv, 'performHandshake').mockResolvedValue(v1InitResponse)
+    vi.spyOn(priv, 'authenticateSession').mockResolvedValue(undefined)
+    vi.spyOn(priv, 'sendRpcRequest').mockRejectedValue(new Error(message))
+    const create = vi.spyOn(adapter, 'createSession')
+    await expect(adapter.resumeSession('saved-session', { agentId: 'a', taskId: 'task-1', workspaceDir: '/tmp' } as SessionConfig)).rejects.toThrow(expected)
+    expect(create).not.toHaveBeenCalled()
+  })
+})
