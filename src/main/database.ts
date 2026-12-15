@@ -3572,6 +3572,9 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
       `UPDATE tasks SET ${setClauses.join(', ')} WHERE id = ?`
     ).run(...values)
 
+    if (currentTask?.status !== TaskStatus.NotStarted && nextStatus === TaskStatus.NotStarted) {
+      this.deleteSetting(`task-prompt-sent:${id}`)
+    }
     if (manualHeartbeatDisable) {
       this.setSetting(`heartbeat-manual-disable:${id}`, createId())
     }

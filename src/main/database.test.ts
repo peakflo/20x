@@ -40,6 +40,19 @@ describe('Task CRUD', () => {
     expect(updated!.priority).toBe('high')
   })
 
+  it('clears the prompt reservation only when status returns to not_started', () => {
+    const task = db.createTask(makeTask({ status: 'ready_for_review' }))!
+    const key = `task-prompt-sent:${task.id}`
+    db.setSetting(key, 'saved-session')
+    db.updateTask(task.id, { status: 'not_started' })
+    expect(db.getSetting(key)).toBeUndefined()
+
+    db.setSetting(key, 'saved-session')
+    db.updateTask(task.id, { title: 'Edited' })
+    db.updateTask(task.id, { status: 'not_started' })
+    expect(db.getSetting(key)).toBe('saved-session')
+  })
+
   it('updates task resolution', () => {
     const task = db.createTask(makeTask())!
     const updated = db.updateTask(task.id, { resolution: 'Fixed by adding a regression test.' })

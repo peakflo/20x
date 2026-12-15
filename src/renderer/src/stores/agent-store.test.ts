@@ -579,6 +579,26 @@ describe('useAgentStore', () => {
       useAgentStore.getState().endSession('task-1') // back to idle, keeps the session
     })
 
+    it('shows resume progress beyond the old timeout and clears it on completion', () => {
+      vi.useFakeTimers()
+      try {
+        useAgentStore.getState().beginSend('task-1')
+        statusCallback!({ sessionId: 'sess-1', agentId: 'agent-1', taskId: 'task-1', status: SessionStatus.IDLE, pendingSend: true, systemStatus: 'Still resuming the saved session…' })
+        vi.advanceTimersByTime(150_000)
+        expect(useAgentStore.getState().sessions.get('task-1')).toMatchObject({ pendingSend: true, systemStatus: 'Still resuming the saved session…' })
+        useAgentStore.getState().initSession('task-1', 'sess-1', 'agent-1')
+        expect(useAgentStore.getState().sessions.get('task-1')!.systemStatus).toBe('Still resuming the saved session…')
+        statusCallback!({ sessionId: 'sess-1', agentId: 'agent-1', taskId: 'task-1', status: SessionStatus.IDLE, pendingSend: false, systemStatus: null })
+        expect(useAgentStore.getState().sessions.get('task-1')).toMatchObject({ pendingSend: false, systemStatus: null })
+      } finally { vi.useRealTimers() }
+    })
+
+    it('shows pending progress before a renderer mapping exists', () => {
+      useAgentStore.getState().removeSession('task-1')
+      statusCallback!({ sessionId: '', agentId: 'agent-1', taskId: 'task-1', status: SessionStatus.IDLE, pendingSend: true, systemStatus: 'Still creating the session…' })
+      expect(useAgentStore.getState().sessions.get('task-1')).toMatchObject({ sessionId: null, pendingSend: true, systemStatus: 'Still creating the session…' })
+    })
+
     it('beginSend sets pendingSend', () => {
       useAgentStore.getState().beginSend('task-1')
       expect(useAgentStore.getState().sessions.get('task-1')!.pendingSend).toBe(true)

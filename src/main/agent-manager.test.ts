@@ -5408,7 +5408,10 @@ describe('task session continuity invariant', () => {
     const db = createMockDb({ coding_agent: provider }) as any
     Object.assign(db, {
       getTask: vi.fn(() => ({ ...task })),
-      updateTask: vi.fn((_id, updates) => Object.assign(task, updates)),
+      updateTask: vi.fn((_id, updates) => {
+        if (updates.status === TaskStatus.NotStarted && task.status !== TaskStatus.NotStarted) settings.delete('task-prompt-sent:task-1')
+        return Object.assign(task, updates)
+      }),
       getSetting: vi.fn(key => settings.get(key) ?? null),
       setSetting: vi.fn((key, value) => settings.set(key, value)),
       deleteSetting: vi.fn(key => settings.delete(key)),
@@ -5748,7 +5751,7 @@ describe('task session continuity invariant', () => {
       const { manager, adapter, task } = setup()
       task.status = status
       if (live) await manager.startSession('agent-1', 'task-1')
-      await expect(manager.startTask('task-1', { preferSubtasks: false })).resolves.toMatchObject({ action: 'already_running', sessionId: 'saved-thread' })
+      await expect(manager.startTask('task-1', { preferSubtasks: false })).resolves.toMatchObject({ action: 'no_action', sessionId: 'saved-thread' })
       // Direct runTaskPrompt callers must obey the same guard.
       await manager.startSession('agent-1', 'task-1', undefined, false, undefined, true)
       expect(adapter.sendPrompt).not.toHaveBeenCalled()
@@ -5767,19 +5770,23 @@ describe('task session continuity invariant', () => {
     expect(task.status).toBe(TaskStatus.ReadyForReview)
   })
 
-  it('sends the task prompt once even if the task is reset or the session is released and resumed', async () => {
-    const { manager, adapter, task, settings } = setup()
+  it('sends a new task prompt after a status reset, but not twice within the same not_started cycle', async () => {
+    const { manager, adapter, task, settings, db } = setup()
     task.status = TaskStatus.NotStarted
     await manager.startTask('task-1', { preferSubtasks: false })
     expect(adapter.sendPrompt).toHaveBeenCalledOnce()
-    expect(settings.get('task-prompt-sent:task-1')).toBe('saved-thread')
     manager.sessions.get('saved-thread').status = 'idle'
+    db.updateTask('task-1', { status: TaskStatus.NotStarted })
+    expect(settings.get('task-prompt-sent:task-1')).toBeUndefined()
+    await manager.startTask('task-1', { preferSubtasks: false })
+    expect(adapter.sendPrompt).toHaveBeenCalledTimes(2)
+    manager.sessions.get('saved-thread').status = 'idle'
+    // A repeated status write is not a new reset.
     task.status = TaskStatus.NotStarted
     await expect(manager.startTask('task-1', { preferSubtasks: false })).resolves.toMatchObject({ action: 'already_running' })
     manager.sessions.clear()
-    await expect(manager.startTask('task-1', { preferSubtasks: false })).resolves.toMatchObject({ action: 'already_running' })
-    expect(adapter.sendPrompt).toHaveBeenCalledOnce()
-    expect(task.status).toBe(TaskStatus.NotStarted)
+    await manager.startTask('task-1', { preferSubtasks: false })
+    expect(adapter.sendPrompt).toHaveBeenCalledTimes(2)
   })
 
   it.each(['create', 'resume', 'resume_error'])('times out a running %s, releases the lock, and destroys a late result without registering it', async kind => {
@@ -5798,7 +5805,7 @@ describe('task session continuity invariant', () => {
         : manager.startSession('agent-1', 'task-1')
       const rejected = expect(first).rejects.toThrow(`Adapter ${kind === 'create' ? 'create' : 'resume'} operation timed out`)
       await vi.waitFor(() => expect(kind === 'create' ? adapter.createSession : adapter.resumeSession).toHaveBeenCalled())
-      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(180_000)
       await rejected
       expect(task.session_id).toBe('saved-thread')
       expect(manager.taskSessionOperations.size).toBe(0)
@@ -5814,8 +5821,8 @@ describe('task session continuity invariant', () => {
     } finally { complete(kind === 'create' ? 'late-thread' : []); vi.useRealTimers() }
   })
 
-  it('allows native retry after a timed-out resume finishes cleanup', async () => {
-    const { manager, adapter, task } = setup()
+  it('adopts the original late resume after a blocked retry without repeating recovery text', async () => {
+    const { manager, adapter, task, settings } = setup()
     let complete!: (value: any) => void
     adapter.resumeSession.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -5823,11 +5830,14 @@ describe('task session continuity invariant', () => {
       const first = manager.startSession('agent-1', 'task-1')
       const rejected = expect(first).rejects.toThrow('Adapter resume operation timed out')
       await vi.waitFor(() => expect(adapter.resumeSession).toHaveBeenCalledOnce())
-      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(180_000)
       await rejected
-      await expect(manager.startSession('agent-1', 'task-1')).rejects.toThrow('use Restart')
+      const message = await manager.startSession('agent-1', 'task-1').then(() => '', (error: Error) => error.message)
+      expect(message.match(/use Restart/g)).toHaveLength(1)
+      expect(message.match(/saved session is preserved/g)).toHaveLength(1)
       complete([])
-      await vi.waitFor(() => expect(adapter.destroySession).toHaveBeenCalledWith('saved-thread', expect.anything()))
+      await vi.waitFor(() => expect(JSON.parse(settings.get('session-lifecycle-log')!)).toContainEqual(expect.objectContaining({ decision: 'late_adapter_result_adopted' })))
+      expect(adapter.destroySession).not.toHaveBeenCalled()
       await manager.startSession('agent-1', 'task-1')
       expect(task.session_id).toBe('saved-thread')
       expect([...manager.sessions.keys()]).toEqual(['saved-thread'])
@@ -5883,6 +5893,116 @@ describe('task session continuity invariant', () => {
       }
     }
     await vi.waitFor(() => expect(manager.getSessionResumeFailure('task-1')).toBeUndefined())
+  })
+
+  it.each(['create', 'resume'])('keeps a healthy %s pending beyond 30 seconds without an error', async kind => {
+    const { manager, adapter, task } = setup(kind === 'resume' ? 'claude-code' : 'codex', kind === 'create' ? null : 'saved-thread')
+    let complete!: (value: any) => void
+    const work = new Promise<any>(resolve => { complete = resolve })
+    if (kind === 'create') adapter.createSession.mockReturnValueOnce(work)
+    else adapter.resumeSession.mockReturnValueOnce(work)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let settled = false
+      const first = manager.startSession('agent-1', 'task-1', undefined, true).finally(() => { settled = true })
+      await vi.waitFor(() => expect(kind === 'create' ? adapter.createSession : adapter.resumeSession).toHaveBeenCalled())
+      await vi.advanceTimersByTimeAsync(31_000)
+      expect(settled).toBe(false)
+      expect(manager.sendToRenderer).toHaveBeenCalledWith('agent:status', expect.objectContaining({ systemStatus: expect.stringContaining(kind === 'resume' ? 'Still resuming' : 'Still creating'), pendingSend: true }))
+      expect(manager.sendToRenderer).not.toHaveBeenCalledWith('agent:status', expect.objectContaining({ status: 'error' }))
+      complete(kind === 'create' ? 'healthy-thread' : [])
+      await expect(first).resolves.toBe(kind === 'create' ? 'healthy-thread' : 'saved-thread')
+      expect(adapter.destroySession).not.toHaveBeenCalled()
+      expect(task.session_id).toBe(kind === 'create' ? 'healthy-thread' : 'saved-thread')
+    } finally { complete(kind === 'create' ? 'healthy-thread' : []); vi.useRealTimers() }
+  })
+
+  it('keeps initialization on its separate 30-second limit', async () => {
+    const { manager, adapter } = setup()
+    let complete!: () => void
+    adapter.initialize.mockReturnValueOnce(new Promise<undefined>(resolve => { complete = () => resolve(undefined) }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const first = manager.startSession('agent-1', 'task-1')
+      const rejected = expect(first).rejects.toThrow('Adapter initialize operation timed out')
+      await vi.waitFor(() => expect(adapter.initialize).toHaveBeenCalledOnce())
+      await vi.advanceTimersByTimeAsync(30_000)
+      await rejected
+      complete()
+      await Promise.resolve()
+      expect(adapter.resumeSession).not.toHaveBeenCalled()
+    } finally { complete(); vi.useRealTimers() }
+  })
+
+  it.each(['first_create', 'replacement_create', 'resume'])('adopts a late %s without a new owner or ID change', async kind => {
+    const saved = kind === 'first_create' ? null : 'saved-thread'
+    const { manager, adapter, task, settings } = setup('codex', saved)
+    let complete!: (value: any) => void
+    const work = new Promise<any>(resolve => { complete = resolve })
+    if (kind === 'resume') adapter.resumeSession.mockReturnValueOnce(work)
+    else adapter.createSession.mockReturnValueOnce(work)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const initialStatus = task.status
+      const first = manager.startSession('agent-1', 'task-1', undefined, true,
+        kind === 'replacement_create' ? { reason: 'user_restart', caller: 'test' } : undefined)
+      const rejected = expect(first).rejects.toThrow('operation timed out')
+      await vi.waitFor(() => expect(kind === 'resume' ? adapter.resumeSession : adapter.createSession).toHaveBeenCalled())
+      await vi.advanceTimersByTimeAsync(180_000)
+      await rejected
+      complete(kind === 'resume' ? [] : 'late-thread')
+      const adoptedId = kind === 'resume' ? 'saved-thread' : 'late-thread'
+      await vi.waitFor(() => expect(JSON.parse(settings.get('session-lifecycle-log')!)).toContainEqual(expect.objectContaining({ decision: 'late_adapter_result_adopted' })))
+      expect(task.session_id).toBe(adoptedId)
+      expect([...manager.sessions.keys()]).toEqual([adoptedId])
+      expect(manager.sessions.get(adoptedId).status).toBe('idle')
+      expect(task.status).toBe(initialStatus)
+      expect(adapter.sendPrompt).not.toHaveBeenCalled()
+      expect(adapter.destroySession).not.toHaveBeenCalled()
+    } finally { complete(kind === 'resume' ? [] : 'late-thread'); vi.useRealTimers() }
+  })
+
+  it.each(['anchor', 'live'])('discards a late result if another owner changes the %s without an adapter generation change', async owner => {
+    const { manager, adapter, task } = setup()
+    let complete!: (value: any) => void
+    adapter.resumeSession.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const first = manager.startSession('agent-1', 'task-1')
+      const rejected = expect(first).rejects.toThrow('operation timed out')
+      await vi.waitFor(() => expect(adapter.resumeSession).toHaveBeenCalled())
+      await vi.advanceTimersByTimeAsync(180_000)
+      await rejected
+      if (owner === 'anchor') task.session_id = 'new-owner-thread'
+      else manager.sessions.set('new-owner-thread', { agentId: 'agent-1', taskId: 'task-1', status: 'idle' })
+      complete([])
+      await vi.waitFor(() => expect(adapter.destroySession).toHaveBeenCalledWith('saved-thread', expect.anything()))
+      expect(task.session_id).toBe(owner === 'anchor' ? 'new-owner-thread' : 'saved-thread')
+      expect([...manager.sessions.keys()]).toEqual(owner === 'anchor' ? [] : ['new-owner-thread'])
+    } finally { complete([]); vi.useRealTimers() }
+  })
+
+  it('returns a clear error instead of an empty session for an unassigned subtask', async () => {
+    const { manager, adapter, task } = setup('codex', null)
+    Object.assign(task, { status: TaskStatus.NotStarted, agent_id: null, parent_task_id: 'parent-task' })
+    await expect(manager.startSession('agent-1', 'task-1')).rejects.toThrow('Assign an agent to this subtask')
+    expect(adapter.createSession).not.toHaveBeenCalled()
+  })
+
+  it.each([null, 'agent-1'])('distinguishes a missing triage anchor from a failed saved resume (agent=%s)', async agent => {
+    const { manager, adapter, task } = setup('codex', null)
+    Object.assign(task, { status: TaskStatus.Triaging, agent_id: agent })
+    await expect(manager.continueTask('task-1', 'continue')).rejects.toThrow('No session was saved for this triage task. Use Start or Restart.')
+    expect(adapter.resumeSession).not.toHaveBeenCalled()
+    expect(adapter.createSession).not.toHaveBeenCalled()
+  })
+
+  it('returns a truthful no_action reason after a passive resume and keeps already_running for active work', async () => {
+    const { manager, task } = setup()
+    task.status = TaskStatus.ReadyForReview
+    await expect(manager.startTask('task-1', { preferSubtasks: false })).resolves.toMatchObject({ action: 'no_action', reason: 'Session resumed, no prompt sent for status ready_for_review' })
+    manager.sessions.get('saved-thread').status = 'working'
+    await expect(manager.startTask('task-1', { preferSubtasks: false })).resolves.toMatchObject({ action: 'already_running' })
   })
 
   it('bounds the persistent lifecycle log without storing prompts or raw errors', () => {

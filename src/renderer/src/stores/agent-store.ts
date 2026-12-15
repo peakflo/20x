@@ -426,10 +426,12 @@ export const useAgentStore = create<AgentState>((set, get) => {
     const session = findBySessionId(state.sessions, event.sessionId) || state.sessions.get(event.taskId)
 
     if (!session) {
-      if (event.taskId && event.sessionId && event.status !== SessionStatus.IDLE) {
+      if (event.taskId && (event.sessionId || event.pendingSend) && (event.status !== SessionStatus.IDLE || event.pendingSend)) {
         set({
           sessions: new Map(state.sessions).set(event.taskId, {
-            sessionId: event.sessionId,
+            sessionId: event.sessionId || null,
+            systemStatus: event.systemStatus,
+            pendingSend: event.pendingSend,
             agentId: event.agentId || '',
             taskId: event.taskId,
             status: event.status,
@@ -457,13 +459,16 @@ export const useAgentStore = create<AgentState>((set, get) => {
     if (event.status === SessionStatus.IDLE) updated.pendingApproval = null
     // Turn confirmed running (or errored/awaiting input) — stop showing
     // "starting". Interim `idle` events during resume must NOT clear it.
-    if (event.status !== SessionStatus.IDLE) updated.pendingSend = false
+    if (event.pendingSend !== undefined) updated.pendingSend = event.pendingSend
+    else if (event.status !== SessionStatus.IDLE) updated.pendingSend = false
+    if (event.systemStatus !== undefined) updated.systemStatus = event.systemStatus
     // Repeated pushes of the same status are common; publishing a new Map for
     // them would re-render every `sessions` subscriber for nothing.
     const unchanged = updated.status === session.status
       && updated.sessionId === session.sessionId
       && updated.pendingApproval === session.pendingApproval
       && !updated.pendingSend === !session.pendingSend
+      && updated.systemStatus === session.systemStatus
     if (!unchanged) set({ sessions: new Map(state.sessions).set(session.taskId, updated) })
     if (previousStatus === SessionStatus.IDLE && event.status !== SessionStatus.IDLE) {
       useArtifactStore.getState().beginTurn(session.taskId)
@@ -639,6 +644,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
             agentId,
             taskId,
             status: existing?.status || SessionStatus.WORKING,
+            systemStatus: existing?.systemStatus,
+            pendingSend: existing?.pendingSend,
             // Messages are always the projection of the durable transcript.
             messages: existing?.messages || deriveMessages(getProjection(taskId)),
             pendingApproval: null
@@ -654,7 +661,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         return { sessions: new Map(state.sessions).set(taskId, { ...s, pendingSend: true }) }
       })
       // Safety net: never leave the composer stuck if no status ever arrives.
-      setTimeout(() => clearPendingSend(taskId), 120_000)
+      setTimeout(() => clearPendingSend(taskId), 240_000)
     },
 
     endSend: (taskId) => clearPendingSend(taskId),

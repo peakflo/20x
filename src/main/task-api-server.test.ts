@@ -249,6 +249,17 @@ describe('/update_task - triage status guard', () => {
     expect(updatedTask.agent_id).toBe(agent!.id) // Agent assigned
   })
 
+  it('clears a prior prompt reservation when update_task resets the task', async () => {
+    const task = db.createTask(makeTask({ status: TaskStatus.ReadyForReview }))!
+    const key = `task-prompt-sent:${task.id}`
+    db.setSetting(key, 'saved-session')
+    expect(await handleRoute(db, '/update_task', { task_id: task.id, status: TaskStatus.NotStarted })).toMatchObject({ success: true })
+    expect(db.getSetting(key)).toBeUndefined()
+    db.setSetting(key, 'saved-session')
+    await handleRoute(db, '/update_task', { task_id: task.id, status: TaskStatus.NotStarted })
+    expect(db.getSetting(key)).toBe('saved-session')
+  })
+
   it('allows an agent to complete a source-less task directly', async () => {
     const task = db.createTask(makeTask({ title: 'Normal task' }))!
     expect(task.status).toBe('not_started')

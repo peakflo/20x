@@ -121,6 +121,8 @@ export interface AgentStatusEvent {
   agentId: string
   taskId: string
   status: import('@/stores/agent-store').SessionStatus
+  systemStatus?: string | null
+  pendingSend?: boolean
 }
 
 export interface AgentApprovalRequest {
