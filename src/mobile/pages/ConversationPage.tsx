@@ -12,6 +12,7 @@ import { PROMPT_SUGGESTION_CHANNEL, type PromptSuggestionEvent } from '@shared/p
 import { useSessionControls } from '../hooks/useSessionControls'
 import { ActivityBlockView, MessageBubble } from '../components/MessageBubble'
 import { groupActivity, lastActivityBlockId, type ActivityTranscriptItem } from '@shared/transcript-activity'
+import { useTranscriptViewport } from '@/hooks/use-transcript-viewport'
 import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ArtifactCard } from '../components/ArtifactCard'
 import { ChatInput, type ChatInputAttachment, type ChatInputHandle } from '../components/ChatInput'
@@ -429,6 +430,8 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
     estimateSize: () => 120,
     overscan: 8
   })
+  useTranscriptViewport(scrollRef, isAtBottomRef, previousScrollTopRef, transcriptItems.length > 0 && activeSearchItemIndex < 0)
+
   // Follow every change to the list's height while pinned to the bottom, not
   // just new or streamed messages. The "Agent is working" row, a late image
   // load or an expanding activity block all grow the list without changing

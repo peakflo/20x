@@ -415,6 +415,64 @@ describe('AgentTranscriptPanel message layout', () => {
     await waitFor(() => expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'end' }))
   })
 
+  it('keeps the bottom in view on resize until the user scrolls up', async () => {
+    const observers = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private notify: () => void) {}
+      observe(target: Element) { observers.set(target, this.notify) }
+      disconnect() { observers.clear() }
+    })
+    try {
+      render(
+        <AgentTranscriptPanel
+          messages={[{ id: 'last', role: 'user', content: 'Check the list', timestamp: new Date() }]}
+          status={SessionStatus.WORKING}
+          onStop={() => undefined}
+          onSend={() => undefined}
+        />
+      )
+      await waitFor(() => expect(scrollToIndex).toHaveBeenCalled())
+      const viewport = screen.getByTestId('transcript-virtual-window').closest('.overflow-y-auto') as HTMLElement
+      Object.defineProperties(viewport, {
+        scrollTop: { writable: true, value: 400 },
+        scrollHeight: { configurable: true, value: 1000 },
+        clientHeight: { configurable: true, value: 600 }
+      })
+      const scroll = async (top: number) => {
+        viewport.scrollTop = top
+        await act(async () => {
+          fireEvent.scroll(viewport)
+          await new Promise(requestAnimationFrame)
+        })
+      }
+      const resize = (height: number) => {
+        Object.defineProperty(viewport, 'clientHeight', { value: height })
+        observers.get(viewport)?.()
+      }
+
+      // A taller composer or a smaller panel changes only the visible height.
+      await scroll(400)
+      resize(516)
+      expect(viewport.scrollTop).toBe(484)
+
+      // Clearing the draft clamps scrollTop. The text can wrap onto more
+      // lines before the browser delivers that scroll event.
+      await scroll(484)
+      resize(600)
+      Object.defineProperty(viewport, 'scrollHeight', { value: 1050 })
+      await scroll(400)
+      resize(550)
+      expect(viewport.scrollTop).toBe(500)
+
+      await scroll(500)
+      await scroll(466)
+      resize(480)
+      expect(viewport.scrollTop).toBe(466)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps following streamed text when content growth fires a scroll event', async () => {
     const message = { id: 'latest', role: 'assistant' as const, content: 'First line', timestamp: new Date(), partType: 'text' as const }
     const onSend = () => undefined

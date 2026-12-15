@@ -23,6 +23,7 @@ import { useClipboardAttachmentPaste } from '@/hooks/use-clipboard-attachment-pa
 import { InlineHtmlRender } from '@/components/artifacts/InlineHtmlRender'
 import { findMessageArtifact } from '@/components/artifacts/find-message-artifact'
 import { groupActivity, lastActivityBlockId, type ActivityBlock as ActivityBlockModel, type ActivityTranscriptItem } from '@shared/transcript-activity'
+import { useTranscriptViewport } from '@/hooks/use-transcript-viewport'
 import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ActivityBlock } from './ActivityBlock'
 
@@ -1188,6 +1189,8 @@ export function AgentTranscriptPanel({
     // Increased overscan to reduce blank flashes during fast scrolling
     overscan: 8,
   })
+  useTranscriptViewport(scrollRef, atBottomRef, previousScrollTopRef, transcriptItems.length > 0 && activeSearchItemIndex < 0)
+
   // Follow every change to the list's height while pinned to the bottom, not
   // just new or streamed messages. The "Agent is working" row, a late image
   // load or an expanding activity block all grow the list without changing
