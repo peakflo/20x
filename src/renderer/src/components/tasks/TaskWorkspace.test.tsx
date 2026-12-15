@@ -273,6 +273,7 @@ describe('TaskWorkspace keyboard actions', () => {
     act(() => dispatchTaskShortcut({ action: TaskShortcutAction.RUN, taskId: task.id }))
 
     await waitFor(() => expect(window.electronAPI.agentSession.start).toHaveBeenCalledWith(agent.id, task.id, undefined, undefined))
+    expect(window.electronAPI.db.updateTask).not.toHaveBeenCalledWith(task.id, { status: TaskStatus.Triaging })
   })
 
   it('starts triage once when R is pressed twice in quick succession', async () => {

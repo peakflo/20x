@@ -161,6 +161,7 @@ interface AgentSession {
   /** Reserved under the task lock; dispatched only after that lock is released. */
   initialPromptConfig?: SessionConfig
   initialPromptResumed?: boolean
+  taskPromptSent?: boolean
   id: string
   agentId: string
   taskId: string
@@ -2490,7 +2491,7 @@ export class AgentManager extends EventEmitter {
 
     // Initialize adapter
     console.log(`[AgentManager] startAdapterSession: agent=${agent.name}, coding_agent=${agent.config?.coding_agent || 'opencode'}, model=${agent.config?.model}, adapter=${adapter.constructor.name}`)
-    await adapter.initialize()
+    await this.runAdapterOperation(taskId, adapter, 'initialize', sessionConfig, () => adapter.initialize())
 
     // Check before the external create as well as at the saved-ID write.
     this.assertSessionReplacement(taskId, fresh)
@@ -2503,7 +2504,7 @@ export class AgentManager extends EventEmitter {
     }
     this.recordSessionDecision(taskId, fresh?.caller || 'start', previousSessionId || null, null, fresh?.reason || 'create_requested')
     // Create session via adapter
-    const adapterSessionId = await adapter.createSession(sessionConfig)
+    const adapterSessionId = await this.runAdapterOperation(taskId, adapter, 'create', sessionConfig, () => adapter.createSession(sessionConfig))
     console.log(`[AgentManager] Session created: ${adapterSessionId}, workspaceDir=${workspaceDir}`)
 
     // OpenCode receives its MCP servers through runtime calls, so attachment can
@@ -2637,6 +2638,8 @@ export class AgentManager extends EventEmitter {
 
   private async sendInitialTaskPrompt(adapterSessionId: string, newSession: AgentSession, sessionConfig: SessionConfig): Promise<void> {
     const { taskId, agentId, workspaceDir, isTriageSession } = newSession
+    newSession.taskPromptSent = true
+    this.db.setSetting(`task-prompt-sent:${taskId}`, adapterSessionId)
     const adapter = newSession.adapter!
     const task = this.db.getTask(taskId)
     let promptText: string
@@ -2767,6 +2770,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     if (nativeFirstPrompt) newSession.nativeResumeFirstPrompt = { message: promptText }
     try {
       await adapter.sendPrompt(adapterSessionId, parts, sessionConfig)
+      this.sessionResumeFailures.delete(taskId)
       if (handoff) this.completeContextHandoff(taskId)
     } catch (sendError) {
       const sendErrorMessage = sendError instanceof Error ? sendError.message : String(sendError)
@@ -3227,6 +3231,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         this.sendToRenderer('task:updated', { taskId: config.taskId, updates: { session_id: realSessionId } })
         // Update database with real session ID
         this.updateTaskFromLocalAgent(config.taskId, { session_id: realSessionId })
+        if (this.db.getSetting(`task-prompt-sent:${config.taskId}`) === sessionId) {
+          this.db.setSetting(`task-prompt-sent:${config.taskId}`, realSessionId)
+        }
 
         // Re-key the sessions map
         const session = this.sessions.get(sessionId)
@@ -3950,10 +3957,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     await yieldEL()
 
     // Initialize adapter
-    await adapter.initialize()
+    await this.runAdapterOperation(taskId, adapter, 'initialize', sessionConfig, () => adapter.initialize())
 
     // A failed resume never clears the saved ID. Only the task resolver may replace it.
-    const messages = await adapter.resumeSession(adapterSessionId, sessionConfig)
+    const messages = await this.runAdapterOperation(taskId, adapter, 'resume', sessionConfig, () => adapter.resumeSession(adapterSessionId, sessionConfig), adapterSessionId)
 
     // A native resume under another instance keeps the handoff marker until the
     // first prompt is accepted (see completeNativeResume). If that prompt finds
@@ -4048,7 +4055,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       pollingStarted: false,
       secretSessionToken: secretToken,
       taskContextMode: resumeTaskContextMode,
-      nativeResumeAwaitingAck: true
+      nativeResumeAwaitingAck: true,
+      taskPromptSent: this.db.getSetting(`task-prompt-sent:${taskId}`) === adapterSessionId
     })
 
     // Persist the resumed session binding and tell the renderer BEFORE any
@@ -4072,6 +4080,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       hasResumeCursor: true
     })
 
+    this.sessionResumeFailures.delete(taskId)
     return adapterSessionId
   }
 
@@ -4165,6 +4174,56 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     try { return await Promise.race([next, timeout]) } finally { clearTimeout(timer) }
   }
 
+  private static readonly ADAPTER_OPERATION_TIMEOUT_MS = 30_000
+  private adapterOperationGenerations = new Map<string, number>()
+  private pendingAdapterResumes = new WeakMap<CodingAgentAdapter, Set<string>>()
+
+  /** The raced result is the only path back into registration. A late result is
+   * destroyed here and can never reach the saved-ID write or sessions map. */
+  private async runAdapterOperation<T>(
+    taskId: string, adapter: CodingAgentAdapter, kind: 'initialize' | 'create' | 'resume',
+    config: SessionConfig, operation: () => Promise<T>, resumeId?: string
+  ): Promise<T> {
+    let pending = this.pendingAdapterResumes.get(adapter)
+    if (!pending) { pending = new Set(); this.pendingAdapterResumes.set(adapter, pending) }
+    if (resumeId && pending.has(resumeId)) {
+      throw new Error('A previous resume is still stopping. The saved session is preserved. Retry when it stops, or use Restart.')
+    }
+    if (resumeId) pending.add(resumeId)
+    const generation = (this.adapterOperationGenerations.get(taskId) || 0) + 1
+    this.adapterOperationGenerations.set(taskId, generation)
+    let expired = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const error = new Error(`Adapter ${kind} operation timed out. The saved session is preserved. Retry, or use Restart.`)
+    const result = Promise.resolve().then(operation).then(async value => {
+      if (expired || this.adapterOperationGenerations.get(taskId) !== generation) {
+        const lateId = kind === 'create' ? value as string : resumeId
+        // Do not destroy a current runtime if an adapter reuses an identifier.
+        if (lateId && !this.sessions.has(lateId)) {
+          try { await adapter.destroySession(lateId, config) } catch { /* best effort */ }
+        }
+        this.recordSessionDecision(taskId, kind, lateId || null, lateId || null, 'late_adapter_result_discarded', 'transient')
+        throw error
+      }
+      return value
+    }, async failure => {
+      if ((expired || this.adapterOperationGenerations.get(taskId) !== generation) && resumeId && !this.sessions.has(resumeId)) {
+        try { await adapter.destroySession(resumeId, config) } catch { /* best effort */ }
+        this.recordSessionDecision(taskId, kind, resumeId, resumeId, 'late_adapter_error_discarded', sessionErrorClass(failure))
+      }
+      throw failure
+    }).finally(() => { if (resumeId) pending.delete(resumeId) })
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        expired = true
+        const saved = this.db.getTask(taskId)?.session_id || null
+        this.recordSessionDecision(taskId, kind, saved, saved, 'adapter_operation_timeout', 'transient')
+        reject(error)
+      }, AgentManager.ADAPTER_OPERATION_TIMEOUT_MS)
+    })
+    try { return await Promise.race([result, timeout]) } finally { clearTimeout(timer) }
+  }
+
   private assertSessionReplacement(taskId: string, fresh?: FreshSessionIntent): void {
     if ((this.db.getTask(taskId)?.session_id || this.findSessionByTaskId(taskId)) && !fresh) {
       throw new Error('An existing task session requires an explicit replacement reason')
@@ -4199,13 +4258,22 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
   }
 
   /** Caller holds the task lock. Renderer IDs never decide whether to create. */
-  private async resolveTaskSession(agentId: string, taskId: string, workspaceDir?: string, skipInitialPrompt?: boolean, fresh?: FreshSessionIntent): Promise<string> {
+  private async resolveTaskSession(agentId: string, taskId: string, workspaceDir?: string, skipInitialPrompt?: boolean, fresh?: FreshSessionIntent, existingOnly = false): Promise<string> {
     this.assertLocalHelpAllowed(taskId)
     const agent = this.db.getAgent(agentId)
     if (!agent) throw new Error(`Agent not found: ${agentId}`)
     const live = this.findSessionByTaskId(taskId)
-    if (!fresh && this.db.getTask(taskId)?.status === TaskStatus.Triaging && !live?.session.isTriageSession) {
-      fresh = { reason: 'triage_handoff', caller: 'triage_start' }
+    if (existingOnly || (!fresh && this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
+      if (live?.session.agentId === agentId) return live.sessionId
+      const saved = this.db.getTask(taskId)?.session_id
+      if (!saved) return ''
+      const adapter = this.getAdapter(agentId)
+      if (!adapter) throw new Error(`No adapter available for agent ${agentId}`)
+      try { return await this.resumeAdapterSession(adapter, agentId, taskId, saved) } catch (error) {
+        this.recordSessionDecision(taskId, 'resume', saved, saved, 'preserved_error', sessionErrorClass(error))
+        if (isSessionGoneMessage(error instanceof Error ? error.message : error)) return ''
+        throw error
+      }
     }
     if (!fresh && live && live.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
       this.recordSessionDecision(taskId, 'continue', live.sessionId, live.sessionId, 'reuse_live')
@@ -4256,17 +4324,29 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
   }
 
   async startSession(agentId: string, taskId: string, workspaceDir?: string, skipInitialPrompt?: boolean, fresh?: FreshSessionIntent, runTaskPrompt = false): Promise<string> {
+    const task = this.db.getTask(taskId)
+    // Renderer triage starts enter the same authoritative startTask path.
+    if (!fresh && !skipInitialPrompt && !runTaskPrompt && task?.status === TaskStatus.NotStarted && !task.agent_id) {
+      const result = await this.startTask(taskId, { preferSubtasks: false })
+      return result.sessionId || ''
+    }
     const sessionId = await this.withTaskSessionLock(taskId, async () => {
-      const id = await this.resolveTaskSession(agentId, taskId, workspaceDir, skipInitialPrompt, fresh)
+      const promptAllowed = this.db.getTask(taskId)?.status === TaskStatus.NotStarted
+      const id = await this.resolveTaskSession(agentId, taskId, workspaceDir, skipInitialPrompt, fresh, runTaskPrompt && !promptAllowed)
       const session = this.sessions.get(id)
-      if (runTaskPrompt && session?.status === 'idle' && !session.initialPromptConfig) {
-        session.initialPromptConfig = await this.buildSessionConfig(agentId, taskId, session.workspaceDir)
-        session.initialPromptResumed = true
-        session.status = 'working'
+      if (runTaskPrompt && promptAllowed && session?.status === 'idle' && !session.initialPromptConfig
+        && !session.taskPromptSent && this.db.getSetting(`task-prompt-sent:${taskId}`) !== id) {
+        const config = await this.buildSessionConfig(agentId, taskId, session.workspaceDir)
+        if (this.db.getTask(taskId)?.status === TaskStatus.NotStarted) {
+          session.initialPromptConfig = config
+          session.initialPromptResumed = true
+          session.status = 'working'
+        }
       }
       return id
     })
     this.dispatchInitialTaskPrompt(sessionId)
+    if (sessionId) this.sessionResumeFailures.delete(taskId)
     return sessionId
   }
 
@@ -4274,10 +4354,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     const resolved = await this.withTaskSessionLock(taskId, async () => {
       const live = this.findSessionByTaskId(taskId)
       const agentId = this.db.getTask(taskId)?.agent_id || opts.agentId || live?.session.agentId
-      if (!agentId) throw new Error(`No agent assigned to task ${taskId}`)
+      if (!agentId) throw new Error(`No agent assigned to task ${taskId}. The saved session is preserved. Assign an agent and use Restart.`)
       const sessionId = await this.resolveTaskSession(agentId, taskId, undefined, true)
       const session = this.sessions.get(sessionId)
-      if (!session) throw new Error('Could not resolve the task session')
+      if (!session) throw new Error('The saved session cannot resume. Use Restart to start a new session with prior context.')
       return { sessionId, session }
     })
     const { sessionId, session } = resolved
@@ -4296,6 +4376,13 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     const task = this.db.getTask(taskId)
     if (!task) {
       throw new Error(`Task not found: ${taskId}`)
+    }
+
+    if (task.status !== TaskStatus.NotStarted) {
+      const live = this.findSessionByTaskId(taskId)
+      const sessionId = live?.sessionId || (task.agent_id && task.session_id
+        ? await this.startSession(task.agent_id, taskId, undefined, true, undefined, true) : undefined)
+      return { action: sessionId ? 'already_running' : 'no_action', sessionId: sessionId || undefined, startedTaskId: taskId, agentId: task.agent_id || live?.session.agentId || undefined }
     }
 
     const preferSubtasks = opts?.preferSubtasks !== false
@@ -4323,7 +4410,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       if (nextSubtask?.agent_id) {
         const sessionId = await this.startSession(nextSubtask.agent_id, nextSubtask.id, undefined, false, undefined, true)
         return {
-          action: 'subtask_started',
+          action: !sessionId ? 'no_action' : this.sessions.get(sessionId)?.status === 'idle' ? 'already_running' : 'subtask_started',
           sessionId,
           startedTaskId: nextSubtask.id,
           agentId: nextSubtask.agent_id
@@ -4359,7 +4446,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
       let sessionId: string
       try {
-        sessionId = await this.startSession(defaultAgentId, taskId)
+        sessionId = await this.startSession(defaultAgentId, taskId, undefined, false, { reason: 'triage_handoff', caller: 'start_task_triage' })
       } catch (error) {
         this.updateTaskFromLocalAgent(taskId, { status: TaskStatus.NotStarted })
         this.sendToRenderer('task:updated', { taskId, updates: { status: TaskStatus.NotStarted } })
@@ -4374,8 +4461,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     }
 
     const sessionId = await this.startSession(task.agent_id, taskId, undefined, false, undefined, true)
+    const started = sessionId ? this.sessions.get(sessionId) : undefined
     return {
-      action: 'task_started',
+      action: !sessionId ? 'no_action' : started?.status === 'idle' ? 'already_running' : 'task_started',
       sessionId,
       startedTaskId: taskId,
       agentId: task.agent_id
@@ -4827,7 +4915,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     if (!this.db.getAgent(agentId)) throw new Error(`Agent not found: ${agentId}`)
     return this.withTaskSessionLock(taskId, async () => {
       const live = this.findSessionByTaskId(taskId)
-      if (live?.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) return live.sessionId
+      if (live?.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
+        this.sessionResumeFailures.delete(taskId)
+        return live.sessionId
+      }
       const saved = this.db.getTask(taskId)?.session_id || sessionId
       const adapter = this.getAdapter(agentId)
       if (!adapter) throw new Error(`No adapter available for agent ${agentId}`)
@@ -5639,7 +5730,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     session.status = 'working'
     session.lastActivityAt = Date.now()
     const currentTask = this.db.getTask(session.taskId)
-    if (currentTask?.status !== TaskStatus.AgentLearning) {
+    if (currentTask?.status !== TaskStatus.AgentLearning && currentTask?.status !== TaskStatus.Triaging) {
       const updatedTask = this.updateTaskFromLocalAgent(session.taskId, { status: TaskStatus.AgentWorking })
       if (updatedTask?.status === TaskStatus.AgentWorking) {
         this.sendToRenderer('task:updated', {
@@ -5722,6 +5813,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     if (nativeFirstPrompt) session.nativeResumeFirstPrompt = { message, attachments }
     try {
       await session.adapter.sendPrompt(sessionId, parts, sessionConfig)
+      this.sessionResumeFailures.delete(session.taskId)
     } catch (error) {
       if (nativeFirstPrompt && isSessionGoneMessage(error instanceof Error ? error.message : String(error))) {
         await this.fallBackToHandoff(sessionId, session, message, attachments, error)

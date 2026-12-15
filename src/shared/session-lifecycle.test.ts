@@ -2,6 +2,16 @@ import { describe, it, expect } from 'vitest'
 import { sessionErrorClass } from './session-lifecycle'
 
 describe('session resume error classification', () => {
+  it.each([
+    ['Unauthorized: No conversation found', 'auth'],
+    ['401 Unauthorized: Session no longer exists on server', 'auth'],
+    ['thread-store conflict: No conversation found', 'lock'],
+    ['The session is locked: No conversation found', 'lock'],
+    ['Unauthorized: THREAD_NOT_FOUND: id 7f3a401b', 'thread_missing']
+  ])('does not authorize replacement from generic auth or lock prose (%s)', (message, expected) => {
+    expect(sessionErrorClass(message)).toBe(expected)
+  })
+
   it.each(['401', '403', '429', '503', 'author'])('does not classify ID fragments as errors: %s', fragment => {
     const id = `01a27${fragment}b-7f3a-${fragment}ed`
     expect(sessionErrorClass(`THREAD_NOT_FOUND: no rollout found for thread id ${id}`)).toBe('thread_missing')

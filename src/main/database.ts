@@ -3594,6 +3594,7 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
     this.deleteTranscriptParts(id)
     this.deleteSetting(`session-history:${id}`)
     this.deleteSetting(`triage-session:${id}`)
+    this.deleteSetting(`task-prompt-sent:${id}`)
     const result = this.db.prepare('DELETE FROM tasks WHERE id = ?').run(id)
     return result.changes > 0
   }

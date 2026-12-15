@@ -498,10 +498,7 @@ function TaskWorkspaceComponent({
 
     startingRef.current = true
     try {
-      // Set status to Triaging
-      await taskApi.update(task.id, { status: TaskStatus.Triaging })
-      updateTaskInStore(task.id, { status: TaskStatus.Triaging })
-
+      // The main-process startTask path owns the triage transition.
       // Start the default agent for triage
       await start(defaultAgent.id, task.id)
     } catch (error) {

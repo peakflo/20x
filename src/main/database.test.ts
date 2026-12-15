@@ -83,10 +83,12 @@ describe('Task CRUD', () => {
     const task = db.createTask(makeTask())!
     db.setSetting(`session-history:${task.id}`, '[{"oldId":"old"}]')
     db.setSetting(`triage-session:${task.id}`, 'triage-id')
+    db.setSetting(`task-prompt-sent:${task.id}`, 'old-session')
     db.setSetting('session-history:other-task', '[]')
     db.deleteTask(task.id)
     expect(db.getSetting(`session-history:${task.id}`)).toBeUndefined()
     expect(db.getSetting(`triage-session:${task.id}`)).toBeUndefined()
+    expect(db.getSetting(`task-prompt-sent:${task.id}`)).toBeUndefined()
     expect(db.getSetting('session-history:other-task')).toBe('[]')
   })
 
