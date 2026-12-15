@@ -1,3 +1,4 @@
+import type { FreshSessionIntent } from '../../../shared/session-lifecycle'
 import { useCallback, useEffect, useMemo } from 'react'
 import { agentSessionApi } from '@/lib/ipc-client'
 import { useAgentStore, SessionStatus } from '@/stores/agent-store'
@@ -98,14 +99,16 @@ export function useAgentSession(taskId: string | undefined) {
   )
 
   const start = useCallback(
-    async (agentId: string, tId: string, workspaceDir?: string, skipInitialPrompt?: boolean) => {
+    async (agentId: string, tId: string, workspaceDir?: string, skipInitialPrompt?: boolean, fresh?: FreshSessionIntent) => {
       // Pre-register so events arriving during start() are captured via taskId fallback
       initSession(tId, '', agentId)
       let sessionId: string
       try {
-        ;({ sessionId } = await agentSessionApi.start(agentId, tId, workspaceDir, skipInitialPrompt))
+        ;({ sessionId } = await (fresh
+          ? agentSessionApi.start(agentId, tId, workspaceDir, skipInitialPrompt, fresh)
+          : agentSessionApi.start(agentId, tId, workspaceDir, skipInitialPrompt)))
       } catch (error) {
-        handleSessionLaunchFailure(tId, error, 'start', () => start(agentId, tId, workspaceDir, skipInitialPrompt))
+        handleSessionLaunchFailure(tId, error, 'start', () => start(agentId, tId, workspaceDir, skipInitialPrompt, fresh))
         throw error
       }
       // Update with the real sessionId (preserves any messages that arrived early)

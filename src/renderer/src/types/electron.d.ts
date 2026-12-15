@@ -1,3 +1,4 @@
+import type { FreshSessionIntent } from '../../../shared/session-lifecycle'
 import type { BrowserRecordingManifest } from '@shared/browser-recording'
 import type { BrowserImportRequest, BrowserImportResult, BrowserImportSource } from '@shared/browser-session-import'
 import type { UiCommandAck, UiCommandEnvelope } from '@shared/ui-commands'
@@ -323,7 +324,7 @@ interface ElectronAPI {
     onLoginComplete: (callback: (event: CursorLoginCompleteEvent) => void) => () => void
   }
   agentSession: {
-    start: (agentId: string, taskId: string, workspaceDir?: string, skipInitialPrompt?: boolean) => Promise<AgentSessionStartResult>
+    start: (agentId: string, taskId: string, workspaceDir?: string, skipInitialPrompt?: boolean, fresh?: FreshSessionIntent) => Promise<AgentSessionStartResult>
     resume: (agentId: string, taskId: string, ocSessionId: string) => Promise<AgentSessionStartResult & { ended?: boolean }>
     abort: (sessionId: string) => Promise<AgentSessionSuccessResult>
     stop: (sessionId: string) => Promise<AgentSessionSuccessResult>

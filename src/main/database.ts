@@ -2567,7 +2567,7 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
   /**
    * Before the native `@cursor/sdk` adapter, `coding_agent: 'cursor'` ran
    * through ACP, so every stored Cursor session id is an ACP session the SDK
-   * cannot resume. Clear them and mark the task for a context handoff, so the
+   * cannot resume. Keep their IDs and mark the task for a context handoff, so the
    * stored transcript is carried into the next session. Agents keep
    * `coding_agent: 'cursor'` and switch adapters with no user action.
    */
@@ -2584,7 +2584,7 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
         // Marker first: markContextHandoff skips tasks with neither transcript nor session.
         // fromAgentId is null (not the agent itself) so the handoff is not treated as a no-op.
         this.markContextHandoff(task.id, null)
-        this.db.prepare('UPDATE tasks SET session_id = NULL WHERE id = ?').run(task.id)
+        // The task resolver records the replacement and saves the old ID.
       }
     }
   }

@@ -1,3 +1,4 @@
+import type { FreshSessionIntent } from '../shared/session-lifecycle'
 import { updateTaskFromUser } from './session-feedback'
 import { ipcMain, dialog, shell, Notification, app, session, BrowserWindow, nativeTheme, clipboard as electronClipboard, ClipboardItem } from 'electron'
 import * as childProcess from 'child_process'
@@ -669,9 +670,9 @@ export function registerIpcHandlers(
   })
 
   // Agent Session handlers
-  ipcMain.handle('agentSession:start', async (_, agentId: string, taskId: string, workspaceDir?: string, skipInitialPrompt?: boolean) => {
+  ipcMain.handle('agentSession:start', async (_, agentId: string, taskId: string, workspaceDir?: string, skipInitialPrompt?: boolean, fresh?: FreshSessionIntent) => {
     agentManager.noteUserTaskActivity(taskId)
-    const sessionId = await agentManager.startSession(agentId, taskId, workspaceDir, skipInitialPrompt)
+    const sessionId = await agentManager.startSession(agentId, taskId, workspaceDir, skipInitialPrompt, fresh)
     return { sessionId }
   })
 
@@ -679,8 +680,8 @@ export function registerIpcHandlers(
     agentManager.noteUserTaskActivity(taskId)
     const sessionId = await agentManager.resumeSession(agentId, taskId, ocSessionId)
     if (!sessionId) {
-      // Session ended normally (task completed/reviewed) — session_id already cleared.
-      // Return ended flag so the renderer can clean up without an error.
+      // Attach could not find the session. Keep the saved anchor; a message uses
+      // the task continuation entry point for a recorded recovery.
       return { sessionId: '', ended: true }
     }
     return { sessionId }

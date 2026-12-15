@@ -1338,6 +1338,7 @@ describe('AgentManager implicit resume behavior', () => {
   it('preserves the conversation when resume fails with an active writer', async () => {
     const task = { id: 'task-1', agent_id: 'agent-1', session_id: 'original-session' }
     const db = {
+      ...createMockDb(),
       getTask: vi.fn(() => task),
       updateTask: vi.fn(),
     } as unknown as ConstructorParameters<typeof AgentManager>[0]
@@ -1377,6 +1378,7 @@ describe('AgentManager implicit resume behavior', () => {
       getSecretsByIds: vi.fn(() => []),
       getSecretsWithValues: vi.fn(() => []),
       getSetting: vi.fn(() => null),
+      setSetting: vi.fn(),
       deleteSetting: vi.fn(),
     } as unknown as ConstructorParameters<typeof AgentManager>[0]
 
@@ -2237,6 +2239,7 @@ describe('AgentManager session ID re-keying redirect', () => {
       getSecretsByIds: vi.fn(() => []),
       getSecretsWithValues: vi.fn(() => []),
       getSetting: vi.fn(() => null),
+      setSetting: vi.fn(),
     } as unknown as ConstructorParameters<typeof AgentManager>[0]
 
     const mgr = new AgentManager(mockDb)
@@ -2481,7 +2484,7 @@ describe('AgentManager session ID re-keying redirect', () => {
   })
 })
 
-describe('AgentManager resumeAdapterSession — SESSION_ENDED for completed tasks', () => {
+describe('AgentManager resumeAdapterSession preserves the saved anchor', () => {
   it.each([TaskStatus.ReadyForReview, TaskStatus.AgentLearning])('returns an ended session for %s with user feedback intent', async (status) => {
     const mockDb = {
       getTask: vi.fn(() => ({
@@ -2500,6 +2503,7 @@ describe('AgentManager resumeAdapterSession — SESSION_ENDED for completed task
       getMcpServer: vi.fn(() => null),
       getSecretsByIds: vi.fn(() => []),
       getSecretsWithValues: vi.fn(() => []),
+      setSetting: vi.fn(),
       getSetting: vi.fn((key: string) => key === 'session-feedback-completion:task-1' ? '{"completeAtSource":false}' : null),
     } as unknown as ConstructorParameters<typeof AgentManager>[0]
 
@@ -2522,11 +2526,11 @@ describe('AgentManager resumeAdapterSession — SESSION_ENDED for completed task
     const result = await mgr.resumeSession('agent-1', 'task-1', 'old-session-id')
     expect(result).toBe('')
 
-    // session_id should be cleared
-    expect(mockDb.updateTask).toHaveBeenCalledWith('task-1', { session_id: null })
+    // Attach alone must not drop the resume anchor.
+    expect(mockDb.updateTask).not.toHaveBeenCalledWith('task-1', { session_id: null })
   })
 
-  it('still throws for non-completed tasks with incompatible session', async () => {
+  it('reports unavailable without clearing non-completed tasks', async () => {
     const mockDb = {
       getTask: vi.fn(() => ({
         id: 'task-1',
@@ -2544,6 +2548,7 @@ describe('AgentManager resumeAdapterSession — SESSION_ENDED for completed task
       getMcpServer: vi.fn(() => null),
       getSecretsByIds: vi.fn(() => []),
       getSecretsWithValues: vi.fn(() => []),
+      setSetting: vi.fn(),
       getSetting: vi.fn(() => null),
     } as unknown as ConstructorParameters<typeof AgentManager>[0]
 
@@ -2563,7 +2568,8 @@ describe('AgentManager resumeAdapterSession — SESSION_ENDED for completed task
     vi.spyOn(mgr as any, 'buildSecretsSystemPrompt').mockReturnValue('')
 
     // Should still throw for non-completed tasks
-    await expect(mgr.resumeSession('agent-1', 'task-1', 'old-session-id')).rejects.toThrow()
+    await expect(mgr.resumeSession('agent-1', 'task-1', 'old-session-id')).resolves.toBe('')
+    expect(mockDb.updateTask).not.toHaveBeenCalledWith('task-1', { session_id: null })
   })
 })
 
@@ -4779,10 +4785,9 @@ describe('AgentManager resume after a reassignment from the agent dropdown', () 
       resumeError: 'INCOMPATIBLE_SESSION_ID: session not found on this account'
     })
 
-    const resumed = await (manager as any).resumeAdapterSession(adapter, 'agent-1', 'task-1', 'backend-session-1')
+    await expect((manager as any).resumeAdapterSession(adapter, 'agent-1', 'task-1', 'backend-session-1')).rejects.toThrow('INCOMPATIBLE_SESSION_ID')
 
     // No dialog is shown, the marker stays, and the session id stays until a new session replaces it.
-    expect(resumed).toBe('')
     expect(task.session_id).toBe('backend-session-1')
     expect(emitted.some(([channel]) => channel === 'agent:incompatible-session')).toBe(false)
     expect(settings.has(KEY_)).toBe(true)
@@ -4805,6 +4810,7 @@ describe('AgentManager resume after a reassignment from the agent dropdown', () 
     }
     const db = createMockDb({ system_prompt: 'You are helpful.' }) as any
     Object.assign(db, {
+      upsertTranscriptParts: vi.fn(() => null),
       getTask: vi.fn(() => ({ ...task })),
       updateTask: vi.fn((_id: string, data: Record<string, unknown>) => { Object.assign(task, data) }),
       getAgent: vi.fn((id: string) => agents[id]),
@@ -5391,5 +5397,213 @@ describe('AgentManager getUsageParallelismSummary — live-only (never backfille
     const mgr = new AgentManager(db)
     const result = mgr.getUsageParallelismSummary({ days: 30 }, NOW)
     expect(result.countingFromMs).toBeNull()
+  })
+})
+
+describe('task session continuity invariant', () => {
+  function setup(provider = 'codex', saved: string | null = 'saved-thread') {
+    const task = { id: 'task-1', agent_id: 'agent-1', session_id: saved, title: 'Fix checkout', description: 'Keep the earlier work', status: TaskStatus.ReadyForReview, repos: [], skill_ids: [] }
+    const settings = new Map<string, string>()
+    const transcript = [{ id: 'prior-answer', seq: 1, role: 'assistant', content: 'The fault is in checkout.ts', partType: 'text', createdAt: 1 }]
+    const db = createMockDb({ coding_agent: provider }) as any
+    Object.assign(db, {
+      getTask: vi.fn(() => ({ ...task })),
+      updateTask: vi.fn((_id, updates) => Object.assign(task, updates)),
+      getSetting: vi.fn(key => settings.get(key) ?? null),
+      setSetting: vi.fn((key, value) => settings.set(key, value)),
+      deleteSetting: vi.fn(key => settings.delete(key)),
+      getTranscriptParts: vi.fn(() => transcript),
+      upsertTranscriptParts: vi.fn((_id, parts) => { transcript.push(...parts); return null }),
+    })
+    const manager = new AgentManager(db) as any
+    const adapter = {
+      initialize: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => 'new-thread'),
+      resumeSession: vi.fn(async () => []),
+      sendPrompt: vi.fn<(...args: any[]) => Promise<void>>(async () => undefined),
+      getStatus: vi.fn(async () => ({ type: SessionStatusType.IDLE })),
+      destroySession: vi.fn(async () => undefined),
+      abortPrompt: vi.fn(async () => undefined),
+    }
+    vi.spyOn(manager, 'getAdapter').mockReturnValue(adapter)
+    vi.spyOn(manager, 'buildMcpServersForAdapter').mockResolvedValue({})
+    vi.spyOn(manager, 'writeSkillFiles').mockResolvedValue(undefined)
+    vi.spyOn(manager, 'setupSecretSession').mockReturnValue(null)
+    vi.spyOn(manager, 'setupWorktreeIfNeeded').mockResolvedValue('/tmp/test-workspace')
+    vi.spyOn(manager, 'syncAttachmentsToWorkspace').mockReturnValue([])
+    vi.spyOn(manager, 'buildSessionConfig').mockResolvedValue({ workspaceDir: '/tmp/test-workspace' })
+    vi.spyOn(manager, 'startAdapterPolling').mockImplementation(() => undefined)
+    vi.spyOn(manager, 'sendToRenderer').mockImplementation((channel, data) => {
+      if (channel === 'agent:output') manager.persistTranscriptEvent(channel, data)
+    })
+    return { manager, db, adapter, task, settings, transcript }
+  }
+
+  it.each(['codex', 'claude-code', 'opencode', 'acp'])('%s: Start, send and Continue must resume a saved ID before creation', async provider => {
+    for (const operation of ['start', 'send', 'continue']) {
+      const { manager, adapter, task } = setup(provider)
+      if (operation === 'start') await manager.startSession('agent-1', 'task-1')
+      if (operation === 'send') await manager.sendMessage('', 'follow up', 'task-1')
+      if (operation === 'continue') await manager.continueTask('task-1', 'continue')
+      expect(adapter.resumeSession).toHaveBeenCalledWith('saved-thread', expect.anything())
+      expect(adapter.createSession).not.toHaveBeenCalled()
+      expect(task.session_id).toBe('saved-thread')
+    }
+  })
+
+  it('Start reuses a live session and sends no initial prompt', async () => {
+    const { manager, adapter } = setup()
+    await manager.startSession('agent-1', 'task-1')
+    await manager.startSession('agent-1', 'task-1')
+    await manager.continueTask('task-1', 'continue')
+    expect(adapter.resumeSession).toHaveBeenCalledOnce()
+    expect(adapter.createSession).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledOnce())
+    expect(adapter.sendPrompt.mock.calls[0][0]).toBe('saved-thread')
+  })
+
+  it.each([null, 'saved-thread'])('concurrent sends and Start resolve one thread (saved=%s)', async saved => {
+    const { manager, adapter } = setup('codex', saved)
+    await Promise.all([
+      manager.continueTask('task-1', 'one'),
+      manager.continueTask('task-1', 'two'),
+      manager.startSession('agent-1', 'task-1'),
+    ])
+    expect(adapter.createSession).toHaveBeenCalledTimes(saved ? 0 : 1)
+    expect(adapter.resumeSession).toHaveBeenCalledTimes(saved ? 1 : 0)
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledTimes(2))
+    expect(new Set(adapter.sendPrompt.mock.calls.map(call => call[0])).size).toBe(1)
+  })
+
+  it.each(['network timeout', 'already has an active writer', 'Authentication failed', 'at capacity', 'unknown failure'])('keeps the saved ID after %s and permits a later retry', async error => {
+    const { manager, adapter, task, settings } = setup()
+    adapter.resumeSession.mockRejectedValueOnce(new Error(error))
+    await expect(manager.continueTask('task-1', 'continue')).rejects.toThrow()
+    expect(task.session_id).toBe('saved-thread')
+    expect(adapter.createSession).not.toHaveBeenCalled()
+    expect(JSON.parse(settings.get('session-lifecycle-log')!)).toContainEqual(expect.objectContaining({ decision: 'preserved_error', oldId: 'saved-thread', newId: 'saved-thread' }))
+    await manager.continueTask('task-1', 'retry')
+    expect(adapter.createSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['THREAD_NOT_FOUND: missing', 'INCOMPATIBLE_SESSION_ID: wrong harness'])('records history, durable notice and context after %s', async error => {
+    const { manager, adapter, settings, task, transcript } = setup()
+    adapter.resumeSession.mockRejectedValueOnce(new Error(error))
+    await manager.continueTask('task-1', 'continue from the result')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalled())
+    expect(task.session_id).toBe('new-thread')
+    expect(adapter.createSession).toHaveBeenCalledOnce()
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('The fault is in checkout.ts')
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('<prior_conversation>')
+    expect(JSON.parse(settings.get('session-history:task-1')!)).toEqual([expect.objectContaining({ oldId: 'saved-thread', newId: 'new-thread', decision: error.startsWith('THREAD') ? 'thread_missing' : 'thread_incompatible' })])
+    expect(transcript).toContainEqual(expect.objectContaining({ role: 'system', content: expect.stringContaining('Session replaced (thread_') }))
+    expect(manager.sendToRenderer).toHaveBeenCalledWith('task:updated', { taskId: 'task-1', updates: { session_id: 'new-thread' } })
+  })
+
+  it('refuses a low-level create without intent, before adapter.createSession', async () => {
+    const { manager, adapter, task } = setup()
+    await expect(manager.startAdapterSession(adapter, 'agent-1', 'task-1', '/tmp/test-workspace', true)).rejects.toThrow('explicit replacement reason')
+    expect(adapter.createSession).not.toHaveBeenCalled()
+    expect(task.session_id).toBe('saved-thread')
+  })
+
+  it.each(['user_restart', 'triage_handoff', 'agent_changed'])('permits an explicit %s with context, notice and history', async reason => {
+    const { manager, adapter, settings, transcript } = setup()
+    await manager.startSession('agent-1', 'task-1', undefined, true, { reason, caller: 'test' })
+    await manager.continueTask('task-1', 'continue')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalled())
+    expect(adapter.resumeSession).not.toHaveBeenCalled()
+    expect(adapter.createSession).toHaveBeenCalledOnce()
+    expect(JSON.parse(settings.get('session-history:task-1')!)[0].decision).toBe(reason)
+    expect(transcript).toContainEqual(expect.objectContaining({ content: expect.stringContaining(`Session replaced (${reason})`) }))
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('The fault is in checkout.ts')
+  })
+
+  it('continues a completed triage session by a recorded handoff', async () => {
+    const { manager, settings, adapter } = setup()
+    settings.set('triage-session:task-1', 'saved-thread')
+    await manager.continueTask('task-1', 'start work')
+    expect(adapter.resumeSession).not.toHaveBeenCalled()
+    expect(JSON.parse(settings.get('session-history:task-1')!)[0].decision).toBe('triage_handoff')
+  })
+
+  it('watchdog auto-continue and user Continue after abort keep the same session and cap retries at three', async () => {
+    const { manager, adapter } = setup()
+    await manager.startSession('agent-1', 'task-1')
+    const session = manager.sessions.get('saved-thread')
+    session.status = 'working'
+    await manager.abortSession('saved-thread')
+    expect(adapter.abortPrompt).toHaveBeenCalledWith('saved-thread', expect.anything())
+    expect(session.status).toBe('idle')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const send = vi.spyOn(manager, 'doSendAdapterMessage').mockImplementation(async () => { session.status = 'idle' })
+      for (let count = 0; count < 4; count++) {
+        manager.scheduleAutoContinue('saved-thread', session)
+        await vi.advanceTimersByTimeAsync(3_000)
+      }
+      expect(send).toHaveBeenCalledTimes(3)
+      expect(send.mock.calls.every(call => call[1] === 'saved-thread')).toBe(true)
+      await manager.continueTask('task-1', 'continue')
+      expect(send).toHaveBeenLastCalledWith(session, 'saved-thread', 'continue', undefined, expect.anything())
+      expect(adapter.createSession).not.toHaveBeenCalled()
+      expect(adapter.resumeSession).toHaveBeenCalledOnce()
+      send.mockRestore()
+      session.autoContinueSending = false
+      session.autoContinueCount = 2
+      await manager.doSendAdapterMessage(session, 'saved-thread', 'another automatic message', undefined, { automatic: true })
+      expect(session.autoContinueCount).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps the old anchor and releases the candidate if the replacement notice cannot be saved', async () => {
+    const { manager, adapter, db, task } = setup()
+    db.upsertTranscriptParts.mockImplementation(() => { throw new Error('disk full') })
+    await expect(manager.startSession('agent-1', 'task-1', undefined, true, { reason: 'user_restart', caller: 'start' })).rejects.toThrow('disk full')
+    expect(task.session_id).toBe('saved-thread')
+    expect(manager.sessions.has('new-thread')).toBe(false)
+    expect(adapter.destroySession).toHaveBeenCalledWith('new-thread', expect.anything())
+  })
+
+  it('refuses a saved anchor that changes while the adapter creates a thread', async () => {
+    const { manager, adapter, task } = setup()
+    adapter.createSession.mockImplementation(async () => { task.session_id = 'another-thread'; return 'new-thread' })
+    await expect(manager.startSession('agent-1', 'task-1', undefined, true, { reason: 'user_restart', caller: 'start' })).rejects.toThrow('changed during creation')
+    expect(task.session_id).toBe('another-thread')
+    expect(manager.sessions.has('new-thread')).toBe(false)
+  })
+
+  it('carries context when a same-agent handoff marker was already present', async () => {
+    const { manager, adapter, settings } = setup()
+    settings.set('context-handoff:task-1', JSON.stringify({ fromAgentId: 'agent-1', recordedAt: 1 }))
+    adapter.resumeSession.mockRejectedValueOnce(new Error('THREAD_NOT_FOUND: missing'))
+    await manager.continueTask('task-1', 'continue')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalled())
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('The fault is in checkout.ts')
+  })
+
+  it('ignores a late poll after another session has replaced its runtime', async () => {
+    const { manager, adapter, task, db } = setup()
+    await manager.startSession('agent-1', 'task-1')
+    const old = manager.sessions.get('saved-thread')
+    const poll = vi.fn(async () => {
+      manager.sessions.delete('saved-thread')
+      manager.sessions.set('replacement-thread', { ...old, id: 'replacement-thread' })
+      task.session_id = 'replacement-thread'
+      return [{ realSessionId: 'late-old-thread-id', type: 'text', text: 'late result' }]
+    })
+    const entry = { sessionId: 'saved-thread', sessionIdentity: old, adapter: { ...adapter, pollMessages: poll },
+      config: { taskId: 'task-1', agentId: 'agent-1' }, seenMessageIds: new Set(), seenPartIds: new Set(), partContentLengths: new Map() }
+    await manager.pollSingleSession(entry)
+    expect(task.session_id).toBe('replacement-thread')
+    expect(db.updateTask).not.toHaveBeenCalledWith('task-1', { session_id: 'late-old-thread-id' })
+  })
+
+  it('bounds the persistent lifecycle log without storing prompts or raw errors', () => {
+    const { manager, settings } = setup()
+    for (let i = 0; i < 510; i++) manager.recordSessionDecision('task-1', 'send', 'old', 'old', 'reuse_live')
+    const log = JSON.parse(settings.get('session-lifecycle-log')!)
+    expect(log).toHaveLength(500)
+    expect(Object.keys(log[0]).sort()).toEqual(['caller', 'decision', 'newId', 'oldId', 'taskId', 'timestamp'])
   })
 })

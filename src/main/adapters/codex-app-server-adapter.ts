@@ -538,21 +538,29 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
   }
 
   private async resumeThread(session: AppServerSession, sessionId: string, config: SessionConfig): Promise<void> {
-    await this.sendRpcRequest(session, 'thread/resume', {
-      threadId: sessionId,
-      cwd: config.workspaceDir,
-      model: config.model || DEFAULT_CODEX_APP_SERVER_MODEL,
-      serviceTier: config.speedMode === 'ultrafast' && supportsUltrafast('codex', config.model || DEFAULT_CODEX_APP_SERVER_MODEL)
-        ? 'ultrafast' : null,
-      approvalPolicy: config.permissionMode === 'allow' ? 'never' : 'on-request',
-      approvalsReviewer: 'user',
-      sandbox: this.resolveSandboxMode(config),
-      runtimeWorkspaceRoots: this.buildRuntimeWorkspaceRoots(config.workspaceDir),
-      // The task transcript is persisted separately. Returning every turn here
-      // can make a large thread exceed the RPC deadline before resume completes.
-      excludeTurns: true,
-      config: this.buildConfigOverrides(config)
-    })
+    try {
+      await this.sendRpcRequest(session, 'thread/resume', {
+        threadId: sessionId,
+        cwd: config.workspaceDir,
+        model: config.model || DEFAULT_CODEX_APP_SERVER_MODEL,
+        serviceTier: config.speedMode === 'ultrafast' && supportsUltrafast('codex', config.model || DEFAULT_CODEX_APP_SERVER_MODEL)
+          ? 'ultrafast' : null,
+        approvalPolicy: config.permissionMode === 'allow' ? 'never' : 'on-request',
+        approvalsReviewer: 'user',
+        sandbox: this.resolveSandboxMode(config),
+        runtimeWorkspaceRoots: this.buildRuntimeWorkspaceRoots(config.workspaceDir),
+        // The task transcript is persisted separately. Returning every turn here
+        // can make a large thread exceed the RPC deadline before resume completes.
+        excludeTurns: true,
+        config: this.buildConfigOverrides(config)
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (/^(?:.*RPC[^:]*: )?(?:no rollout found for thread|thread not found|No conversation found)/i.test(message)) {
+        throw new Error(`THREAD_NOT_FOUND: ${message}`)
+      }
+      throw error
+    }
   }
 
   private async finishResume(session: AppServerSession, sessionId: string, config: SessionConfig): Promise<SessionMessage[]> {

@@ -332,21 +332,6 @@ function TaskWorkspaceComponent({
     }
   }, [task?.status, session.sessionId, stop, task, removeSession])
 
-  // Clean up stale triage session when returning to a task that was triaged while unmounted.
-  // If the task is no longer Triaging, has no persisted session_id, but the in-memory session
-  // still has a sessionId (leftover from the triage agent), remove it so the Start button shows.
-  useEffect(() => {
-    if (
-      task &&
-      task.status !== TaskStatus.Triaging &&
-      !task.session_id &&
-      session.sessionId &&
-      session.status === SessionStatus.IDLE
-    ) {
-      removeSession(task.id)
-    }
-  }, [task?.id]) // intentionally run only on mount/task switch
-
   const handleStartSession = useCallback(async () => {
     if (!task?.agent_id || startingRef.current || session.sessionId) return
     startingRef.current = true
@@ -537,38 +522,13 @@ function TaskWorkspaceComponent({
     [approve]
   )
 
-  /**
-   * Gives the composer a session to talk to, starting or resuming one if the
-   * task has none live.
-   *
-   * `allowFreshStart` covers the case where the persisted `session_id` can no
-   * longer be resumed. The main process reports that as "ended" — it does so
-   * for every completed or reviewed task whose adapter session is gone, and
-   * for a session left behind by a previously assigned agent. Answering a
-   * question in a dead session is meaningless, so that caller keeps the old
-   * behaviour, but a plain message must still wake the agent.
-   */
-  const ensureChatSession = useCallback(async (allowFreshStart = false): Promise<string | null> => {
+  // Questions need an attached runtime. Messages use task-based backend continuation.
+  const ensureChatSession = useCallback(async (): Promise<string | null> => {
     if (!task?.agent_id) return null
-
     const latestSession = useAgentStore.getState().sessions.get(task.id)
     if (latestSession?.sessionId) return latestSession.sessionId
-
-    if (task.session_id) {
-      const resumedSessionId = await resume(task.agent_id, task.id, task.session_id)
-      if (!resumedSessionId) {
-        // `resume` has already cleared the dead `session_id` in the database.
-        fetchTasks()
-        if (!allowFreshStart) return null
-        // The initial prompt is skipped: the transcript already carries the
-        // task, and the message the user just typed is the new instruction.
-        return start(task.agent_id, task.id, undefined, true)
-      }
-      return resumedSessionId
-    }
-
-    return start(task.agent_id, task.id)
-  }, [fetchTasks, resume, start, task?.agent_id, task?.id, task?.session_id])
+    return task.session_id ? resume(task.agent_id, task.id, task.session_id) : null
+  }, [resume, task?.agent_id, task?.id, task?.session_id])
 
   const handleSend = useCallback(
     async (message: string, options?: { attachments?: Array<{ id: string; filename: string; size: number; mime_type: string }> }) => {
@@ -607,11 +567,6 @@ function TaskWorkspaceComponent({
         return
       }
 
-      const readySessionId = await ensureChatSession(true)
-      // Thrown, not swallowed: the composer has already cleared the text, so a
-      // silent return leaves the user staring at an idle transcript with no
-      // idea that the message went nowhere.
-      if (!readySessionId) throw new Error('Could not start an agent session for this task')
       await sendMessage(message, options)
     },
     [approve, ensureChatSession, sendMessage, task?.id]
@@ -723,15 +678,6 @@ tags:
 Update existing skills that were helpful or create new ones for patterns worth reusing.`
 
     try {
-      // Resume if possible, or start a learning-only session when the old
-      // adapter session has ended. The feedback prompt is the sole new task.
-      if (!useAgentStore.getState().sessions.get(task.id)?.sessionId) {
-        const readySessionId = task.session_id
-          ? await ensureChatSession(true)
-          : await start(task.agent_id, task.id, undefined, true)
-        if (!readySessionId) throw new Error('Could not start the learning session.')
-      }
-
       // Send feedback message through normal flow so it shows in UI
       await sendMessage(prompt)
 
@@ -744,7 +690,7 @@ Update existing skills that were helpful or create new ones for patterns worth r
       await taskApi.update(task.id, { status: TaskStatus.ReadyForReview })
       setShowFeedback(true)
     }
-  }, [ensureChatSession, sendMessage, start, task])
+  }, [sendMessage, task])
 
   const handleFeedbackSkip = useCallback(async (completeAtSource: boolean) => {
     if (!task?.id) return
@@ -793,13 +739,8 @@ Update existing skills that were helpful or create new ones for patterns worth r
       if (session.sessionId) {
         await stop()
       }
-      // Remove session from store and clear task's session_id
       await removeSession(task.id)
-      if (onUpdateTask) {
-        await onUpdateTask(task.id, { session_id: null })
-      }
-
-      await start(task.agent_id, task.id)
+      await start(task.agent_id, task.id, undefined, false, { reason: 'user_restart', caller: 'task_workspace_restart' })
     } catch (err) {
       console.error('Failed to start fresh session:', err)
     } finally {
