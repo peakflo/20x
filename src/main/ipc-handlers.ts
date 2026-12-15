@@ -682,7 +682,7 @@ export function registerIpcHandlers(
     if (!sessionId) {
       // Attach could not find the session. Keep the saved anchor; a message uses
       // the task continuation entry point for a recorded recovery.
-      return { sessionId: '', ended: true }
+      return { sessionId: '', ended: true, reason: agentManager.getSessionResumeFailure(taskId) || 'The saved conversation cannot resume. Use Restart to start a new session with prior context.' }
     }
     return { sessionId }
   })

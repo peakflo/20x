@@ -13,7 +13,7 @@ export function IncompatibleSessionDialog({ open, onOpenChange, onStartFresh, er
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Incompatible Session</AlertDialogTitle>
+          <AlertDialogTitle>Session cannot resume</AlertDialogTitle>
           <AlertDialogDescription>
             {error || 'This session was created with a different coding agent backend and cannot be resumed.'}
           </AlertDialogDescription>
@@ -21,8 +21,7 @@ export function IncompatibleSessionDialog({ open, onOpenChange, onStartFresh, er
         <div className="py-4">
           <div className="p-4 rounded-md bg-muted/50 border border-border">
             <div className="text-sm text-muted-foreground">
-              The session ID format is incompatible with the current agent configuration.
-              You'll need to start a new session to continue working on this task.
+              Restart creates a new session with prior context. The saved session ID stays until the new session is ready.
             </div>
           </div>
         </div>
@@ -34,7 +33,7 @@ export function IncompatibleSessionDialog({ open, onOpenChange, onStartFresh, er
               onOpenChange(false)
             }}
           >
-            Start New Session
+            Restart
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

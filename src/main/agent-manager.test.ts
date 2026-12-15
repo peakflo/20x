@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { join } from 'path'
-import { AgentManager } from './agent-manager'
+import { AgentManager, isSessionGoneMessage } from './agent-manager'
 import { SessionStatus, TaskStatus } from '../shared/constants'
 import { MessagePartType, MessageRole, SessionStatusType } from './adapters/coding-agent-adapter'
 import { unregisterSecretSession } from './secret-broker'
@@ -5599,11 +5599,155 @@ describe('task session continuity invariant', () => {
     expect(db.updateTask).not.toHaveBeenCalledWith('task-1', { session_id: 'late-old-thread-id' })
   })
 
+  it('recognizes wrapped missing and incompatible markers with numeric or word ID fragments', () => {
+    for (const id of ['01a27502-503', '0192a403-429', '7f3a401b', 'author-session']) {
+      expect(isSessionGoneMessage(`RPC error: THREAD_NOT_FOUND: no rollout found for thread id ${id}`)).toBe(true)
+      expect(isSessionGoneMessage(`Wrapper: No conversation found with session ID: ${id}`)).toBe(true)
+      expect(isSessionGoneMessage(`Wrapper: INCOMPATIBLE_SESSION_ID: ${id}`)).toBe(true)
+    }
+  })
+
+  it.each(['{broken json', '{}'])('recovers corrupt lifecycle and history values (%s)', async corrupt => {
+    const { manager, adapter, settings } = setup()
+    settings.set('session-lifecycle-log', corrupt)
+    settings.set('session-history:task-1', corrupt)
+    adapter.resumeSession.mockRejectedValueOnce(new Error('THREAD_NOT_FOUND: missing'))
+    await manager.continueTask('task-1', 'continue')
+    expect(JSON.parse(settings.get('session-history:task-1')!)).toHaveLength(1)
+    expect(JSON.parse(settings.get('session-lifecycle-log')!)).toHaveLength(1)
+    await manager.continueTask('task-1', 'another message')
+  })
+
+  it('does not mask an adapter error if writing the diagnostic log fails', async () => {
+    const { manager, adapter, db, task } = setup()
+    db.setSetting.mockImplementation(() => { throw new Error('log unavailable') })
+    adapter.resumeSession.mockRejectedValueOnce(new Error('network timeout'))
+    await expect(manager.continueTask('task-1', 'continue')).rejects.toThrow('network timeout')
+    expect(task.session_id).toBe('saved-thread')
+    await manager.continueTask('task-1', 'retry')
+  })
+
+  it('keeps global evidence when ordinary Start and sends run on another task', async () => {
+    const { manager, settings } = setup()
+    manager.recordSessionDecision('other-task', 'restart', 'old', 'new', 'user_restart')
+    const evidence = settings.get('session-lifecycle-log')
+    await manager.startSession('agent-1', 'task-1')
+    for (let i = 0; i < 10; i++) await manager.continueTask('task-1', 'message')
+    expect(settings.get('session-lifecycle-log')).toBe(evidence)
+  })
+
+  it('limits each task history to the latest 50 replacements', () => {
+    const { manager, settings } = setup()
+    for (let i = 0; i < 60; i++) manager.recordSessionDecision('task-1', 'restart', `old-${i}`, `new-${i}`, 'user_restart')
+    const history = JSON.parse(settings.get('session-history:task-1')!)
+    expect(history).toHaveLength(50)
+    expect(history[0].oldId).toBe('old-10')
+    expect(history[49].newId).toBe('new-59')
+  })
+
+  it('releases the task lock before a hung initial provider prompt', async () => {
+    const { manager, adapter } = setup('codex', null)
+    adapter.sendPrompt.mockReturnValueOnce(new Promise(() => {}))
+    await expect(manager.startSession('agent-1', 'task-1')).resolves.toBe('new-thread')
+    expect(adapter.sendPrompt).toHaveBeenCalledOnce()
+    expect(manager.taskSessionOperations.has('task-1')).toBe(false)
+    await manager.continueTask('task-1', 'follow up')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledTimes(2))
+    expect(adapter.createSession).toHaveBeenCalledOnce()
+  })
+
+  it('times out a lock waiter, logs it and never dispatches that cancelled operation later', async () => {
+    const { manager, settings, task } = setup()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let release!: () => void
+    const blocking = new Promise<void>(resolve => { release = resolve })
+    try {
+      const first = manager.withTaskSessionLock('task-1', () => blocking)
+      await Promise.resolve()
+      const operation = vi.fn(async () => undefined)
+      const waiting = manager.withTaskSessionLock('task-1', operation)
+      const rejection = expect(waiting).rejects.toThrow('wait timed out')
+      await vi.advanceTimersByTimeAsync(30_000)
+      await rejection
+      expect(task.session_id).toBe('saved-thread')
+      expect(JSON.parse(settings.get('session-lifecycle-log')!)).toContainEqual(expect.objectContaining({ decision: 'lock_wait_timeout', errorClass: 'lock' }))
+      release()
+      await first
+      await Promise.resolve()
+      await manager.withTaskSessionLock('task-1', async () => undefined)
+      expect(operation).not.toHaveBeenCalled()
+    } finally { release(); vi.useRealTimers() }
+  })
+
+  it('startTask sends the normal task prompt after it resumes an idle saved session', async () => {
+    const { manager, adapter, task } = setup()
+    task.status = TaskStatus.NotStarted
+    await expect(manager.startTask('task-1', { preferSubtasks: false })).resolves.toMatchObject({ action: 'task_started', sessionId: 'saved-thread' })
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalled())
+    expect(adapter.resumeSession).toHaveBeenCalledWith('saved-thread', expect.anything())
+    expect(adapter.createSession).not.toHaveBeenCalled()
+    expect(adapter.sendPrompt.mock.calls[0][0]).toBe('saved-thread')
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('Work on task: "Fix checkout"')
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('Keep the earlier work')
+    expect(task.status).toBe(TaskStatus.AgentWorking)
+  })
+
+  it('keeps native missing-thread recovery when the resumed Start task prompt fails', async () => {
+    const { manager, adapter, task } = setup()
+    task.status = TaskStatus.NotStarted
+    adapter.sendPrompt.mockRejectedValueOnce(new Error('Wrapped: THREAD_NOT_FOUND: 7f3a401b'))
+    await manager.startTask('task-1', { preferSubtasks: false })
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledTimes(2))
+    expect(task.session_id).toBe('new-thread')
+    expect(adapter.createSession).toHaveBeenCalledOnce()
+    expect(adapter.sendPrompt.mock.calls[1][1][0].text).toContain('The fault is in checkout.ts')
+    expect(adapter.sendPrompt.mock.calls[1][1][0].text).toContain('Work on task: "Fix checkout"')
+  })
+
+  it('starts fresh triage with a recorded handoff instead of resuming the work session', async () => {
+    const { manager, adapter, task, settings } = setup()
+    Object.assign(task, { status: TaskStatus.NotStarted, agent_id: null })
+    vi.spyOn(manager, 'resolveDefaultAgentId').mockReturnValue('agent-1')
+    await expect(manager.startTask('task-1', { preferSubtasks: false })).resolves.toMatchObject({ action: 'triage_started', sessionId: 'new-thread' })
+    expect(adapter.resumeSession).not.toHaveBeenCalled()
+    expect(adapter.createSession).toHaveBeenCalledOnce()
+    expect(JSON.parse(settings.get('session-history:task-1')!)[0].decision).toBe('triage_handoff')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalled())
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('The fault is in checkout.ts')
+  })
+
+  it('does not interpret an ordinary send to an unassigned task as fresh triage', async () => {
+    const { manager, adapter, task } = setup()
+    await manager.startSession('agent-1', 'task-1')
+    Object.assign(task, { agent_id: null })
+    await manager.continueTask('task-1', 'continue work')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledOnce())
+    expect(adapter.sendPrompt.mock.calls[0][0]).toBe('saved-thread')
+    expect(adapter.createSession).not.toHaveBeenCalled()
+  })
+
+  it('gives a Restart recovery hint for an unknown resume failure', async () => {
+    const { manager, adapter, task } = setup()
+    adapter.resumeSession.mockRejectedValueOnce(new Error('unrecognized provider failure'))
+    await expect(manager.continueTask('task-1', 'continue')).rejects.toThrow('use Restart')
+    expect(task.session_id).toBe('saved-thread')
+    expect(adapter.createSession).not.toHaveBeenCalled()
+  })
+
+  it('reports why an ended session cannot resume and retains its anchor', async () => {
+    const { manager, adapter, task, transcript } = setup()
+    adapter.resumeSession.mockRejectedValueOnce(new Error('Wrapper: THREAD_NOT_FOUND: id 7f3a401b'))
+    await expect(manager.resumeSession('agent-1', 'task-1', 'saved-thread')).resolves.toBe('')
+    expect(manager.getSessionResumeFailure('task-1')).toMatch(/missing.*Restart/)
+    expect(transcript).toContainEqual(expect.objectContaining({ id: 'resume-unavailable-saved-thread', content: expect.stringContaining('Use Restart') }))
+    expect(task.session_id).toBe('saved-thread')
+  })
+
   it('bounds the persistent lifecycle log without storing prompts or raw errors', () => {
     const { manager, settings } = setup()
-    for (let i = 0; i < 510; i++) manager.recordSessionDecision('task-1', 'send', 'old', 'old', 'reuse_live')
+    for (let i = 0; i < 510; i++) manager.recordSessionDecision('task-1', 'resume', 'old', 'old', 'preserved_error', 'transient')
     const log = JSON.parse(settings.get('session-lifecycle-log')!)
     expect(log).toHaveLength(500)
-    expect(Object.keys(log[0]).sort()).toEqual(['caller', 'decision', 'newId', 'oldId', 'taskId', 'timestamp'])
+    expect(Object.keys(log[0]).sort()).toEqual(['caller', 'decision', 'errorClass', 'newId', 'oldId', 'taskId', 'timestamp'])
   })
 })

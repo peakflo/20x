@@ -8,6 +8,10 @@ import type { AgentApprovalRequest } from '@/types/electron'
 
 export type { AgentMessage } from '@/stores/agent-store'
 
+export class SessionResumeEndedError extends Error {
+  constructor(reason: string) { super(reason); this.name = 'SessionResumeEndedError' }
+}
+
 export interface AgentSessionState {
   sessionId: string | null
   status: SessionStatus
@@ -135,7 +139,7 @@ export function useAgentSession(taskId: string | undefined) {
       // The replay batch dedups against the hydrated messages (shared part ids),
       // so nothing is lost or duplicated by leaving them in place.
       initSession(tId, '', agentId)
-      let result: { sessionId: string; ended?: boolean }
+      let result: { sessionId: string; ended?: boolean; reason?: string }
       try {
         result = await agentSessionApi.resume(agentId, tId, ocSessionId)
       } catch (error) {
@@ -150,7 +154,7 @@ export function useAgentSession(taskId: string | undefined) {
           agent_id: agentId,
           previous_session_id: ocSessionId
         })
-        return ''
+        throw new SessionResumeEndedError(result.reason || 'The saved conversation cannot resume. Use Restart to start a new session with prior context.')
       }
       initSession(tId, result.sessionId, agentId)
       captureAnalyticsEvent('agent_session_resumed', {

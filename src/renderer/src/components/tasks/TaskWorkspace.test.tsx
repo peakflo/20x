@@ -2,7 +2,7 @@ import { useProgressToastStore } from '@/stores/progress-toast-store'
 import { useTaskSourceStore } from '@/stores/task-source-store'
 import { useTaskStore } from '@/stores/task-store'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, act, fireEvent, screen, waitFor, cleanup } from '@testing-library/react'
+import { render, act, fireEvent, screen, waitFor, cleanup, within } from '@testing-library/react'
 import { clampTranscriptWidth, TaskWorkspace } from './TaskWorkspace'
 import { useAgentStore, SessionStatus, __clearProjectionsForTest } from '@/stores/agent-store'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -299,6 +299,23 @@ describe('TaskWorkspace keyboard actions', () => {
 
     await waitFor(() => expect(window.electronAPI.agentSession.resume).toHaveBeenCalledWith('agent-1', task.id, 'persisted-session'))
     expect(window.electronAPI.agentSession.start).not.toHaveBeenCalled()
+  })
+
+  it('shows the ended reason, offers Restart and does not retry Resume after Cancel', async () => {
+    const task = makeRendererTask({ agent_id: 'agent-1', session_id: 'persisted-session' })
+    vi.mocked(window.electronAPI.agentSession.resume).mockResolvedValueOnce({ sessionId: '', ended: true, reason: 'The saved conversation is missing. Use Restart to carry prior context.' })
+    renderWorkspace(task, [makeAgent({ config: { coding_agent: CodingAgentType.CODEX, model: 'gpt-6' } })])
+    act(() => dispatchTaskShortcut({ action: TaskShortcutAction.RUN, taskId: task.id }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('The saved conversation is missing. Use Restart to carry prior context.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Restart' })).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('button', { name: /resume/i })).not.toBeInTheDocument()
+    act(() => dispatchTaskShortcut({ action: TaskShortcutAction.RUN, taskId: task.id }))
+    expect(window.electronAPI.agentSession.resume).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Restart' }))
+    await waitFor(() => expect(window.electronAPI.agentSession.start).toHaveBeenCalledWith('agent-1', task.id, undefined, false, { reason: 'user_restart', caller: 'task_workspace_restart' }))
+    expect(window.electronAPI.db.updateTask).not.toHaveBeenCalledWith(task.id, { session_id: null })
   })
 
   it('shows a visible error when a non-Cursor resume fails', async () => {

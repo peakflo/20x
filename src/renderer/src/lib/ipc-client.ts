@@ -281,7 +281,7 @@ export const agentSessionApi = {
       : window.electronAPI.agentSession.start(agentId, taskId, workspaceDir, skipInitialPrompt)
   },
 
-  resume: (agentId: string, taskId: string, ocSessionId: string): Promise<{ sessionId: string; ended?: boolean }> => {
+  resume: (agentId: string, taskId: string, ocSessionId: string): Promise<{ sessionId: string; ended?: boolean; reason?: string }> => {
     return window.electronAPI.agentSession.resume(agentId, taskId, ocSessionId)
   },
 

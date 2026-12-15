@@ -79,6 +79,17 @@ describe('Task CRUD', () => {
     expect(db.getTask(task.id)).toBeUndefined()
   })
 
+  it('removes bounded session history and triage state only for the deleted task', () => {
+    const task = db.createTask(makeTask())!
+    db.setSetting(`session-history:${task.id}`, '[{"oldId":"old"}]')
+    db.setSetting(`triage-session:${task.id}`, 'triage-id')
+    db.setSetting('session-history:other-task', '[]')
+    db.deleteTask(task.id)
+    expect(db.getSetting(`session-history:${task.id}`)).toBeUndefined()
+    expect(db.getSetting(`triage-session:${task.id}`)).toBeUndefined()
+    expect(db.getSetting('session-history:other-task')).toBe('[]')
+  })
+
   it('returns false when deleting non-existent task', () => {
     expect(db.deleteTask('non-existent')).toBe(false)
   })

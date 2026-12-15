@@ -20,7 +20,7 @@ import { RepoSelectorDialog } from '@/components/github/RepoSelectorDialog'
 import { SkillSelectorDialog } from '@/components/skills/SkillSelectorDialog'
 import { AgentFormDialog } from '@/components/settings/forms/AgentFormDialog'
 import { WorktreeProgressOverlay } from '@/components/github/WorktreeProgressOverlay'
-import { useAgentSession } from '@/hooks/use-agent-session'
+import { useAgentSession, SessionResumeEndedError } from '@/hooks/use-agent-session'
 import { useMarkReviewSeen } from '@/hooks/use-mark-review-seen'
 import { useAgentStore, SessionStatus } from '@/stores/agent-store'
 import { useSettingsStore, type GitProvider } from '@/stores/settings-store'
@@ -143,6 +143,8 @@ function TaskWorkspaceComponent({
   const [showSnooze, setShowSnooze] = useState(false)
   const [showIncompatibleSession, setShowIncompatibleSession] = useState(false)
   const [incompatibleSessionError, setIncompatibleSessionError] = useState<string>()
+  const [unavailableResume, setUnavailableResume] = useState<{ taskId: string; sessionId: string }>()
+  const resumeUnavailable = unavailableResume?.taskId === task?.id && unavailableResume?.sessionId === task?.session_id
   const [parentTask, setParentTask] = useState<WorkfloTask | null>(null)
   const startingRef = useRef(false)
   const submittedQuestionIdsRef = useRef(new Set<string>())
@@ -352,22 +354,28 @@ function TaskWorkspaceComponent({
 
   const handleResumeSession = useCallback(async () => {
     if (!task?.agent_id || !task?.session_id || startingRef.current || session.sessionId) return
+    if (resumeUnavailable) { setShowIncompatibleSession(true); return }
     startingRef.current = true
     try {
       await resume(task.agent_id, task.id, task.session_id)
     } catch (err) {
       console.error('Failed to resume session:', err)
+      if (err instanceof SessionResumeEndedError) {
+        setUnavailableResume({ taskId: task.id, sessionId: task.session_id })
+        setIncompatibleSessionError(err.message)
+        setShowIncompatibleSession(true)
+      }
       if (!String(err).includes('CURSOR_CLI_MISSING')) {
         const toastId = `session-resume-${task.id}`
         showProgressToast(toastId, 'Session could not resume')
         failProgressToast(toastId, err instanceof Error ? err.message : String(err))
       }
-      // Session expired — refresh tasks to clear session_id in UI
+      // Refresh task details without clearing the saved resume anchor.
       fetchTasks()
     } finally {
       startingRef.current = false
     }
-  }, [task?.agent_id, task?.id, task?.session_id, session.sessionId, resume, fetchTasks, showProgressToast, failProgressToast])
+  }, [task?.agent_id, task?.id, task?.session_id, session.sessionId, resumeUnavailable, resume, fetchTasks, showProgressToast, failProgressToast])
 
   const handleGhSetupComplete = useCallback(() => {
     setShowGhSetup(false)
@@ -741,6 +749,8 @@ Update existing skills that were helpful or create new ones for patterns worth r
       }
       await removeSession(task.id)
       await start(task.agent_id, task.id, undefined, false, { reason: 'user_restart', caller: 'task_workspace_restart' })
+      setUnavailableResume(undefined)
+      setIncompatibleSessionError(undefined)
     } catch (err) {
       console.error('Failed to start fresh session:', err)
     } finally {
@@ -959,8 +969,8 @@ Update existing skills that were helpful or create new ones for patterns worth r
   // Triage uses the default agent (or the first agent in the list as a fallback).
   const triageAgent = !task.agent_id ? (agents.find((a) => a.is_default) || agents[0] || null) : null
   const triageAgentConfigured = isAgentConfigured(triageAgent)
-  const canResume = !isTaskClosed(task.status) && task.agent_id && task.session_id && !session.sessionId && session.status === SessionStatus.IDLE && session.messages.length === 0
-  const canRestart = !isTaskClosed(task.status) && task.agent_id && task.session_id && !session.sessionId && session.status === SessionStatus.IDLE && session.messages.length > 0
+  const canResume = !resumeUnavailable && !isTaskClosed(task.status) && task.agent_id && task.session_id && !session.sessionId && session.status === SessionStatus.IDLE && session.messages.length === 0
+  const canRestart = !isTaskClosed(task.status) && task.agent_id && task.session_id && !session.sessionId && session.status === SessionStatus.IDLE && (session.messages.length > 0 || resumeUnavailable)
   const canStart = task.agent_id && assignedAgentConfigured && !task.session_id && !session.sessionId && session.status === SessionStatus.IDLE
     && !isTaskClosed(task.status)
   const canTriage = !task.agent_id && agents.length > 0 && triageAgentConfigured && session.status === SessionStatus.IDLE

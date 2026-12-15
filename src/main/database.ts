@@ -3592,6 +3592,8 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
     this.deleteTaskAttachments(id)
     this.deleteTaskWorkspace(id)
     this.deleteTranscriptParts(id)
+    this.deleteSetting(`session-history:${id}`)
+    this.deleteSetting(`triage-session:${id}`)
     const result = this.db.prepare('DELETE FROM tasks WHERE id = ?').run(id)
     return result.changes > 0
   }
