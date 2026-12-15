@@ -106,6 +106,23 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
     }
   })
 
+  it('keeps the Send icon visible when the draft is empty', () => {
+    render(
+      <AgentTranscriptPanel
+        messages={[]}
+        status={SessionStatus.IDLE}
+        onStop={vi.fn()}
+        onSend={vi.fn()}
+      />
+    )
+    const send = screen.getByRole('button', { name: 'Send message' })
+    expect(send).toBeDisabled()
+    expect(send).toHaveClass('glass-action', 'glass-send')
+    expect(send.className).not.toMatch(/disabled:opacity-50|disabled:!text-muted-foreground|bg-primary/)
+    fireEvent.change(screen.getByPlaceholderText('Write a message...'), { target: { value: 'Hello' } })
+    expect(send).toBeEnabled()
+  })
+
   it('adds dropped files as pending attachments and sends them with the message', async () => {
     const onSend = vi.fn()
     const onAddAttachmentPaths = vi.fn().mockResolvedValue([
