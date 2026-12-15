@@ -1785,9 +1785,15 @@ export function AgentTranscriptPanel({
                 />
               </div>
               <VoiceMicButton mode="dictation" onSubmit={handleSend} className="glass-action !h-[32px] !w-[32px] !rounded-full" />
-              <Button variant="default" size="icon" onClick={handleSend} disabled={isStarting || !inputHasValue} className="glass-action glass-send !h-[32px] !w-[32px] disabled:!text-muted-foreground" aria-label="Send message">
+              <button
+                type="button"
+                onClick={handleSend}
+                disabled={isStarting || !inputHasValue}
+                className="glass-action glass-send !h-[32px] !w-[32px] enabled:cursor-pointer"
+                aria-label="Send message"
+              >
                 <Send className="h-4 w-4" />
-              </Button>
+              </button>
             </div>
           </div>
         )}

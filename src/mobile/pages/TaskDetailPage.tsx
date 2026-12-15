@@ -366,7 +366,9 @@ export function TaskDetailPage({ taskId, onNavigate }: { taskId: string; onNavig
       />
 
       {/* Top-bar agent switcher — mirrors desktop TaskHeaderBar, always visible without opening Details */}
-      <div className="glass-bar glass-task-detail-bar relative z-10 flex h-12 items-center justify-between gap-2 border-b px-4 py-2">
+      <div className="glass-bar relative z-10 flex h-12 items-center justify-between gap-2 px-4 py-2">
+        {/* Keep the bar's blur separate so the agent menu can blur the task below. */}
+        <div aria-hidden="true" className="glass-task-detail-bar pointer-events-none absolute inset-0 -z-10 border-b" />
         <Badge variant={STATUS_VARIANT[task.status]?.variant || 'default'} className="shrink-0 gap-1.5 rounded-full whitespace-nowrap">
           <TaskStatusDot status={task.status} className="!h-1.5 !w-1.5" />
           {STATUS_VARIANT[task.status]?.label || task.status}
@@ -386,7 +388,7 @@ export function TaskDetailPage({ taskId, onNavigate }: { taskId: string; onNavig
             <svg className="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           {agentMenuOpen && (
-            <div role="menu" aria-label="Agent" className="absolute left-0 top-7 z-50 w-48 overflow-hidden glass-popover rounded-xl border p-1 shadow-xl">
+            <div role="menu" aria-label="Agent" className="absolute right-0 top-7 z-50 w-48 overflow-hidden glass-popover rounded-xl border p-1 shadow-xl">
               <button
                 type="button"
                 role="menuitemradio"
