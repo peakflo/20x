@@ -374,6 +374,15 @@ export function toSpokenText(markdown: string, maxChars = VOICE_TTS_DEFAULT_MAX_
   return { text, truncated, codeBlocks }
 }
 
+/** Replaces a matched path with "a file path", preserving a trailing sentence period and skipping slash-formatted dates/ratios. */
+function replacePathToken(match: string, lead: string): string {
+  const body = match.slice(lead.length)
+  const trailingPeriod = body.endsWith('.') ? '.' : ''
+  const token = trailingPeriod ? body.slice(0, -1) : body
+  if (/^\d+(?:\/\d+)+$/.test(token)) return match
+  return `${lead}a file path${trailingPeriod}`
+}
+
 /** Strips the Markdown a listener cannot hear. */
 function cleanLine(line: string): string {
   return (
@@ -389,8 +398,8 @@ function cleanLine(line: string): string {
       // A path is worse: nobody can follow "src slash main slash voice slash".
       // Two shapes are named — an absolute or home path, and a repository path
       // with at least two separators, which is what an agent answer contains.
-      .replace(/(^|\s)(?:[A-Za-z]:\\|~[\\/]|\/)(?:[\w.@+-]+[\\/])*[\w.@+-]+/g, '$1a file path')
-      .replace(/(^|\s)(?:[\w.@+-]+[\\/]){2,}[\w.@+-]+/g, '$1a file path')
+      .replace(/(^|\s)(?:[A-Za-z]:\\|~[\\/]|\/)(?:[\w.@+-]+[\\/])*[\w.@+-]+/g, replacePathToken)
+      .replace(/(^|\s)(?:[\w.@+-]+[\\/]){2,}[\w.@+-]+/g, replacePathToken)
       .replace(/^\s{0,3}#{1,6}\s+/, '')
       .replace(/^\s{0,3}>\s?/, '')
       .replace(/^\s*[-*+]\s+/, '')
