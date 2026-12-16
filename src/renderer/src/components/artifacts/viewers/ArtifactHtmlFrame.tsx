@@ -139,10 +139,7 @@ export function ArtifactHtmlFrame({
   // document on (re)mount; later changes are pushed over postMessage below,
   // never by recomputing srcDoc — that would reload the page.
   const appTheme = useHtmlRenderTheme()
-  // A full-page artifact can contain fixed light backgrounds. Using dark
-  // host text tokens on those backgrounds makes the page hard to read.
-  // Inline pages still follow the chat theme, as their layout guide requires.
-  const [appearance, setAppearance] = useState<'app' | HtmlRenderAppearance>(fill ? 'light' : 'app')
+  const [appearance, setAppearance] = useState<'app' | HtmlRenderAppearance>('app')
   const theme = appearance === 'app' ? appTheme : HTML_RENDER_DEFAULT_THEME[appearance]
   const themeRef = useRef(theme)
   themeRef.current = theme
