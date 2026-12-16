@@ -95,20 +95,24 @@ describe('hardenArtifactHtml CSP', () => {
 })
 
 describe('ArtifactHtmlFrame page theme', () => {
-  it('starts full-page artifacts in light mode and changes theme without reloading the frame', async () => {
+  it('starts with the app theme and lets the reader select Light without reloading the frame', async ({ onTestFinished }) => {
+    document.documentElement.classList.add('dark')
+    onTestFinished(() => document.documentElement.classList.remove('dark'))
     render(<ArtifactHtmlFrame html="<style>body{background:white;color:var(--foreground)}</style><p>Report</p>" title="Report" taskId="task-1" path="index.html" files={[]} readFile={readFile} />)
     await waitFor(() => expect(screen.getByTitle('Report').getAttribute('srcdoc')).toContain('<p>Report</p>'))
     const frame = screen.getByTitle('Report') as HTMLIFrameElement
-    expect(frame.getAttribute('srcdoc')).toContain(`--foreground:${HTML_RENDER_DEFAULT_THEME.light.foreground}`)
+    const selector = screen.getByRole('combobox', { name: 'Page theme' })
+    expect(selector).toHaveValue('app')
+    expect(frame.getAttribute('srcdoc')).toContain(`--foreground:${HTML_RENDER_DEFAULT_THEME.dark.foreground}`)
     const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage')
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Page theme' }), { target: { value: 'dark' } })
+    fireEvent.change(selector, { target: { value: 'light' } })
 
     expect(screen.getByTitle('Report')).toBe(frame)
-    expect(postMessage).toHaveBeenCalledWith({ type: HTML_RENDER_THEME_MESSAGE_TYPE, theme: HTML_RENDER_DEFAULT_THEME.dark }, '*')
+    expect(postMessage).toHaveBeenCalledWith({ type: HTML_RENDER_THEME_MESSAGE_TYPE, theme: HTML_RENDER_DEFAULT_THEME.light }, '*')
     postMessage.mockClear()
     fireEvent.load(frame)
-    expect(postMessage).toHaveBeenCalledWith({ type: HTML_RENDER_THEME_MESSAGE_TYPE, theme: HTML_RENDER_DEFAULT_THEME.dark }, '*')
+    expect(postMessage).toHaveBeenCalledWith({ type: HTML_RENDER_THEME_MESSAGE_TYPE, theme: HTML_RENDER_DEFAULT_THEME.light }, '*')
   })
 })
 
