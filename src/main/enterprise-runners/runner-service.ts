@@ -90,6 +90,8 @@ export interface EnterpriseRunnerServiceDeps {
   /** Ends the current remote session and clears the task's session id. */
   /** Whether a session is live or being created for the task (the choice is locked meanwhile). */
   isSessionBusy?(taskId: string): boolean
+  /** Runs `fn` under the task's session lock, like a resume or a start. */
+  runExclusive?<T>(taskId: string, fn: () => Promise<T>): Promise<T>
   restartOnRunner(taskId: string): Promise<void>
   emitState(event: RemoteTaskStateEvent): void
   openExternal?(url: string): void
@@ -135,6 +137,8 @@ export function isSafeBranchName(branch: string): boolean {
 export class EnterpriseRunnerService {
   private readonly cache = new SpacesArtifactCache()
   private readonly snapshots = new Map<string, RunnerSyncSnapshot>()
+  /** Tasks whose saved Spaces session was deleted there. */
+  private readonly gone = new Set<string>()
   private readonly states = new Map<string, RemoteTaskState>()
   /**
    * The last opened stored file that is too big to cache, in memory only, so the
@@ -202,9 +206,10 @@ export class EnterpriseRunnerService {
   // ── run on ─────────────────────────────────────────────────────────
 
   private sessionStarted(taskId: string): boolean {
-    // After an explicit Reassign the old session is over: the choice is open until the new one starts.
-    if (this.deps.store.get(runnerFreshKey(taskId))) return false
+    // A live or in-flight session always locks the choice; only then does a pending
+    // Reassign open it (the old session is over until the new one starts).
     if (this.deps.isSessionBusy?.(taskId)) return true
+    if (this.deps.store.get(runnerFreshKey(taskId))) return false
     const task = this.deps.getTask(taskId)
     return !!(task?.session_id && task.session_id.length > 0) || !!this.deps.store.get(sessionRecordKey(taskId))
   }
@@ -237,8 +242,6 @@ export class EnterpriseRunnerService {
         const rid = r.runnerId ?? (choice.kind === 'runner' ? choice.runnerId : null)
         if (rid) choice = { kind: 'runner', runnerId: rid, runnerName: choice.kind === 'runner' && choice.runnerId === rid ? choice.runnerName : rid }
       } catch { /* keep the stored choice */ }
-    } else if (locked) {
-      choice = RUN_ON_LOCAL
     }
     return { choice, locked, runnerOnly }
   }
@@ -255,6 +258,8 @@ export class EnterpriseRunnerService {
       throw new Error('This agent is not synced from Spaces, so it cannot run on a runner.')
     }
     this.deps.store.set(runOnKey(taskId), JSON.stringify(choice))
+    // Choosing again settles any pending Reassign: it must not outlive the choice it belonged to.
+    this.deps.store.delete(runnerFreshKey(taskId))
     this.deps.onRunOnChanged?.(taskId)
     return this.getTaskRunOn(taskId)
   }
@@ -267,8 +272,14 @@ export class EnterpriseRunnerService {
     return typeof pin === 'string' && pin ? pin : null
   }
 
+  /**
+   * Moves the task to a runner (it may be the current one: "New session on this
+   * runner"). The old Spaces session is ended once, the old session id stays on
+   * the task, and the next message starts a fresh session as an explicit
+   * `user_restart`. Runs under the task's session lock so it cannot overlap a resume.
+   */
   async reassign(taskId: string, runnerId: string): Promise<{ ok: boolean; error?: string }> {
-    try {
+    const run = async (): Promise<{ ok: boolean; error?: string }> => {
       if (typeof runnerId !== 'string' || !UUID.test(runnerId)) return { ok: false, error: 'Invalid runner.' }
       const runners = await this.listRunners()
       // The live session is only ended once the target is verified selectable.
@@ -276,19 +287,40 @@ export class EnterpriseRunnerService {
       const target = runners.runners.find((r) => r.id === runnerId)
       if (!target) return { ok: false, error: 'That runner is not available to you.' }
       if (!target.selectable) return { ok: false, error: target.serverReason ?? 'That runner is unavailable.' }
-      // Restart on the new runner: the transcript stays on Spaces; the next
-      // message starts a fresh session on the chosen runner. The old session id
-      // stays on the task until that session replaces it, as an explicit user_restart.
-      const old = this.remoteSessionIdOf(taskId)
-      if (old) { try { await this.deps.api.end(old) } catch { /* the stop below detaches it anyway */ } }
       await this.deps.restartOnRunner(taskId)
+      this.gone.delete(taskId)
       this.deps.store.set(runOnKey(taskId), JSON.stringify({ kind: 'runner', runnerId, runnerName: target.name }))
       this.deps.store.set(runnerFreshKey(taskId), JSON.stringify({ reason: 'user_restart', caller: 'reassign_runner', at: this.now() }))
       this.states.delete(taskId)
+      this.refresh(taskId)
       return { ok: true }
+    }
+    try {
+      return await (this.deps.runExclusive ? this.deps.runExclusive(taskId, run) : run())
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
+  }
+
+  /**
+   * Ends the saved Spaces session and forgets it, before an explicit restart creates
+   * a new one. Idempotent: nothing is left to do after a Reassign or a Stop.
+   */
+  async discardSession(taskId: string): Promise<void> {
+    const old = this.remoteSessionIdOf(taskId)
+    this.deps.store.delete(sessionRecordKey(taskId))
+    if (old) {
+      this.deps.store.delete(`enterprise-runner:rev:${old}`)
+      try { await this.deps.api.end(old) } catch { /* already gone in Spaces, or offline: nothing to keep */ }
+    }
+    this.gone.delete(taskId)
+    this.snapshots.delete(taskId)
+  }
+
+  /** The saved Spaces session no longer exists (deleted in Spaces). */
+  markSessionGone(taskId: string): void {
+    this.gone.add(taskId)
+    this.refresh(taskId)
   }
 
   // ── remote task state ──────────────────────────────────────────────
@@ -362,7 +394,7 @@ export class EnterpriseRunnerService {
     const state: RemoteTaskState = {
       taskId, serverTaskId, remoteSessionId: remoteId, runnerId, runnerName,
       harness: null,
-      sync,
+      sync: this.gone.has(taskId) && sync !== 'completed-on-spaces' ? 'session-deleted' : sync,
       lastSyncedAt: snap?.lastEventAt ?? this.states.get(taskId)?.lastSyncedAt ?? null,
       sessionStatus: snap?.session?.status ?? null,
       webUrl: remoteId ? spacesWebUrl(this.deps.getApiUrl(), `/coding-agents/${remoteId}`) : serverTaskId ? spacesWebUrl(this.deps.getApiUrl(), `/tasks/${serverTaskId}`) : null,

@@ -22,6 +22,12 @@ describe('RemoteTaskBanner', () => {
     expect(screen.queryByRole('button')).toBeNull()
     expect(screen.queryByText(/^Complete task/i)).toBeNull()
   })
+  it('a session deleted in Spaces says so and points to the desktop (no handoff claim)', () => {
+    render(<RemoteTaskBanner state={state({ sync: 'session-deleted' })} />)
+    const banner = screen.getByTestId('banner-session-deleted')
+    expect(banner.textContent).toContain('deleted in Spaces')
+    expect(banner.textContent).not.toMatch(/context|Restart/)
+  })
   it('renders offline / web-edit / paused banners', () => {
     const { rerender } = render(<RemoteTaskBanner state={state({ sync: 'runner-offline' })} />)
     expect(screen.getByTestId('banner-runner-offline')).toBeTruthy()

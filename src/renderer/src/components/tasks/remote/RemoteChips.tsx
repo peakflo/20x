@@ -62,14 +62,14 @@ export function ReassignPicker({ taskId, currentRunnerId, onDone }: { taskId: st
     <div role="menu" aria-label="Reassign to a runner" className="w-64 rounded-lg border bg-popover p-1 text-xs shadow-xl">
       {runners === null && !error && <div className="flex items-center gap-2 px-2 py-2 text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading runners…</div>}
       {error && <div className="px-2 py-2 text-red-400">{error}</div>}
-      {runners?.filter((r) => r.id !== currentRunnerId).map((r) => (
+      {runners?.map((r) => (
         <button key={r.id} type="button" role="menuitem" disabled={!r.selectable || busy !== null} onClick={() => void choose(r.id)} className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-accent disabled:opacity-50">
-          <span className="truncate">{r.name}</span>
-          <span className="shrink-0 text-[10px] text-muted-foreground">{busy === r.id ? 'Moving…' : r.selectable ? r.status : (r.serverReason ?? r.status)}</span>
+          <span className="truncate">{r.id === currentRunnerId ? `New session on ${r.name} (this runner)` : r.name}</span>
+          <span className="shrink-0 text-[10px] text-muted-foreground">{busy === r.id ? 'Starting…' : r.selectable ? r.status : (r.serverReason ?? r.status)}</span>
         </button>
       ))}
-      {runners && runners.filter((r) => r.id !== currentRunnerId).length === 0 && <div className="px-2 py-2 text-muted-foreground">No other runners available.</div>}
-      <div className="px-2 pb-1 pt-1 text-[10px] text-muted-foreground">Context is handed off to the new runner (or the task restarts there).</div>
+      {runners && runners.length === 0 && <div className="px-2 py-2 text-muted-foreground">No runners available.</div>}
+      <div className="px-2 pb-1 pt-1 text-[10px] text-muted-foreground">The task restarts on the runner you pick. The new session starts without the old conversation; the old one stays in Spaces.</div>
     </div>
   )
 }
@@ -77,6 +77,17 @@ export function ReassignPicker({ taskId, currentRunnerId, onDone }: { taskId: st
 /** Banner under the header for every non-live sync state. Renders nothing when live. */
 export function RemoteStateBanner({ taskId, state }: { taskId: string; state: RemoteTaskState }) {
   const [picking, setPicking] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
+  // "Start a new session" is a Reassign to the runner the task is already on.
+  const startNew = async (): Promise<void> => {
+    if (!state.runnerId) return
+    setStarting(true)
+    setStartError(null)
+    const res = await enterpriseRunnersApi.reassign(taskId, state.runnerId)
+    setStarting(false)
+    if (!res.ok) setStartError(res.error ?? 'Could not start a new session.')
+  }
   const openSettings = (): void => {
     useUIStore.getState().setSettingsTab(SettingsTab.ENTERPRISE)
     useUIStore.getState().openSettings()
@@ -115,6 +126,19 @@ export function RemoteStateBanner({ taskId, state }: { taskId: string; state: Re
           <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
           <span className="min-w-0 flex-1"><strong>Sync paused</strong> — enterprise session expired. Showing state from {formatSyncedAgo(state.lastSyncedAt)}.</span>
           <Button size="sm" variant="outline" onClick={openSettings}>Sign in again</Button>
+        </div>
+      )
+    case 'session-deleted':
+      return (
+        <div role="alert" data-testid="remote-banner-deleted" className={cn(base, 'border-red-500/30 bg-red-500/10')}>
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-red-400" />
+          <span className="min-w-0 flex-1"><strong>This session was deleted in Spaces</strong> — it can’t be continued. Start a new session on {state.runnerName ?? 'this runner'}, or move the task to another runner.</span>
+          <div className="relative flex shrink-0 gap-2">
+            <Button size="sm" variant="outline" disabled={!state.runnerId || starting} onClick={() => void startNew()}>{starting ? 'Starting…' : 'Start a new session'}</Button>
+            <Button size="sm" variant="outline" onClick={() => setPicking((p) => !p)}>Reassign</Button>
+            {picking && <div className="absolute right-0 top-9 z-50"><ReassignPicker taskId={taskId} currentRunnerId={state.runnerId} onDone={() => setPicking(false)} /></div>}
+          </div>
+          {startError && <span role="alert" className="basis-full text-red-400">{startError}</span>}
         </div>
       )
     case 'connecting':

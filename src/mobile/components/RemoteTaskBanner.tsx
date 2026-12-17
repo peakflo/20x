@@ -39,6 +39,11 @@ export function RemoteTaskBanner({ state, now = Date.now() }: { state: RemoteTas
           <b>Completed on Spaces</b>{state.completedBy ? ` by ${state.completedBy}` : ''}. 20x doesn’t complete synced tasks locally.
         </p>
       )}
+      {state.sync === 'session-deleted' && (
+        <p data-testid="banner-session-deleted" className="rounded-md bg-red-500/10 p-2">
+          <b>This session was deleted in Spaces.</b> Open the desktop app to start a new session or move the task to another runner.
+        </p>
+      )}
       {state.sync === 'sync-paused' && (
         <p data-testid="banner-sync-paused" className="rounded-md bg-yellow-500/10 p-2">
           <b>Sync paused</b> — enterprise session expired. Sign in again on the desktop app.

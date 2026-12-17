@@ -43,7 +43,8 @@ function runnerTask(over: { live?: boolean; marker?: boolean; sessionId?: string
     ensureServerTask: vi.fn(async () => 'srv-task'),
     service: {
       getTaskRunOn: () => ({ choice: { kind: 'runner', runnerId: 'r1', runnerName: 'studio' }, locked: true }),
-      isRunnerSession: (_t: string, id: string) => id === saved || id.startsWith('er-pending:')
+      isRunnerSession: (_t: string, id: string) => id === saved || id.startsWith('er-pending:'),
+      discardSession: vi.fn(async () => undefined)
     }
   }
   if (over.live) {
@@ -193,5 +194,24 @@ describe('runner sessions carry no local secrets, handoff or local context', () 
     expect(sent.startsWith('Work on task:')).toBe(true)
     expect(sent).not.toContain('task-management')
     expect(sent).not.toContain('Heartbeat')
+  })
+})
+
+describe('main-side guard: free text never answers a runner approval', () => {
+  it('refuses typed text, accepts the boolean alone and an offered option label', async () => {
+    const { agent, task, adapter } = runnerTask({ live: true })
+    const respondToApproval = vi.fn(async () => true)
+    Object.assign(adapter, {
+      getPendingApproval: () => ({ requestId: 'perm-1', options: [{ optionId: 'approved', name: 'Allow', kind: 'allow_once' }, { optionId: 'abort', name: 'Reject', kind: 'reject_once' }] }),
+      respondToApproval
+    })
+    void agent; void task
+    // A client that turns composer text into an approval is refused in main, whatever the client does.
+    await expect(manager.respondToPermission(REMOTE, true, 'no, do not run that', undefined, 'permission', 'perm-1')).rejects.toThrow(/Allow or Reject only/)
+    expect(respondToApproval).not.toHaveBeenCalled()
+    await manager.respondToPermission(REMOTE, false, undefined, undefined, 'permission', 'perm-1') // the approval banner
+    await manager.respondToPermission(REMOTE, false, 'Reject', undefined, 'permission', 'perm-1') // the approval card
+    expect(respondToApproval).toHaveBeenCalledTimes(2)
+    expect(respondToApproval.mock.calls.every((c: any[]) => c[1] === false)).toBe(true)
   })
 })

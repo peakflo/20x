@@ -30,6 +30,10 @@ export interface RuntimeDeps {
   emitState: (event: RemoteTaskStateEvent) => void
   /** A session is live or being created for the task. */
   isSessionBusy?: (taskId: string) => boolean
+  /** Runs a function under the task's session lock. */
+  runExclusive?: <T>(taskId: string, fn: () => Promise<T>) => Promise<T>
+  /** Ports of local services (secret broker, task API, local proxies). */
+  localServicePorts?: () => number[]
   /** Told when a task's "Run on" choice changes. */
   onRunOnChanged?: (taskId: string) => void
   /** Ends the live session of a task (agent-manager). */
@@ -89,11 +93,22 @@ export function createEnterpriseRunnerRuntime(deps: RuntimeDeps): EnterpriseRunn
       return { dir, exists: existsSync(join(dir, '.git')), repository: full }
     },
     isSessionBusy: deps.isSessionBusy,
-    // Ends the live session and forgets its record. The task keeps its old session id:
-    // the replacement is recorded when the new session starts (never cleared silently).
+    runExclusive: deps.runExclusive,
+    // Ends the live session. A session that was only detached (the app was closed) has no live
+    // adapter state, so its record is still here: end it in Spaces now, exactly once.
+    // The task keeps its old session id: the replacement is recorded when the new session starts.
     restartOnRunner: async (taskId) => {
       await deps.endTaskSession(taskId)
-      store.delete(`enterprise-runner:session:${taskId}`)
+      const raw = store.get(`enterprise-runner:session:${taskId}`)
+      if (raw) {
+        let remote: string | null = null
+        try { remote = (JSON.parse(raw) as { remoteSessionId?: string | null }).remoteSessionId ?? null } catch { /* ignore */ }
+        store.delete(`enterprise-runner:session:${taskId}`)
+        if (remote) {
+          store.delete(`enterprise-runner:rev:${remote}`)
+          try { await api.end(remote) } catch { /* already gone */ }
+        }
+      }
     },
     emitState: deps.emitState,
     onRunOnChanged: deps.onRunOnChanged,
@@ -119,8 +134,20 @@ export function createEnterpriseRunnerRuntime(deps: RuntimeDeps): EnterpriseRunn
     // Every local secret value goes into the request guard, once per runtime
     // (the guard only grows), not just the ones the current agent uses.
     localSecretValues: () => {
-      try { return db.getSecretsWithValues(db.getSecrets().map((x) => x.id)).map((x) => x.value).filter((v) => typeof v === 'string' && v.length >= 6) } catch { return [] }
+      const values: string[] = []
+      try { for (const x of db.getSecretsWithValues(db.getSecrets().map((s) => s.id))) values.push(x.value) } catch { /* no secrets table or locked */ }
+      // Local API keys live on the agent configs; the stripped session config no longer has them.
+      try {
+        for (const agent of db.getAgents()) {
+          for (const key of Object.values(((agent.config ?? {}) as { api_keys?: Record<string, unknown> }).api_keys ?? {})) {
+            if (typeof key === 'string') values.push(key)
+          }
+        }
+      } catch { /* ignore */ }
+      return values.filter((v) => typeof v === 'string' && v.length >= 6)
     },
+    localServicePorts: () => deps.localServicePorts?.() ?? [],
+    onSessionGone: (taskId) => service.markSessionGone(taskId),
     onSnapshot: (snapshot) => service.onSnapshot(snapshot)
   }
 

@@ -2639,11 +2639,12 @@ export class AgentManager extends EventEmitter {
         this.updateTaskFromLocalAgent(taskId, { session_id: adapterSessionId })
         this.sessions.set(adapterSessionId, newSession)
         this.sendToRenderer('task:updated', { taskId, updates: { session_id: adapterSessionId } })
+        // The explicit Reassign is acted on, whichever way the session started.
+        this.db.deleteSetting(AgentManager.runnerFreshKey(taskId))
         if (onRunner) {
           // No handoff ever goes to a runner, so a pending marker would only make a
-          // later resolve plan a replacement. The explicit Reassign is now acted on.
+          // later resolve plan a replacement.
           this.db.deleteSetting(contextHandoffSettingKey(taskId))
-          this.db.deleteSetting(AgentManager.runnerFreshKey(taskId))
         }
       } catch (error) {
         // A failed write or notice must not leave a candidate available for reuse.
@@ -4159,6 +4160,23 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         taskId,
         status: 'idle'
       })
+      // A runner kept working while the app was closed: show what it did since the saved rev.
+      const drainBackfill = (adapter as unknown as { drainBackfill?: (id: string) => MessagePart[] }).drainBackfill
+      if (onRunner && typeof drainBackfill === 'function') {
+        const missed = drainBackfill.call(adapter, adapterSessionId)
+        if (missed.length > 0) {
+          const session = this.sessions.get(adapterSessionId)
+          for (const part of missed) if (part.id) session?.seenPartIds.add(part.id)
+          this.sendToRenderer('agent:output-batch', {
+            sessionId: adapterSessionId,
+            taskId,
+            messages: missed.map((part) => ({
+              id: part.id, role: part.role ?? 'assistant', content: part.content || part.text || '',
+              partType: String(part.type), tool: part.tool, taskProgress: part.taskProgress, receivedAt: part.receivedAt
+            }))
+          })
+        }
+      }
       analytics()?.record('provider.session.recovered', {
         provider: getAgentProvider(agent),
         strategy: 'resume-thread',
@@ -4395,12 +4413,15 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     const agent = this.db.getAgent(agentId)
     if (!agent) throw new Error(`Agent not found: ${agentId}`)
     const live = this.findSessionByTaskId(taskId)
-    if (existingOnly || (!fresh && this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
+    // An explicit Reassign of a runner task is the user's authorization to replace its
+    // session. It is acted on before a live session is reused or a saved one resumed.
+    const reassign = fresh ? null : this.pendingRunnerFresh(taskId, agentId)
+    if (existingOnly || (!fresh && !reassign && this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
+      // A reassigned runner task must not re-attach to the session it was moved from.
+      if (reassign) return ''
       if (live?.session.agentId === agentId) return live.sessionId
       const saved = this.db.getTask(taskId)?.session_id
       if (!saved) return ''
-      // A reassigned runner task must not re-attach to the session it was moved from.
-      if (this.pendingRunnerFresh(taskId)) return ''
       const adapter = this.getAdapter(agentId, taskId)
       if (!adapter) throw new Error(`No adapter available for agent ${agentId}`)
       try { return await this.resumeAdapterSession(adapter, agentId, taskId, saved) } catch (error) {
@@ -4409,6 +4430,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         throw error
       }
     }
+    if (reassign) fresh = reassign
     if (!fresh && live && live.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
       this.recordSessionDecision(taskId, 'continue', live.sessionId, live.sessionId, 'reuse_live')
       return live.sessionId
@@ -4424,8 +4446,6 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         await this.stopSession(live.sessionId, false)
       }
     }
-    // An explicit Reassign of a runner task is the user's authorization to replace its session.
-    if (!fresh) fresh = this.pendingRunnerFresh(taskId) ?? undefined
     const adapter = this.getAdapter(agentId, taskId)
     if (!adapter) throw new Error(`No adapter available for agent ${agentId}`)
     const saved = this.db.getTask(taskId)?.session_id
@@ -4442,6 +4462,11 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           }
           throw new Error('Resume did not return a session; saved session preserved')
         } catch (error) {
+          const gone = this.runnerGoneError(taskId, agentId, error)
+          if (gone) {
+            this.recordSessionDecision(taskId, 'resume', saved, saved, 'preserved_error', 'thread_missing')
+            throw gone
+          }
           const kind = sessionErrorClass(error)
           if (kind === 'thread_missing' || kind === 'thread_incompatible') {
             fresh = { reason: kind, caller: 'resume' }
@@ -4456,6 +4481,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       }
     }
     if (live && this.sessions.has(live.sessionId)) await this.stopSession(live.sessionId, false)
+    // An explicit restart or Reassign on a runner ends the saved Spaces session and
+    // forgets its record, so the new session cannot reuse a dead or old one.
+    if (fresh && this.runsOnRunner(agentId, taskId)) await this.enterpriseRunnerRuntime?.service.discardSession(taskId)
     workspaceDir ||= await this.setupWorktreeIfNeeded(taskId)
     return this.startAdapterSession(adapter, agentId, taskId, workspaceDir, skipInitialPrompt, fresh)
   }
@@ -5062,6 +5090,11 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     this.assertLocalHelpAllowed(taskId)
     if (!this.db.getAgent(agentId)) throw new Error(`Agent not found: ${agentId}`)
     return this.withTaskSessionLock(taskId, async () => {
+      // A reassigned runner task does not re-attach to the session it was moved from.
+      if (this.pendingRunnerFresh(taskId, agentId)) {
+        this.sessionResumeFailures.set(taskId, 'This task was moved to another runner. Send a message to start the new session.')
+        return ''
+      }
       const live = this.findSessionByTaskId(taskId)
       if (live?.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
         this.sessionResumeFailures.delete(taskId)
@@ -5076,6 +5109,11 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         else this.sessionResumeFailures.set(taskId, 'The assigned agent cannot use the saved conversation. Use Restart to start a new session with prior context.')
         return id
       } catch (error) {
+        const gone = this.runnerGoneError(taskId, agentId, error)
+        if (gone) {
+          this.recordSessionDecision(taskId, 'attach', saved, saved, 'preserved_error', 'thread_missing')
+          throw gone
+        }
         this.recordSessionDecision(taskId, 'attach', saved, saved, 'preserved_error', sessionErrorClass(error))
         if (isSessionGoneMessage(error instanceof Error ? error.message : error)) {
           const reason = sessionErrorClass(error) === 'thread_missing' ? 'The saved conversation is missing.' : 'The agent cannot use the saved conversation.'
@@ -6023,6 +6061,15 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     })
 
     const adapter = this.getAdapter(session.agentId, session.taskId)
+
+    // A runner approval is answered by Allow / Reject only, never by free text: a
+    // message must be one of the options the runner offered. (Clients send the boolean
+    // alone, or the option's label.) Questions still take typed answers.
+    if (this.runsOnRunner(session.agentId, session.taskId) && responseType !== 'question' && message && message.trim()) {
+      const pending = (adapter as unknown as { getPendingApproval?: (id: string) => { options: Array<{ name: string }> } | null })?.getPendingApproval?.(sessionId)
+      const labels = (pending?.options ?? [{ name: 'Allow' }, { name: 'Reject' }]).map((o) => o.name.trim().toLowerCase())
+      if (!labels.includes(message.trim().toLowerCase())) throw new Error('A runner approval is answered with Allow or Reject only.')
+    }
 
     const approvalAdapter = adapter && 'respondToApproval' in adapter
       && typeof (adapter as unknown as AcpAgentAdapter).respondToApproval === 'function'
@@ -7382,18 +7429,29 @@ Important:
     }
   }
 
-  /**
-   * Plans a resume of the task's backend session on `agentId`. With no handoff
-   * marker the session belongs to the current agent, so it is resumed natively.
-   * With a marker, the agent changed since the session last ran: the same harness
-   * under a shareable instance resumes natively, anything else continues by handoff.
-   */
   /** Setting written by the runner service when the user reassigns a runner task. */
   private static runnerFreshKey(taskId: string): string { return `enterprise-runner:fresh:${taskId}` }
 
-  /** The user's explicit "Reassign" of a runner task, if it has not been acted on yet. */
-  private pendingRunnerFresh(taskId: string): FreshSessionIntent | null {
-    return this.db.getSetting(AgentManager.runnerFreshKey(taskId)) ? { reason: 'user_restart', caller: 'reassign_runner' } : null
+  /**
+   * The user's explicit "Reassign" of a runner task, if it has not been acted on
+   * yet. It only ever applies to a task that runs on a runner: on any other task
+   * it is stale (the user went back to This Mac or changed the agent) and is dropped,
+   * so it can never replace a local session.
+   */
+  private pendingRunnerFresh(taskId: string, agentId: string): FreshSessionIntent | null {
+    const key = AgentManager.runnerFreshKey(taskId)
+    if (!this.db.getSetting(key)) return null
+    if (this.runsOnRunner(agentId, taskId)) return { reason: 'user_restart', caller: 'reassign_runner' }
+    this.db.deleteSetting(key)
+    return null
+  }
+
+  /** A runner session that was deleted in Spaces is not a recoverable thread: say so plainly. */
+  private runnerGoneError(taskId: string, agentId: string, error: unknown): Error | null {
+    if (!(error instanceof Error) || error.name !== 'RunnerSessionGoneError' || !this.runsOnRunner(agentId, taskId)) return null
+    const message = 'This session was deleted in Spaces. Start a new session, or reassign the task to another runner.'
+    this.sessionResumeFailures.set(taskId, message)
+    return new Error(message)
   }
 
   /** True when this task's running state lives on a runner (a session in flight or a live one). */
@@ -7401,6 +7459,17 @@ Important:
     return !!this.findSessionByTaskId(taskId) || this.taskSessionOperations.has(taskId)
   }
 
+  /** Runs `operation` under the task's session lock, like a resume or a start would. */
+  runExclusive<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
+    return this.withTaskSessionLock(taskId, operation)
+  }
+
+  /**
+   * Plans a resume of the task's backend session on `agentId`. With no handoff
+   * marker the session belongs to the current agent, so it is resumed natively.
+   * With a marker, the agent changed since the session last ran: the same harness
+   * under a shareable instance resumes natively, anything else continues by handoff.
+   */
   private planResume(taskId: string, agentId: string, sessionId: string): ContinuationPlan {
     // A runner session is never replaced by a plan: it resumes from Spaces, or the
     // user restarts it. (No handoff is ever sent to a runner, so a marker cannot apply.)
@@ -7622,6 +7691,8 @@ Important:
    */
   async handleTaskAgentChanged(taskId: string): Promise<void> {
     this.promptSuggestions.clearTask(taskId)
+    // A pending Reassign belonged to the previous agent.
+    this.db.deleteSetting(AgentManager.runnerFreshKey(taskId))
     await this.stopByTaskId(taskId)
   }
 

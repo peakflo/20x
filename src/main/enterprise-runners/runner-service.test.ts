@@ -193,16 +193,15 @@ describe('Spaces artifacts: cache, offline and read-only', () => {
 })
 
 describe('Run on: routing inputs and validation', () => {
-  it('Reassign ends the old Spaces session, records the explicit restart and opens the choice, without clearing the task session', async () => {
+  it('Reassign restarts the session, records the explicit restart and opens the choice, without clearing the task session', async () => {
     const { d, data, api, tasks } = deps()
-    ;(api as unknown as { end: ReturnType<typeof vi.fn> }).end = vi.fn(async () => undefined)
     ;(api.listRunnersRaw as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: R2, name: 'build-box', selectable: true, personal: true, canSelect: true }])
     tasks.get('t1')!.session_id = 's-old'
     data.set(sessionRecordKey('t1'), JSON.stringify({ remoteSessionId: 's-old', runnerId: R1 }))
     const svc = new EnterpriseRunnerService(d)
     expect(svc.getTaskRunOn('t1').locked).toBe(true)
     expect(await svc.reassign('t1', R2)).toEqual({ ok: true })
-    expect((api as unknown as { end: ReturnType<typeof vi.fn> }).end).toHaveBeenCalledWith('s-old')
+    expect(d.restartOnRunner).toHaveBeenCalledWith('t1') // ends the session once (the runtime does it)
     expect(JSON.parse(data.get('enterprise-runner:fresh:t1')!)).toMatchObject({ reason: 'user_restart', caller: 'reassign_runner' })
     expect(tasks.get('t1')!.session_id).toBe('s-old') // the replacement is recorded when the new session starts
     expect(svc.getTaskRunOn('t1')).toMatchObject({ locked: false, choice: { kind: 'runner', runnerId: R2 } })
@@ -227,6 +226,33 @@ describe('Run on: routing inputs and validation', () => {
     busy = true
     expect(svc.getTaskRunOn('t1').locked).toBe(true)
     expect(() => svc.setTaskRunOn('t1', { kind: 'local' })).toThrow(/locked/)
+  })
+
+  it('a live or in-flight session locks the choice even while a Reassign is pending', () => {
+    let busy = false
+    const { d, data } = deps({ isSessionBusy: () => busy })
+    data.set('enterprise-runner:fresh:t1', '{}')
+    const svc = new EnterpriseRunnerService(d)
+    expect(svc.getTaskRunOn('t1').locked).toBe(false) // pending Reassign, nothing running: open
+    busy = true
+    expect(svc.getTaskRunOn('t1').locked).toBe(true) // busy wins over the marker
+    expect(() => svc.setTaskRunOn('t1', { kind: 'local' })).toThrow(/locked/)
+  })
+
+  it('choosing again settles a pending Reassign', () => {
+    const { d, data } = deps()
+    data.set('enterprise-runner:fresh:t1', '{}')
+    new EnterpriseRunnerService(d).setTaskRunOn('t1', { kind: 'local' })
+    expect(data.get('enterprise-runner:fresh:t1')).toBeUndefined()
+  })
+
+  it('Reassign runs under the task session lock, so it cannot overlap a resume', async () => {
+    const order: string[] = []
+    const runExclusive = async <T,>(_t: string, fn: () => Promise<T>): Promise<T> => { order.push('lock'); const r = await fn(); order.push('unlock'); return r }
+    const { d, api } = deps({ runExclusive, restartOnRunner: vi.fn(async () => { order.push('restart') }) })
+    ;(api.listRunnersRaw as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: R2, name: 'build-box', selectable: true, personal: true, canSelect: true }])
+    expect(await new EnterpriseRunnerService(d).reassign('t1', R2)).toEqual({ ok: true })
+    expect(order).toEqual(['lock', 'restart', 'unlock'])
   })
 
   it('announces a "Run on" change, so a local prompt suggestion can be dropped', () => {
@@ -260,9 +286,11 @@ describe('Run on: routing inputs and validation', () => {
     svc.setTaskRunOn('t1', { kind: 'runner', runnerId: R1, runnerName: 'studio-mac' })
     data.set(sessionRecordKey('t1'), JSON.stringify({ remoteSessionId: 's1', runnerId: R2 }))
     expect(svc.getTaskRunOn('t1')).toMatchObject({ locked: true, choice: { kind: 'runner', runnerId: R2 } })
+    // Routing follows the stored choice, even while a session is being created (no record yet).
     data.delete(sessionRecordKey('t1'))
-    tasks.get('t1')!.session_id = 'local-session'
-    expect(svc.getTaskRunOn('t1')).toMatchObject({ locked: true, choice: { kind: 'local' } })
+    tasks.get('t1')!.session_id = 'pending-session'
+    expect(svc.getTaskRunOn('t1')).toMatchObject({ locked: true, choice: { kind: 'runner', runnerId: R1 } })
+
   })
 
   it('does not end the live session unless the target runner was verified selectable', async () => {

@@ -90,8 +90,12 @@ export interface EnterpriseRunnerHost {
   currentUserId(): string | null
   /** False once the user signed out or access was revoked: the stream stops until sign-in. */
   isSignedIn?(): boolean
-  /** Values of the user's local secrets, loaded into the request guard. */
+  /** Values of the user's local secrets (and local API keys), loaded into the request guard. */
   localSecretValues?(): string[]
+  /** Ports of local services (secret broker, task API, local proxies): their URLs never reach a runner. */
+  localServicePorts?(): number[]
+  /** The saved Spaces session no longer exists there (deleted in Spaces). */
+  onSessionGone?(taskId: string): void
   /** Called whenever the sync snapshot changes (connection, status, parts). */
   onSnapshot?(snapshot: RunnerSyncSnapshot): void
   /** Test seams. */
@@ -212,15 +216,7 @@ export class EnterpriseRunnerAdapter implements CodingAgentAdapter {
     const existing = [...this.sessions.values()].find((s) => s.taskId === config.taskId && !s.closed)
     if (existing) return existing.localId
 
-    // Local secrets stay local: remember them only so the request guard can
-    // refuse a body that would contain one.
-    this.host.api.setKnownSecrets([
-      ...(this.host.localSecretValues?.() ?? []),
-      ...Object.values(config.secretEnvVars ?? {}),
-      ...Object.values(config.apiKeys ?? {}).filter((v): v is string => typeof v === 'string'),
-      ...(config.secretSessionToken ? [config.secretSessionToken] : [])
-    ])
-    this.host.api.setLocalServicePorts?.(localServicePorts(config))
+    this.applyGuards(config)
     const serverTaskId = await this.host.ensureServerTask(config.taskId)
     const clientRequestId = record?.clientRequestId ?? `20x:${config.taskId}:${randomUUID()}`
     const remoteId = record?.remoteSessionId ?? null
@@ -267,8 +263,32 @@ export class EnterpriseRunnerAdapter implements CodingAgentAdapter {
     }
   }
 
+  /**
+   * Local secrets stay local: remember them only so the request guard can refuse a
+   * body that would contain one. Applied on every entry point (create, resume, send),
+   * so a session resumed after a restart is guarded like a new one. The values come
+   * from the host (every stored secret and API key), not just the stripped config.
+   */
+  private applyGuards(config: SessionConfig): void {
+    this.host.api.setKnownSecrets([
+      ...(this.host.localSecretValues?.() ?? []),
+      ...Object.values(config.secretEnvVars ?? {}),
+      ...Object.values(config.apiKeys ?? {}).filter((v): v is string => typeof v === 'string'),
+      ...(config.secretSessionToken ? [config.secretSessionToken] : [])
+    ])
+    this.host.api.setLocalServicePorts?.([...new Set([...(this.host.localServicePorts?.() ?? []), ...localServicePorts(config)])])
+  }
+
+  /** Parts that arrived while the app was closed, to be shown once after a resume. */
+  drainBackfill(sessionId: string): MessagePart[] {
+    const state = this.lookup(sessionId)
+    return state ? state.buffer.splice(0) : []
+  }
+
   async resumeSession(sessionId: string, config: SessionConfig): Promise<SessionMessage[]> {
+    this.applyGuards(config)
     let state = this.lookup(sessionId)
+    const isNew = !state
     if (!state) {
       // Keep what the durable record knows (idempotency key, attach state, runner).
       let record: { clientRequestId?: string; remoteSessionId?: string | null; runnerId?: string | null; attached?: boolean } | null = null
@@ -278,31 +298,42 @@ export class EnterpriseRunnerAdapter implements CodingAgentAdapter {
       state.runnerId = record?.runnerId ?? this.host.getRunnerId(config.taskId, config.agentId)
       state.attached = record?.attached ?? false
       try { state.serverTaskId = await this.host.ensureServerTask(config.taskId) } catch { state.serverTaskId = null }
-      this.register(state)
-      if (state.remoteId) this.aliases.set(state.remoteId, state)
     }
     // The task was saved before the Spaces session existed (quit between create and the
     // first message): nothing to read yet, and nothing to replace. The first message starts it.
     if (!state.remoteId) {
+      if (isNew) this.register(state)
       this.persistRecord(state)
       return []
     }
+    const savedRev = Number(this.host.store.get(this.revKey(state.remoteId)) ?? 0) || 0
     let page: WireTranscriptPage
     try {
       page = await this.host.api.transcript(state.remoteId)
     } catch (error) {
+      // Nothing is registered for a session that cannot be read: a later create must not
+      // be handed this dead one.
       if (error instanceof RunnerHttpError && error.kind === 'not-found') {
+        this.host.onSessionGone?.(config.taskId)
         // Never classed as a missing thread, so nothing replaces it automatically.
-        throw new Error('This runner session is no longer available in Spaces.')
+        throw Object.assign(new Error('This runner session is no longer available in Spaces.'), { name: 'RunnerSessionGoneError' })
       }
       throw error
     }
-    if (this.applyPage(state, page, { emit: false })) await this.catchUp(state)
+    if (isNew) this.register(state)
+    // Everything the 20x transcript already has is returned as history. What was added while the
+    // app was closed (parts after the saved rev) is buffered and shown once after the resume.
+    const ordered = [...page.parts].sort((a, b) => a.seq - b.seq || a.rev - b.rev)
+    for (const part of ordered) this.upsert(state, part, savedRev > 0 && part.rev > savedRev)
+    if (page.session) state.session = page.session
+    if (!page.truncated) this.bumpRev(state, page.maxRev)
+    else await this.catchUp(state)
+    this.publish(state)
     this.persistRecord(state)
     // A crash between "session created" and "linked to the task": finish the link.
     if (!state.attached) void this.retryAttach(state)
     void this.startStream(state)
-    return this.messagesFromState(state)
+    return this.messagesFromState(state, savedRev > 0 ? savedRev : undefined)
   }
 
   // ── commands ───────────────────────────────────────────────────────
@@ -310,6 +341,7 @@ export class EnterpriseRunnerAdapter implements CodingAgentAdapter {
   async sendPrompt(sessionId: string, parts: MessagePart[], config: SessionConfig): Promise<void> {
     const state = this.lookup(sessionId)
     if (!state) throw new Error(`Session not found: ${sessionId}`)
+    this.applyGuards(config)
     const content = partsText(parts)
     if (!content.trim()) return
     this.emitMcpNote(state, config)
@@ -550,8 +582,9 @@ export class EnterpriseRunnerAdapter implements CodingAgentAdapter {
     return this.messagesFromState(scratch)
   }
 
-  private messagesFromState(state: SessionState): SessionMessage[] {
+  private messagesFromState(state: SessionState, maxRev?: number): SessionMessage[] {
     return [...state.parts.values()]
+      .filter((p) => maxRev === undefined || p.rev <= maxRev)
       .sort((a, b) => a.seq - b.seq)
       .map((p) => ({
         id: p.partId,
@@ -684,6 +717,7 @@ export class EnterpriseRunnerAdapter implements CodingAgentAdapter {
             return
           }
           if (error instanceof RunnerHttpError && (error.kind === 'forbidden' || error.kind === 'not-found')) {
+            if (error.kind === 'not-found') this.host.onSessionGone?.(state.taskId)
             state.session = state.session ? { ...state.session, status: 'failed' } : state.session
             state.connected = false
             this.publish(state)

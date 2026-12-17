@@ -34,6 +34,28 @@ describe('RemoteStateBanner', () => {
     await waitFor(() => expect(api.reassign).toHaveBeenCalledWith('task-1', 'r2'))
   })
 
+  it('session deleted in Spaces: a runner-specific banner with Start a new session and Reassign', async () => {
+    render(<RemoteStateBanner taskId="task-1" state={makeRemote({ sync: 'session-deleted', runnerId: 'r1', runnerName: 'studio-mac' })} />)
+    const banner = screen.getByTestId('remote-banner-deleted')
+    expect(banner.textContent).toContain('This session was deleted in Spaces')
+    expect(banner.textContent).not.toMatch(/prior context|Restart/) // runners get no handoff; Restart is not the way out
+    // Start a new session = a Reassign to the runner the task is already on.
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new session' }))
+    await waitFor(() => expect(api.reassign).toHaveBeenCalledWith('task-1', 'r1'))
+  })
+
+  it('session deleted: Reassign offers every runner including the current one, without a handoff claim', async () => {
+    api.listRunners.mockResolvedValue({ ok: true, fetchedAt: 1, runners: [
+      { id: 'r1', name: 'studio-mac', kind: 'mine', status: 'online', harnesses: [], activeSessionCount: 0, lastSeenAt: null, version: null, selectable: true, serverReason: null },
+      { id: 'r2', name: 'build-box-01', kind: 'mine', status: 'online', harnesses: [], activeSessionCount: 0, lastSeenAt: null, version: null, selectable: true, serverReason: null }
+    ] })
+    render(<RemoteStateBanner taskId="task-1" state={makeRemote({ sync: 'session-deleted', runnerId: 'r1', runnerName: 'studio-mac' })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Reassign' }))
+    expect(await screen.findByRole('menuitem', { name: /New session on studio-mac \(this runner\)/ })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /build-box-01/ })).toBeTruthy()
+    expect(screen.queryByText(/handed off/i)).toBeNull()
+  })
+
   it('edited on web: both messages are sent', () => {
     render(<RemoteStateBanner taskId="task-1" state={makeRemote({ sync: 'edited-on-web', editedOnWebBy: 'Priya A.' })} />)
     expect(screen.getByText(/Priya A\./)).toBeTruthy()

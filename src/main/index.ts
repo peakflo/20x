@@ -41,8 +41,8 @@ import { WORKSPACES_DIR, listWorkspaceDirs } from './workspace-paths'
 import { EnterpriseHeartbeat } from './enterprise-heartbeat'
 import { EnterpriseStateSync } from './enterprise-state-sync'
 import { UI_COMMAND_CHANNEL } from '../shared/ui-commands'
-import { handleRoute, setTaskApiAgentController, setTaskApiNotifier, setTaskApiUiCommandSender, setTaskApiUiState, setTaskAutomationTrigger, setTranscriptProvider, stopTaskApiServer } from './task-api-server'
-import { startSecretBroker, stopSecretBroker, writeSecretShellWrapper } from './secret-broker'
+import { getTaskApiPort, handleRoute, setTaskApiAgentController, setTaskApiNotifier, setTaskApiUiCommandSender, setTaskApiUiState, setTaskAutomationTrigger, setTranscriptProvider, stopTaskApiServer } from './task-api-server'
+import { getSecretBrokerPort, startSecretBroker, stopSecretBroker, writeSecretShellWrapper } from './secret-broker'
 import { startMcpAuthProxy, stopMcpAuthProxy } from './mcp-auth-proxy'
 import { startMobileApiServer, stopMobileApiServer, broadcastToMobileClients, setMobileApiNotifier, setMobileApiTaskAutomationTrigger, broadcastRemoteState, setMobileRemoteStateProvider } from './mobile-api-server'
 import { createEnterpriseRunnerRuntime, type EnterpriseRunnerRuntime } from './enterprise-runners/runner-runtime'
@@ -1103,6 +1103,8 @@ app.whenReady().then(async () => {
         broadcastRemoteState(event)
       },
       isSessionBusy: (taskId) => agentManager!.isTaskSessionBusy(taskId),
+      runExclusive: (taskId, fn) => agentManager!.runExclusive(taskId, fn),
+      localServicePorts: () => [getSecretBrokerPort(), getTaskApiPort()].filter((p): p is number => typeof p === 'number' && p > 0),
       onRunOnChanged: (taskId) => agentManager!.clearPromptSuggestion(taskId),
       endTaskSession: async (taskId) => { await agentManager!.stopByTaskId(taskId) },
       userDataDir: app.getPath('userData')

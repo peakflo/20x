@@ -1027,6 +1027,7 @@ export type RemoteSyncState =
   | 'edited-on-web'
   | 'completed-on-spaces'
   | 'sync-paused'
+  | 'session-deleted'
   | 'connecting'
 
 export interface RemoteBranchInfo {
@@ -1072,6 +1073,7 @@ export function remoteSyncLabel(state: RemoteSyncState): string {
     case 'edited-on-web': return 'Edited on web'
     case 'completed-on-spaces': return 'Completed on Spaces'
     case 'sync-paused': return 'Sync paused'
+    case 'session-deleted': return 'Session deleted in Spaces'
     case 'connecting': return 'Connecting…'
   }
 }
