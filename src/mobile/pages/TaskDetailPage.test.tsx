@@ -19,6 +19,8 @@ vi.mock('../api/client', async (importOriginal) => {
     ...actual,
     api: {
       ...actual.api,
+      artifacts: { ...actual.api.artifacts, list: vi.fn().mockResolvedValue([]) },
+      harnessInstances: { ...actual.api.harnessInstances, list: vi.fn().mockResolvedValue([]) },
       tasks: {
         ...actual.api.tasks,
         complete: completeMock
@@ -89,6 +91,16 @@ afterEach(() => {
 })
 
 describe('TaskDetailPage', () => {
+  it('opens the agent menu outside the header blur and aligns it with the right edge', () => {
+    const task = makeTask()
+    useTaskStore.setState({ tasks: [task], isLoading: false })
+    const view = render(<TaskDetailPage taskId={task.id} onNavigate={mockNavigate} />)
+    fireEvent.click(view.getByRole('button', { name: 'Change agent' }))
+    const menu = view.getByRole('menu', { name: 'Agent' })
+    expect(menu.classList.contains('right-0')).toBe(true)
+    expect(menu.closest('.glass-task-detail-bar')).toBeNull()
+  })
+
   it('stops a learning session when the task completes', async () => {
     const task = makeTask({agent_id: 'agent-1', session_id: 'learning-session', status: 'agent_learning'})
     const stop = vi.spyOn(api.sessions, 'stop').mockResolvedValue({success: true})

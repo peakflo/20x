@@ -28,6 +28,8 @@ export interface RuntimeDeps {
   auth: EnterpriseAuth
   getSyncManager: () => SyncManager | undefined
   emitState: (event: RemoteTaskStateEvent) => void
+  /** A session is live or being created for the task. */
+  isSessionBusy?: (taskId: string) => boolean
   /** Told when a task's "Run on" choice changes. */
   onRunOnChanged?: (taskId: string) => void
   /** Ends the live session of a task (agent-manager). */
@@ -86,10 +88,12 @@ export function createEnterpriseRunnerRuntime(deps: RuntimeDeps): EnterpriseRunn
       const dir = join(db.getWorkspaceDir(id), full.split('/')[1])
       return { dir, exists: existsSync(join(dir, '.git')), repository: full }
     },
+    isSessionBusy: deps.isSessionBusy,
+    // Ends the live session and forgets its record. The task keeps its old session id:
+    // the replacement is recorded when the new session starts (never cleared silently).
     restartOnRunner: async (taskId) => {
       await deps.endTaskSession(taskId)
       store.delete(`enterprise-runner:session:${taskId}`)
-      db.updateTask(taskId, { session_id: null })
     },
     emitState: deps.emitState,
     onRunOnChanged: deps.onRunOnChanged,

@@ -50,6 +50,8 @@ const execFileAsync = promisify(execFile)
 /** Settings key helpers shared with agent-manager. */
 export const runOnKey = (taskId: string): string => `enterprise-runner:runon:${taskId}`
 export const sessionRecordKey = (taskId: string): string => `enterprise-runner:session:${taskId}`
+/** Set by Reassign: the user's explicit authorization to replace the task's runner session. */
+export const runnerFreshKey = (taskId: string): string => `enterprise-runner:fresh:${taskId}`
 
 export interface ServiceTask {
   id: string
@@ -86,6 +88,8 @@ export interface EnterpriseRunnerServiceDeps {
   /** The task's "Run on" choice changed (local ↔ runner). */
   onRunOnChanged?(taskId: string): void
   /** Ends the current remote session and clears the task's session id. */
+  /** Whether a session is live or being created for the task (the choice is locked meanwhile). */
+  isSessionBusy?(taskId: string): boolean
   restartOnRunner(taskId: string): Promise<void>
   emitState(event: RemoteTaskStateEvent): void
   openExternal?(url: string): void
@@ -198,8 +202,21 @@ export class EnterpriseRunnerService {
   // ── run on ─────────────────────────────────────────────────────────
 
   private sessionStarted(taskId: string): boolean {
+    // After an explicit Reassign the old session is over: the choice is open until the new one starts.
+    if (this.deps.store.get(runnerFreshKey(taskId))) return false
+    if (this.deps.isSessionBusy?.(taskId)) return true
     const task = this.deps.getTask(taskId)
     return !!(task?.session_id && task.session_id.length > 0) || !!this.deps.store.get(sessionRecordKey(taskId))
+  }
+
+  /** Whether `sessionId` is the Spaces session (or its not-yet-created placeholder) recorded for the task. */
+  isRunnerSession(taskId: string, sessionId: string): boolean {
+    const raw = this.deps.store.get(sessionRecordKey(taskId))
+    if (!raw) return false
+    try {
+      const r = JSON.parse(raw) as { remoteSessionId?: string | null }
+      return r.remoteSessionId === sessionId || (!r.remoteSessionId && sessionId.startsWith('er-pending:'))
+    } catch { return false }
   }
 
   getTaskRunOn(taskId: string): TaskRunOn {
@@ -260,9 +277,13 @@ export class EnterpriseRunnerService {
       if (!target) return { ok: false, error: 'That runner is not available to you.' }
       if (!target.selectable) return { ok: false, error: target.serverReason ?? 'That runner is unavailable.' }
       // Restart on the new runner: the transcript stays on Spaces; the next
-      // message starts a fresh session on the chosen runner.
+      // message starts a fresh session on the chosen runner. The old session id
+      // stays on the task until that session replaces it, as an explicit user_restart.
+      const old = this.remoteSessionIdOf(taskId)
+      if (old) { try { await this.deps.api.end(old) } catch { /* the stop below detaches it anyway */ } }
       await this.deps.restartOnRunner(taskId)
       this.deps.store.set(runOnKey(taskId), JSON.stringify({ kind: 'runner', runnerId, runnerName: target.name }))
+      this.deps.store.set(runnerFreshKey(taskId), JSON.stringify({ reason: 'user_restart', caller: 'reassign_runner', at: this.now() }))
       this.states.delete(taskId)
       return { ok: true }
     } catch (error) {

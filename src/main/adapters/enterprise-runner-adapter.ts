@@ -270,15 +270,37 @@ export class EnterpriseRunnerAdapter implements CodingAgentAdapter {
   async resumeSession(sessionId: string, config: SessionConfig): Promise<SessionMessage[]> {
     let state = this.lookup(sessionId)
     if (!state) {
-      state = this.newState(sessionId, config, `20x:${config.taskId}:resume`, sessionId)
-      state.serverTaskId = null
-      state.runnerId = this.host.getRunnerId(config.taskId, config.agentId)
+      // Keep what the durable record knows (idempotency key, attach state, runner).
+      let record: { clientRequestId?: string; remoteSessionId?: string | null; runnerId?: string | null; attached?: boolean } | null = null
+      try { record = JSON.parse(this.host.store.get(this.sessionKey(config.taskId)) ?? 'null') } catch { record = null }
+      const pending = sessionId.startsWith('er-pending:')
+      state = this.newState(sessionId, config, record?.clientRequestId ?? (pending ? sessionId.slice('er-pending:'.length) : `20x:${config.taskId}:${randomUUID()}`), pending ? (record?.remoteSessionId ?? null) : sessionId)
+      state.runnerId = record?.runnerId ?? this.host.getRunnerId(config.taskId, config.agentId)
+      state.attached = record?.attached ?? false
+      try { state.serverTaskId = await this.host.ensureServerTask(config.taskId) } catch { state.serverTaskId = null }
       this.register(state)
+      if (state.remoteId) this.aliases.set(state.remoteId, state)
     }
-    const page = await this.host.api.transcript(state.remoteId ?? sessionId)
-    state.remoteId = state.remoteId ?? sessionId
+    // The task was saved before the Spaces session existed (quit between create and the
+    // first message): nothing to read yet, and nothing to replace. The first message starts it.
+    if (!state.remoteId) {
+      this.persistRecord(state)
+      return []
+    }
+    let page: WireTranscriptPage
+    try {
+      page = await this.host.api.transcript(state.remoteId)
+    } catch (error) {
+      if (error instanceof RunnerHttpError && error.kind === 'not-found') {
+        // Never classed as a missing thread, so nothing replaces it automatically.
+        throw new Error('This runner session is no longer available in Spaces.')
+      }
+      throw error
+    }
     if (this.applyPage(state, page, { emit: false })) await this.catchUp(state)
     this.persistRecord(state)
+    // A crash between "session created" and "linked to the task": finish the link.
+    if (!state.attached) void this.retryAttach(state)
     void this.startStream(state)
     return this.messagesFromState(state)
   }

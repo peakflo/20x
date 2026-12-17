@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../renderer/src/components/agents/PromptSuggestionCard.tsx";
 
 /* ══════════════════════════════════════════════════════════════════════════
    20x Mobile — shares the "Aperture" design system with the desktop app.
@@ -191,7 +192,7 @@
 .glass-action:disabled { opacity: .55; cursor: not-allowed; }
 .glass-send { background: var(--primary); color: #061b2c; border-color: rgba(255, 255, 255, .42); }
 .glass-send:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 85%, white); }
-.glass-send:disabled { background: var(--glass-control); color: var(--muted-foreground); opacity: .72; }
+.glass-send:disabled { background: var(--glass-popover); color: var(--glass-placeholder); border-color: var(--glass-outline); opacity: 1; }
 .glass-panel .glass-control, .glass-panel .glass-action { background: var(--glass-inset); border-color: var(--glass-outline); box-shadow: none; }
 .glass-panel .glass-composer::before { background: var(--glass-inset); box-shadow: none; }
 .glass-panel .glass-popover { background: var(--glass-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -200,6 +201,7 @@
 .glass-solid-mode .glass-filter-active { background: color-mix(in srgb, var(--primary) 18%, var(--glass-solid)); }
 .glass-solid-mode .glass-send:not(:disabled) { background: var(--primary); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-send:disabled { background: var(--glass-solid); }
   .glass-task-detail-bar, .glass-panel, .glass-popover, .glass-control, .glass-action, .glass-filter-block, .glass-filter-rail, .glass-attachment-chip, .glass-todo-summary, .glass-surface { background-color: var(--glass-solid); box-shadow: none; }
   .glass-composer::before { background: var(--glass-solid); box-shadow: none; }
   .glass-filter-active { background: color-mix(in srgb, var(--primary) 18%, var(--glass-solid)); }

@@ -67,9 +67,15 @@ function makeAgent(codingAgent?: CodingAgentType): Agent {
 afterEach(cleanup)
 
 describe('TaskHeaderBar', () => {
-  it('floats a diffused header over the transcript', () => {
+  it('keeps the floating header blur behind the menu so both can blur the transcript', () => {
     const { container } = render(<TaskHeaderBar {...requiredProps} task={makeTask()} floating />)
-    expect(container.querySelector('header')).toHaveClass('glass-bar', 'glass-task-detail-bar', '-mb-12', 'pointer-events-none')
+    const header = container.querySelector('header')!
+    expect(header).toHaveClass('glass-bar', '-mb-12', 'pointer-events-none')
+    expect(header.querySelector(':scope > .glass-task-detail-bar')).toHaveClass('absolute', 'inset-0', '-z-10')
+    fireEvent.click(screen.getByRole('button', { name: 'Task actions' }))
+    const menu = screen.getByRole('button', { name: 'Edit task' }).closest('.glass-popover')
+    expect(menu).toBeInTheDocument()
+    expect(menu?.closest('.glass-task-detail-bar')).toBeNull()
   })
 
   it('keeps transcript search and stop in the single task header', () => {

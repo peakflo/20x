@@ -193,6 +193,42 @@ describe('Spaces artifacts: cache, offline and read-only', () => {
 })
 
 describe('Run on: routing inputs and validation', () => {
+  it('Reassign ends the old Spaces session, records the explicit restart and opens the choice, without clearing the task session', async () => {
+    const { d, data, api, tasks } = deps()
+    ;(api as unknown as { end: ReturnType<typeof vi.fn> }).end = vi.fn(async () => undefined)
+    ;(api.listRunnersRaw as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: R2, name: 'build-box', selectable: true, personal: true, canSelect: true }])
+    tasks.get('t1')!.session_id = 's-old'
+    data.set(sessionRecordKey('t1'), JSON.stringify({ remoteSessionId: 's-old', runnerId: R1 }))
+    const svc = new EnterpriseRunnerService(d)
+    expect(svc.getTaskRunOn('t1').locked).toBe(true)
+    expect(await svc.reassign('t1', R2)).toEqual({ ok: true })
+    expect((api as unknown as { end: ReturnType<typeof vi.fn> }).end).toHaveBeenCalledWith('s-old')
+    expect(JSON.parse(data.get('enterprise-runner:fresh:t1')!)).toMatchObject({ reason: 'user_restart', caller: 'reassign_runner' })
+    expect(tasks.get('t1')!.session_id).toBe('s-old') // the replacement is recorded when the new session starts
+    expect(svc.getTaskRunOn('t1')).toMatchObject({ locked: false, choice: { kind: 'runner', runnerId: R2 } })
+  })
+
+  it('knows which saved session id is the runner session, including its placeholder', () => {
+    const { d, data } = deps()
+    const svc = new EnterpriseRunnerService(d)
+    expect(svc.isRunnerSession('t1', 's1')).toBe(false)
+    data.set(sessionRecordKey('t1'), JSON.stringify({ remoteSessionId: 's1' }))
+    expect(svc.isRunnerSession('t1', 's1')).toBe(true)
+    expect(svc.isRunnerSession('t1', 'other')).toBe(false)
+    data.set(sessionRecordKey('t1'), JSON.stringify({ remoteSessionId: null }))
+    expect(svc.isRunnerSession('t1', 'er-pending:abc')).toBe(true)
+  })
+
+  it('locks the choice while a session is live or being created', () => {
+    let busy = false
+    const { d } = deps({ isSessionBusy: () => busy })
+    const svc = new EnterpriseRunnerService(d)
+    expect(svc.getTaskRunOn('t1').locked).toBe(false)
+    busy = true
+    expect(svc.getTaskRunOn('t1').locked).toBe(true)
+    expect(() => svc.setTaskRunOn('t1', { kind: 'local' })).toThrow(/locked/)
+  })
+
   it('announces a "Run on" change, so a local prompt suggestion can be dropped', () => {
     const onRunOnChanged = vi.fn()
     const { d } = deps({ onRunOnChanged })

@@ -194,7 +194,7 @@ describe('DatabaseManager migrations on an existing install', () => {
     second.close?.()
   })
 
-  it('clears Cursor ACP session ids and marks those tasks for a context handoff', () => {
+  it('keeps Cursor ACP session ids until a recorded context handoff replaces them', () => {
     const first = new DatabaseManager()
     first.initialize()
     const cursor = first.createAgent({ name: 'Cursor', server_url: '', config: { coding_agent: 'cursor' } })!
@@ -211,7 +211,7 @@ describe('DatabaseManager migrations on an existing install', () => {
 
     const second = new DatabaseManager()
     second.initialize()
-    expect(second.getTask(cursorTask.id)!.session_id).toBeNull()
+    expect(second.getTask(cursorTask.id)!.session_id).toBe('acp-session')
     expect(second.getSetting(`context-handoff:${cursorTask.id}`)).toBeTruthy()
     expect(second.getTask(claudeTask.id)!.session_id).toBe('claude-session')
     expect(second.getSetting(`context-handoff:${claudeTask.id}`)).toBeFalsy()

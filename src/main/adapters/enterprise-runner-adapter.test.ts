@@ -529,3 +529,36 @@ describe('EnterpriseRunnerAdapter: signed out or revoked', () => {
     expect(api.streamStarts.length).toBeGreaterThan(1)
   })
 })
+
+describe('EnterpriseRunnerAdapter: resuming a saved session', () => {
+  it('resumes a session saved before it was created on the server: nothing to read, nothing replaced', async () => {
+    const api = new FakeApi()
+    const ctx = makeHost(api)
+    ctx.data.set('enterprise-runner:session:task-1', JSON.stringify({ clientRequestId: 'crid-1', remoteSessionId: null, runnerId: 'r1', attached: false }))
+    const adapter = new EnterpriseRunnerAdapter(ctx.host)
+    expect(await adapter.resumeSession('er-pending:crid-1', config)).toEqual([])
+    expect(api.called('transcript')).toHaveLength(0)
+    // The first message then creates the session with the same idempotency key.
+    await adapter.sendPrompt('er-pending:crid-1', [{ type: MessagePartType.TEXT, text: 'go' }], config)
+    expect((api.called('startTaskSession')[0][1] as StartSessionInput).clientRequestId).toBe('crid-1')
+  })
+
+  it('keeps the durable record (idempotency key, attach state) when resuming', async () => {
+    const api = new FakeApi()
+    api.transcriptPage = { parts: [part('p1', { rev: 3 })], maxRev: 3 }
+    const ctx = makeHost(api)
+    ctx.data.set('enterprise-runner:session:task-1', JSON.stringify({ clientRequestId: 'crid-9', remoteSessionId: 'sess-1', runnerId: 'r1', attached: false }))
+    const adapter = new EnterpriseRunnerAdapter(ctx.host)
+    await adapter.resumeSession('sess-1', config)
+    await flush()
+    expect(JSON.parse(ctx.data.get('enterprise-runner:session:task-1')!)).toMatchObject({ clientRequestId: 'crid-9', remoteSessionId: 'sess-1' })
+    expect(api.called('attachTask')).toEqual([['sess-1', 't-server']]) // the unfinished attach is repaired
+  })
+
+  it('reports a session that is gone from Spaces with a clear error, never as a missing thread', async () => {
+    const api = new FakeApi()
+    api.transcript = async () => { throw new RunnerHttpError('Session not found', 404, 'not-found') }
+    const adapter = new EnterpriseRunnerAdapter(makeHost(api).host)
+    await expect(adapter.resumeSession('sess-1', config)).rejects.toThrow('This runner session is no longer available in Spaces.')
+  })
+})

@@ -167,7 +167,9 @@ export function TaskHeaderBar({
     && !!onComplete
     && (action !== TaskPrimaryAction.COMPLETE || !onAction)
   return (
-    <header className={`glass-bar glass-task-detail-bar relative z-20 flex h-12 shrink-0 items-center gap-2 border-b px-3 ${floating ? '-mb-12 pointer-events-none [&>*]:pointer-events-auto' : ''}`}>
+    <header className={`glass-bar relative z-20 flex h-12 shrink-0 items-center gap-2 px-3 ${floating ? '-mb-12 pointer-events-none [&>*]:pointer-events-auto' : ''}`}>
+      {/* A filter on the header would stop its menus from blurring the transcript. */}
+      <div aria-hidden="true" className="glass-task-detail-bar !pointer-events-none absolute inset-0 -z-10 border-b" />
       {onBack && (
         <Button variant="ghost" size="icon" onClick={onBack} title="Back">
           <ArrowLeft className="h-4 w-4" />

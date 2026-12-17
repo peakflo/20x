@@ -3,7 +3,7 @@ import { useTaskSourceStore } from '@/stores/task-source-store'
 import { useTaskStore } from '@/stores/task-store'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useRemoteTaskStore } from '@/stores/remote-task-store'
-import { render, act, fireEvent, screen, waitFor, cleanup } from '@testing-library/react'
+import { render, act, fireEvent, screen, waitFor, cleanup, within } from '@testing-library/react'
 import { clampTranscriptWidth, TaskWorkspace } from './TaskWorkspace'
 import { useAgentStore, SessionStatus, __clearProjectionsForTest } from '@/stores/agent-store'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -135,6 +135,9 @@ beforeEach(() => {
   })
   useArtifactStore.getState().resetTask('task-1')
   vi.clearAllMocks()
+  vi.mocked(window.electronAPI.agentSession.start).mockReset().mockResolvedValue({ sessionId: 'session-1' })
+  vi.mocked(window.electronAPI.agentSession.resume).mockReset().mockResolvedValue({ sessionId: 'session-1' })
+  vi.mocked(window.electronAPI.agentSession.sendByTaskId).mockReset().mockResolvedValue({ success: true, sessionId: 'backend-session' })
   ;(window.electronAPI.settings.getAll as ReturnType<typeof vi.fn>).mockResolvedValue({
     github_org: 'peakflo',
     git_provider: 'github'
@@ -271,6 +274,7 @@ describe('TaskWorkspace keyboard actions', () => {
     act(() => dispatchTaskShortcut({ action: TaskShortcutAction.RUN, taskId: task.id }))
 
     await waitFor(() => expect(window.electronAPI.agentSession.start).toHaveBeenCalledWith(agent.id, task.id, undefined, undefined))
+    expect(window.electronAPI.db.updateTask).not.toHaveBeenCalledWith(task.id, { status: TaskStatus.Triaging })
   })
 
   it('starts triage once when R is pressed twice in quick succession', async () => {
@@ -297,6 +301,23 @@ describe('TaskWorkspace keyboard actions', () => {
 
     await waitFor(() => expect(window.electronAPI.agentSession.resume).toHaveBeenCalledWith('agent-1', task.id, 'persisted-session'))
     expect(window.electronAPI.agentSession.start).not.toHaveBeenCalled()
+  })
+
+  it('shows the ended reason, offers Restart and does not retry Resume after Cancel', async () => {
+    const task = makeRendererTask({ agent_id: 'agent-1', session_id: 'persisted-session' })
+    vi.mocked(window.electronAPI.agentSession.resume).mockResolvedValueOnce({ sessionId: '', ended: true, reason: 'The saved conversation is missing. Use Restart to carry prior context.' })
+    renderWorkspace(task, [makeAgent({ config: { coding_agent: CodingAgentType.CODEX, model: 'gpt-6' } })])
+    act(() => dispatchTaskShortcut({ action: TaskShortcutAction.RUN, taskId: task.id }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('The saved conversation is missing. Use Restart to carry prior context.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Restart' })).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('button', { name: /resume/i })).not.toBeInTheDocument()
+    act(() => dispatchTaskShortcut({ action: TaskShortcutAction.RUN, taskId: task.id }))
+    expect(window.electronAPI.agentSession.resume).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Restart' }))
+    await waitFor(() => expect(window.electronAPI.agentSession.start).toHaveBeenCalledWith('agent-1', task.id, undefined, false, { reason: 'user_restart', caller: 'task_workspace_restart' }))
+    expect(window.electronAPI.db.updateTask).not.toHaveBeenCalledWith(task.id, { session_id: null })
   })
 
   it('shows a visible error when a non-Cursor resume fails', async () => {
@@ -408,18 +429,17 @@ describe('TaskWorkspace keyboard actions', () => {
   })
 
   it.each([true, false])('starts learning after an ended session with source completion %s', async (completeAtSource) => {
-    vi.mocked(window.electronAPI.agentSession.resume).mockResolvedValueOnce({ sessionId: '', ended: true })
-    vi.mocked(window.electronAPI.agentSession.start).mockResolvedValueOnce({ sessionId: 'learning-session' })
+    vi.mocked(window.electronAPI.agentSession.sendByTaskId).mockResolvedValueOnce({ success: true, sessionId: 'learning-session' })
     const task = makeRendererTask({ status: TaskStatus.ReadyForReview, session_id: 'ended-session', source: 'Notion', source_id: 'notion' })
     renderWorkspace(task)
     act(() => dispatchTaskShortcut({ action: TaskShortcutAction.COMPLETE, taskId: task.id }))
     if (!completeAtSource) fireEvent.click(screen.getByRole('radio', { name: "I'll do it manually" }))
     fireEvent.click(screen.getAllByRole('button').filter(button => button.querySelector('svg.lucide-star'))[4])
     fireEvent.click(screen.getByRole('button', { name: 'Submit Feedback' }))
-    await waitFor(() => expect(window.electronAPI.agentSession.send).toHaveBeenCalledWith(
-      'learning-session', expect.stringContaining('User rated this session 5/5'), task.id, 'agent-1', undefined
+    await waitFor(() => expect(window.electronAPI.agentSession.sendByTaskId).toHaveBeenCalledWith(
+      task.id, expect.stringContaining('User rated this session 5/5'), undefined
     ))
-    expect(window.electronAPI.agentSession.start).toHaveBeenCalledWith('agent-1', task.id, undefined, true)
+    expect(window.electronAPI.agentSession.start).not.toHaveBeenCalled()
     expect(window.electronAPI.db.updateTask).toHaveBeenCalledWith(task.id, expect.objectContaining({
       status: TaskStatus.AgentLearning, complete_at_source: completeAtSource, feedback_rating: 5
     }))
@@ -428,7 +448,7 @@ describe('TaskWorkspace keyboard actions', () => {
   })
 
   it('shows a retryable error when the learning session cannot start', async () => {
-    vi.mocked(window.electronAPI.agentSession.resume).mockRejectedValueOnce(new Error('Agent is unavailable'))
+    vi.mocked(window.electronAPI.agentSession.sendByTaskId).mockRejectedValueOnce(new Error('Agent is unavailable'))
     const task = makeRendererTask({status: TaskStatus.ReadyForReview, session_id: 'saved', source: 'Notion', source_id: 'notion'})
     renderWorkspace(task)
     act(() => dispatchTaskShortcut({action: TaskShortcutAction.COMPLETE, taskId: task.id}))
@@ -627,34 +647,25 @@ describe('TaskWorkspace – messaging a task whose session has ended', () => {
       makeRendererTask({ status: TaskStatus.Completed, session_id: 'persisted-session-1' })
     )
 
-  it('starts a fresh session and delivers the message when the persisted session has ended', async () => {
-    // What the main process reports for a completed task whose adapter session
-    // is gone: it clears session_id and answers "ended" instead of a session.
-    sessionApi().resume.mockResolvedValue({ sessionId: '', ended: true })
-    sessionApi().start.mockResolvedValue({ sessionId: 'fresh-session-1' })
-
+  it('asks the backend to continue a saved session when the renderer has no mapping', async () => {
     renderCompletedTask()
     fireEvent.click(screen.getByTestId('mock-send'))
-
-    await waitFor(() => expect(sessionApi().start).toHaveBeenCalled())
-    // The task description must not be replayed — the typed message is the
-    // instruction, so the initial prompt is skipped.
-    expect(sessionApi().start).toHaveBeenCalledWith('agent-1', 'task-1', undefined, true)
-    await waitFor(() =>
-      expect(sessionApi().send).toHaveBeenCalledWith('fresh-session-1', 'approved', 'task-1', 'agent-1', undefined)
-    )
+    await waitFor(() => expect(sessionApi().sendByTaskId).toHaveBeenCalledWith('task-1', 'approved', undefined))
+    expect(sessionApi().start).not.toHaveBeenCalled()
+    expect(sessionApi().resume).not.toHaveBeenCalled()
   })
 
-  it('resumes without starting a second session when the persisted session is still alive', async () => {
-    sessionApi().resume.mockResolvedValue({ sessionId: 'persisted-session-1' })
-
-    renderCompletedTask()
+  it('does not send a new initial prompt after an idle mapping is remounted with a null task ID', async () => {
+    const task = makeRendererTask({ status: TaskStatus.ReadyForReview, session_id: null })
+    useAgentStore.getState().initSession(task.id, 'existing-session', 'agent-1')
+    useAgentStore.setState(state => ({ sessions: new Map(state.sessions).set(task.id, { ...state.sessions.get(task.id)!, status: SessionStatus.IDLE }) }))
+    const view = renderWorkspace(task)
+    view.unmount()
+    renderWorkspace(task)
     fireEvent.click(screen.getByTestId('mock-send'))
-
-    await waitFor(() =>
-      expect(sessionApi().send).toHaveBeenCalledWith('persisted-session-1', 'approved', 'task-1', 'agent-1', undefined)
-    )
+    await waitFor(() => expect(sessionApi().send).toHaveBeenCalledWith('existing-session', 'approved', 'task-1', 'agent-1', undefined))
     expect(sessionApi().start).not.toHaveBeenCalled()
+    expect(useAgentStore.getState().sessions.get(task.id)?.sessionId).toBe('existing-session')
   })
 })
 
@@ -687,7 +698,7 @@ describe('TaskWorkspace – stale triage session cleanup', () => {
     })
   })
 
-  it('removes stale triage session on mount when task is no longer triaging', () => {
+  it('keeps an idle mapping until the backend confirms its identity', () => {
     // Simulate a leftover triage session: sessionId set, idle, has messages, but task
     // has already transitioned to NotStarted and has no persisted session_id.
     const taskId = 'task-1'
@@ -724,8 +735,8 @@ describe('TaskWorkspace – stale triage session cleanup', () => {
       renderWorkspace(task)
     })
 
-    // The stale session should have been removed on mount
-    expect(useAgentStore.getState().sessions.has(taskId)).toBe(false)
+    // A null task projection does not prove that this mapping is stale.
+    expect(useAgentStore.getState().sessions.has(taskId)).toBe(true)
   })
 
   it('does NOT remove session when task is still triaging', () => {
@@ -943,7 +954,7 @@ describe('TaskWorkspace – stale triage session cleanup', () => {
     })
   })
 
-  it('resumes a persisted session before sending a follow-up message', async () => {
+  it('uses backend continuation for a persisted session without a renderer mapping', async () => {
     const taskId = 'task-1'
     const agentId = 'agent-1'
 
@@ -981,11 +992,11 @@ describe('TaskWorkspace – stale triage session cleanup', () => {
     fireEvent.click(screen.getByTestId('mock-send'))
 
     await waitFor(() => {
-      expect(window.electronAPI.agentSession.resume).toHaveBeenCalledWith(agentId, taskId, 'persisted-session-1')
+      expect(window.electronAPI.agentSession.sendByTaskId).toHaveBeenCalledWith(taskId, 'approved', undefined)
     })
 
     await waitFor(() => {
-      expect(window.electronAPI.agentSession.send).toHaveBeenCalledWith('resumed-session-1', 'approved', taskId, agentId, undefined)
+      expect(window.electronAPI.agentSession.start).not.toHaveBeenCalled()
     })
   })
 })
