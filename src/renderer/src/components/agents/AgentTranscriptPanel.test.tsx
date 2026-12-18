@@ -8,6 +8,7 @@ import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifa
 
 const virtualizerOptions = vi.hoisted(() => vi.fn())
 const scrollToIndex = vi.hoisted(() => vi.fn())
+const visibleRange = vi.hoisted(() => vi.fn<() => [number, number?]>(() => [0]))
 
 /** Tool rows live inside collapsed activity blocks; open them all. */
 function openActivityBlocks() {
@@ -27,8 +28,9 @@ vi.mock('@tanstack/react-virtual', () => {
       index,
       key: index,
       start: index * 120,
+      end: (index + 1) * 120,
       size: 120
-    })),
+    })).slice(...visibleRange()),
     scrollToIndex,
     measureElement: vi.fn()
   }
@@ -376,12 +378,36 @@ describe('AgentTranscriptPanel message layout', () => {
     const virtualWindow = screen.getByTestId('transcript-virtual-window')
     const rows = container.querySelectorAll<HTMLElement>('[data-index]')
 
-    expect(virtualWindow).toHaveStyle({ transform: 'translateY(0px)' })
+    expect(virtualWindow.style.transform).toBe('')
+    expect(virtualWindow.parentElement?.style.height).toBe('')
     expect(rows).toHaveLength(2)
     expect(rows[0].style.position).toBe('')
     expect(rows[1].style.position).toBe('')
     expect(rows[0].style.transform).toBe('')
     expect(rows[1].style.transform).toBe('')
+  })
+
+  it('reserves space only for unmounted rows when reading earlier details', () => {
+    const messages = Array.from({ length: 6 }, (_, i) => ({
+      id: String(i), role: 'user' as const, content: 'Check details', timestamp: new Date()
+    }))
+    visibleRange.mockReturnValue([2, 4])
+    try {
+      const props = { messages, status: SessionStatus.WORKING, onStop: () => undefined, onSend: () => undefined }
+      const { rerender } = render(<AgentTranscriptPanel {...props} />)
+      const wrapper = screen.getByTestId('transcript-virtual-window').parentElement!
+      // Two rows above and below. The working indicator is still offscreen.
+      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '348px' })
+      expect(screen.queryByText('Agent is working...')).toBeNull()
+
+      visibleRange.mockReturnValue([2])
+      rerender(<AgentTranscriptPanel {...props} />)
+      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '80px' })
+      expect(wrapper.style.height).toBe('')
+      expect(screen.getByText('Agent is working...')).toBeInTheDocument()
+    } finally {
+      visibleRange.mockReset()
+    }
   })
 
   it('renders the working indicator inside the message list, after the last message and before the composer', () => {
@@ -400,6 +426,10 @@ describe('AgentTranscriptPanel message layout', () => {
 
     // The indicator stays after the final transcript message.
     expect(virtualWindow.contains(indicator)).toBe(true)
+    // The actual rows and indicator set the height even if a report shrinks
+    // before the next measurement. Only the composer gap follows them.
+    expect(virtualWindow.parentElement?.style.height).toBe('')
+    expect(virtualWindow.parentElement).toHaveStyle({ paddingBottom: '80px' })
     expect(composer.contains(indicator)).toBe(false)
 
     expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 64 + 16 + 28, scrollPaddingEnd: 64 + 16 + 28 })

@@ -1169,6 +1169,8 @@ export function AgentTranscriptPanel({
     ? suggestion.text
     : null
 
+  const bottomGap = onSend ? COMPOSER_OVERLAP + COMPOSER_GAP : 16
+  const paddingEnd = bottomGap + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0)
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
@@ -1177,8 +1179,8 @@ export function AgentTranscriptPanel({
       : 16,
     // Rows can pass behind the glass composer during scrolling. At the end,
     // leave room for its overlap, a visible gap, and the working indicator.
-    paddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
-    scrollPaddingEnd: onSend ? COMPOSER_OVERLAP + COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0) : 16,
+    paddingEnd,
+    scrollPaddingEnd: paddingEnd,
     // Transcript rows can change indexes when adjacent tool/reasoning parts are
     // grouped. Keep measured heights attached to the message/group itself,
     // rather than allowing an index to inherit the previous row's height.
@@ -1197,7 +1199,13 @@ export function AgentTranscriptPanel({
   // message content; without this, the indicator lands behind the composer.
   const virtualTotalSize = virtualizer.getTotalSize()
   const virtualRows = virtualizer.getVirtualItems()
-  const virtualWindowOffset = virtualRows[0]?.start ?? 0
+  const lastRow = virtualRows[virtualRows.length - 1]
+  const includesLastItem = lastRow?.index === transcriptItems.length - 1
+  // Estimate only the rows outside the window. A report can shrink before
+  // ResizeObserver updates its cached height. A fixed total height would
+  // leave that difference as scrollable blank space below the last reply.
+  const paddingTop = virtualRows[0]?.start ?? 0
+  const paddingBottom = includesLastItem ? bottomGap : virtualTotalSize - (lastRow?.end ?? 0)
 
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return
@@ -1608,16 +1616,8 @@ export function AgentTranscriptPanel({
             </div>
           ) : (
             <>
-              <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
-                {/* Position the visible window once, then let its rows stack in
-                    normal flow. If ResizeObserver has not reported a newly
-                    mounted tall message yet, its real DOM height still pushes
-                    every following row down instead of letting absolute rows
-                    paint over it. */}
-                <div
-                  data-testid="transcript-virtual-window"
-                  style={{ transform: `translateY(${virtualWindowOffset}px)` }}
-                >
+              <div style={{ paddingTop, paddingBottom }}>
+                <div data-testid="transcript-virtual-window">
                   {virtualRows.map((virtualRow) => {
                     const item = transcriptItems[virtualRow.index]
                     return (
@@ -1663,9 +1663,7 @@ export function AgentTranscriptPanel({
                       </div>
                     )
                   })}
-                  {/* Keep this after the final message and before the virtualizer's
-                      bottom clearance. */}
-                  {status === SessionStatus.WORKING && (
+                  {includesLastItem && status === SessionStatus.WORKING && (
                     <div className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
                       <Loader2 className="h-3 w-3 animate-spin" />
                       Agent is working...
