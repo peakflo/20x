@@ -14,7 +14,7 @@ function renderPanel(status = SessionStatus.IDLE) {
   )
 }
 
-const textarea = () => screen.getByRole('textbox') as HTMLTextAreaElement
+const textarea = () => document.querySelector('textarea') as HTMLTextAreaElement
 
 describe('AgentTranscriptPanel next-prompt suggestion card', () => {
   beforeEach(() => {
@@ -24,6 +24,7 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
   })
   afterEach(() => {
     cleanup()
+    document.body.innerHTML = ''
     vi.restoreAllMocks()
   })
 
@@ -76,6 +77,51 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
     push()
     fireEvent.keyDown(textarea(), { key: 'ArrowRight' })
     expect(textarea().value).toBe('run the tests')
+  })
+
+  const pressTab = (target: Element | Window = document.body, over: Record<string, unknown> = {}) =>
+    fireEvent.keyDown(target, { key: 'Tab', ...over })
+
+  it('Tab inserts it and focuses the composer when nothing is focused', () => {
+    renderPanel()
+    push()
+    expect(document.activeElement).not.toBe(textarea())
+    expect(pressTab()).toBe(false)
+    expect(textarea().value).toBe('run the tests')
+    expect(document.activeElement).toBe(textarea())
+  })
+
+  it('leaves Tab alone in other text fields, in dialogs, with Shift and while tabbing through buttons', () => {
+    renderPanel()
+    push()
+    const input = document.body.appendChild(document.createElement('input'))
+    const button = document.body.appendChild(document.createElement('button'))
+    expect(pressTab(input)).toBe(true)
+    expect(pressTab(document.body, { shiftKey: true })).toBe(true)
+    fireEvent.keyUp(button, { key: 'Tab' })
+    expect(pressTab(button)).toBe(true)
+    const dialog = document.body.appendChild(document.createElement('div'))
+    dialog.setAttribute('role', 'dialog')
+    expect(pressTab()).toBe(true)
+    expect(textarea().value).toBe('')
+  })
+
+  it('Tab works after a button was clicked with the mouse', () => {
+    renderPanel()
+    push()
+    const button = document.body.appendChild(document.createElement('button'))
+    fireEvent.pointerDown(button)
+    expect(pressTab(button)).toBe(false)
+    expect(textarea().value).toBe('run the tests')
+  })
+
+  it('with two panels open only one takes Tab', () => {
+    renderPanel()
+    renderPanel()
+    push()
+    pressTab()
+    const values = screen.getAllByRole('textbox').map((el) => (el as HTMLTextAreaElement).value)
+    expect(values).toEqual(['run the tests', ''])
   })
 
   it('clicking the card inserts it', () => {

@@ -18,7 +18,7 @@ import { InlineScadPreview } from '@/components/artifacts/viewers/InlineScadPrev
 import { VoiceMicButton } from '@/components/voice/VoiceMicButton'
 import { SpeakMessageButton } from '@/components/voice/SpeakMessageButton'
 import { MASTERMIND_COMPOSER_KEY, registerComposer } from '@/lib/voice-dictation-target'
-import { dispatchShortcutFeedback } from '@/lib/keyboard-shortcuts'
+import { dispatchShortcutFeedback, findComposerElement, focusComposerElement, isSuggestionShortcut } from '@/lib/keyboard-shortcuts'
 import { useClipboardAttachmentPaste } from '@/hooks/use-clipboard-attachment-paste'
 import { InlineHtmlRender } from '@/components/artifacts/InlineHtmlRender'
 import { findMessageArtifact } from '@/components/artifacts/find-message-artifact'
@@ -1308,9 +1308,22 @@ export function AgentTranscriptPanel({
     el.value = suggestion.text
     setInputHasValue(true)
     autoResize()
-    el.focus()
+    focusComposerElement(el)
     el.setSelectionRange(el.value.length, el.value.length)
   }
+
+  // Tab also works while the composer is not focused. With several panels open
+  // only the one that typing would go to takes it.
+  useEffect(() => {
+    if (!suggestionText) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isSuggestionShortcut(e) || findComposerElement() !== inputRef.current) return
+      e.preventDefault()
+      acceptSuggestion()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
 
   const dismissSuggestion = () => {
     if (suggestion) usePromptSuggestionStore.getState().dismiss(suggestion.runId)

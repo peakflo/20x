@@ -133,6 +133,7 @@ export const KEYBOARD_SHORTCUT_GROUPS = [
       { keys: ['G', 'S'], label: 'Go to Skills' },
       { keys: ['/'], label: 'Focus search' },
       { keys: ['I'], label: 'Focus message composer' },
+      { keys: ['Tab'], label: 'Use the suggested next message' },
       { keys: ['Type'], label: 'Just start typing to focus composer' },
       { keys: ['Cmd/Ctrl', 'K'], label: 'Open command palette' },
       { keys: ['Cmd/Ctrl', '1–4'], label: 'Switch main view' }
@@ -201,6 +202,26 @@ export function isGlobalShortcutBlocked(event: KeyboardEvent, allowInputForPendi
     || event.altKey
     || (!allowInputForPendingChord && isKeyboardInput(event.target))
     || !!document.querySelector('[role="dialog"], [role="alertdialog"]')
+}
+
+// Whether focus last moved by mouse or touch. A clicked button keeps focus, but
+// its owner is not tabbing through the page.
+let focusFromPointer = false
+if (typeof window !== 'undefined') {
+  window.addEventListener('pointerdown', () => { focusFromPointer = true }, true)
+  window.addEventListener('keyup', (event) => { if (event.key === 'Tab') focusFromPointer = false }, true)
+}
+
+/**
+ * Tab pressed outside the composer that should use the suggested next message.
+ * Text fields, terminals and dialogs keep their Tab, and so does a control the
+ * user reached with the keyboard.
+ */
+export function isSuggestionShortcut(event: KeyboardEvent): boolean {
+  if (event.key !== 'Tab' || event.shiftKey || event.repeat || isGlobalShortcutBlocked(event)) return false
+  const target = event.target
+  if (!(target instanceof HTMLElement) || target === document.body || target === document.documentElement) return true
+  return focusFromPointer
 }
 
 function isUsableComposer(el: HTMLTextAreaElement): boolean {
