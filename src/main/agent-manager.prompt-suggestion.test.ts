@@ -156,3 +156,89 @@ describe('AgentManager next-prompt suggestions', () => {
     expect(send).toHaveBeenCalledWith(expect.anything(), sessionId, 'check the PR', undefined, { automatic: true })
   })
 })
+
+describe('AgentManager next-prompt suggestions and enterprise runners', () => {
+  let choice: 'local' | 'runner'
+
+  beforeEach(() => {
+    choice = 'local'
+    m().enterpriseRunnerRuntime = {
+      createAdapter: () => ({}),
+      service: { getTaskRunOn: () => ({ choice: choice === 'runner' ? { kind: 'runner', runnerId: 'r', runnerName: 'studio' } : { kind: 'local' }, locked: false }) }
+    }
+  })
+
+  /** A synced agent: it runs wherever the task's "Run on" choice says. */
+  function syncedSession(config: Record<string, unknown> = { coding_agent: 'claude-code', enterprise_agent_id: 'srv-1' }) {
+    const agent = db.createAgent(makeAgent({ config } as any))!
+    const task = db.createTask(makeTask({ agent_id: agent.id } as any))!
+    const sessionId = `sess-${task.id}`
+    m().sessions.set(sessionId, {
+      id: sessionId, agentId: agent.id, taskId: task.id, status: 'idle', createdAt: new Date(),
+      seenMessageIds: new Set(), seenPartIds: new Set(), partContentLengths: new Map()
+    })
+    const status = (s: string) => m().sendToRenderer('agent:status', { sessionId, agentId: agent.id, taskId: task.id, status: s })
+    const offer = (text = 'run the tests') => m().handlePromptSuggestion(sessionId, text)
+    const enabled = () => m().shouldSuggestNextPrompt(task.id, db.getTask(task.id), agent.id)
+    const turn = () => { status('working'); status('idle') }
+    return { agent, task, sessionId, status, offer, enabled, turn }
+  }
+
+  it('gives a session that runs on a runner none', () => {
+    choice = 'runner'
+    const s = syncedSession()
+    s.turn()
+    expect(s.enabled()).toBe(false)
+    s.offer()
+    expect(suggestionsSent()).toEqual([])
+    expect(manager.getPromptSuggestion(s.task.id)).toBeNull()
+  })
+
+  it('gives the same agent run locally ("This Mac") a suggestion', () => {
+    const s = syncedSession()
+    s.turn()
+    expect(s.enabled()).toBe(true)
+    s.offer()
+    expect(manager.getPromptSuggestion(s.task.id)?.text).toBe('run the tests')
+  })
+
+  it('gives a runner-only agent none, whatever the stored choice', () => {
+    const s = syncedSession({ coding_agent: 'enterprise-runner', enterprise_agent_id: 'srv-2' })
+    s.turn()
+    expect(s.enabled()).toBe(false)
+    s.offer()
+    expect(suggestionsSent()).toEqual([])
+  })
+
+  it('drops a visible suggestion when the task moves from local to a runner', () => {
+    const s = syncedSession()
+    s.turn()
+    s.offer()
+    choice = 'runner'
+    manager.clearPromptSuggestion(s.task.id)
+    expect(suggestionsSent().at(-1)).toMatchObject({ taskId: s.task.id, text: null })
+    expect(manager.getPromptSuggestion(s.task.id)).toBeNull()
+  })
+
+  it('drops a held suggestion when the task moves to a runner before the run goes idle', () => {
+    const s = syncedSession()
+    s.status('working')
+    s.offer() // held until idle
+    choice = 'runner'
+    s.status('idle')
+    expect(suggestionsSent().filter((e) => e.text)).toEqual([])
+    expect(manager.getPromptSuggestion(s.task.id)).toBeNull()
+  })
+
+  it('drops the suggestion when the task is reassigned to a runner-only agent', async () => {
+    const s = syncedSession()
+    s.turn()
+    s.offer()
+    const runnerAgent = db.createAgent(makeAgent({ config: { coding_agent: 'enterprise-runner', enterprise_agent_id: 'srv-3' } } as any))!
+    db.updateTask(s.task.id, { agent_id: runnerAgent.id })
+    m().stopByTaskId = vi.fn()
+    await manager.handleTaskAgentChanged(s.task.id)
+    expect(suggestionsSent().at(-1)).toMatchObject({ text: null })
+    expect(manager.getPromptSuggestion(s.task.id)).toBeNull()
+  })
+})

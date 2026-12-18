@@ -101,7 +101,9 @@ enum CodingAgentType {
   CURSOR = 'cursor',
   PI = 'pi',
   /** A configured ACP (Agent Client Protocol) registry or local-command agent instance. */
-  ACP = 'acp'
+  ACP = 'acp',
+  /** A Spaces enterprise runner (task and chat synced to Spaces). */
+  ENTERPRISE_RUNNER = 'enterprise-runner'
 }
 
 /** Handoff block ready to send with the next prompt of a session. */
@@ -422,7 +424,8 @@ export class AgentManager extends EventEmitter {
   /** Labs "Suggest next prompt": latest predicted user message per session (in memory only). */
   private readonly promptSuggestions = new PromptSuggestionService(
     (channel, event) => this.sendToRenderer(channel, event),
-    (text, sessionId) => this.scrubSuggestion(text, sessionId)
+    (text, sessionId) => this.scrubSuggestion(text, sessionId),
+    (taskId, sessionId) => this.taskRunsOnRunner(taskId, sessionId)
   )
   private enterpriseStateSync: import('./enterprise-state-sync').EnterpriseStateSync | null = null
 
@@ -715,6 +718,8 @@ export class AgentManager extends EventEmitter {
       const task = this.db.getTask(session.taskId)
       // Pseudo-tasks (mastermind, heartbeat-*) have no DB row — leave them alone.
       if (!task) continue
+      // A runner session lives on the server; never release it from here.
+      if (this.runsOnRunner(session.agentId, session.taskId)) continue
       // No persisted resume anchor — releasing the runtime would lose the
       // conversation, so keep it in memory.
       if (!task.session_id) continue
@@ -833,6 +838,25 @@ export class AgentManager extends EventEmitter {
    */
   private syncManager?: import('./sync-manager').SyncManager
 
+  private enterpriseRunnerRuntime?: import('./enterprise-runners/runner-runtime').EnterpriseRunnerRuntime
+
+  setEnterpriseRunnerRuntime(runtime: import('./enterprise-runners/runner-runtime').EnterpriseRunnerRuntime | undefined): void {
+    this.enterpriseRunnerRuntime = runtime
+  }
+
+  /**
+   * True when this agent's work for the task runs on a Spaces enterprise runner
+   * instead of this machine. A runner-only agent always does; a synced
+   * `[Workflo]` agent does when the task's "Run on" choice is a runner.
+   */
+  private runsOnRunner(agentId: string, taskId?: string): boolean {
+    const config = this.db.getAgent(agentId)?.config
+    if (!config) return false
+    if (config.coding_agent === CodingAgentType.ENTERPRISE_RUNNER) return true
+    if (!taskId || !config.enterprise_agent_id || !this.enterpriseRunnerRuntime) return false
+    return this.enterpriseRunnerRuntime.service.getTaskRunOn(taskId).choice.kind === 'runner'
+  }
+
   setSyncManager(syncManager: import('./sync-manager').SyncManager): void {
     this.syncManager = syncManager
   }
@@ -865,6 +889,8 @@ export class AgentManager extends EventEmitter {
 
     const task = this.db.getTask(taskId)
     if (!task) return undefined
+    // The working tree lives on the runner; no local worktree for runner tasks.
+    if (task.agent_id && this.runsOnRunner(task.agent_id, taskId)) return undefined
     if (!task.repos || !Array.isArray(task.repos) || task.repos.length === 0) return undefined
 
     const workspaceDir = this.db.getWorkspaceDir(taskId)
@@ -950,17 +976,20 @@ export class AgentManager extends EventEmitter {
    * Gets or creates the appropriate adapter for an agent based on its coding_agent config.
    * Returns null if agent uses OpenCode (handled by legacy code path).
    */
-  private getAdapter(agentId: string): CodingAgentAdapter | null {
+  private getAdapter(agentId: string, taskId?: string): CodingAgentAdapter | null {
     const agent = this.db.getAgent(agentId)
     if (!agent) return null
 
-    const backendType = (agent.config?.coding_agent as string) || CodingAgentType.OPENCODE
+    // The task's "Run on" choice decides where it runs, not only the agent's harness.
+    const backendType = this.runsOnRunner(agentId, taskId)
+      ? CodingAgentType.ENTERPRISE_RUNNER
+      : (agent.config?.coding_agent as string) || CodingAgentType.OPENCODE
     console.log('[AgentManager] getAdapter - backendType:', backendType)
 
     // Each subscription login gets its own adapter: the adapter's process and
     // environment (CODEX_HOME / CLAUDE_CONFIG_DIR) belong to that login, so two
     // instances of one harness can run in parallel.
-    const instance = this.resolveAgentInstance(agent)
+    const instance = backendType === CodingAgentType.ENTERPRISE_RUNNER ? null : this.resolveAgentInstance(agent)
     // An ACP agent's "instance" is which configured ACP agent it is (possibly
     // an entirely different program), not a subscription login — so it needs
     // its own id in the cache key too, distinct from resolveAgentInstance's
@@ -1026,6 +1055,13 @@ export class AgentManager extends EventEmitter {
         })
         break
       }
+      case CodingAgentType.ENTERPRISE_RUNNER:
+        if (!this.enterpriseRunnerRuntime) {
+          console.warn('[AgentManager] Enterprise runner agent used while signed out')
+          return null
+        }
+        adapter = this.enterpriseRunnerRuntime.createAdapter()
+        break
       default:
         console.warn(`[AgentManager] Unknown coding agent type: ${backendType}`)
         return null
@@ -1279,16 +1315,27 @@ export class AgentManager extends EventEmitter {
 
   // ── Suggest next prompt (Labs) ───────────────────────────
 
-  /** Only attended sessions get suggestions, and only when the Labs setting is on. */
-  private shouldSuggestNextPrompt(taskId: string, task?: TaskRecord | null): boolean {
+  /** Only attended local sessions get suggestions, and only when the Labs setting is on. */
+  private shouldSuggestNextPrompt(taskId: string, task: TaskRecord | null | undefined, agentId: string): boolean {
     if (!isSuggestNextPromptEnabled(this.db.getSetting(SUGGEST_NEXT_PROMPT_SETTING))) return false
-    return isAttendedTask(taskId, task)
+    return isAttendedTask(taskId, task, this.runsOnRunner(agentId, taskId))
+  }
+
+  /** Whether the task's work goes to a runner, decided by the same routing as `getAdapter`. */
+  private taskRunsOnRunner(taskId: string, sessionId?: string): boolean {
+    const agentId = (sessionId ? this.sessions.get(sessionId)?.agentId : undefined) ?? this.db.getTask(taskId)?.agent_id
+    return !!agentId && this.runsOnRunner(agentId, taskId)
+  }
+
+  /** The task's "Run on" choice changed: a held or visible suggestion no longer applies. */
+  clearPromptSuggestion(taskId: string): void {
+    this.promptSuggestions.clearTask(taskId)
   }
 
   private handlePromptSuggestion(sessionId: string, text: string): void {
     try {
       const session = this.sessions.get(sessionId)
-      if (!session || !this.shouldSuggestNextPrompt(session.taskId, this.db.getTask(session.taskId))) return
+      if (!session || !this.shouldSuggestNextPrompt(session.taskId, this.db.getTask(session.taskId), session.agentId)) return
       this.promptSuggestions.offer({
         sessionId,
         text,
@@ -1753,6 +1800,8 @@ export class AgentManager extends EventEmitter {
     // outgoing *message* instead — see buildTaskContextReminder and its call
     // site in doSendAdapterMessage.
     const baseSystemPrompt = agent.config?.system_prompt || ''
+    // Runner sessions never get local secrets, the broker or local API keys.
+    const onRunner = this.runsOnRunner(agentId, taskId)
 
     const config: SessionConfig = {
       agentId,
@@ -1767,14 +1816,14 @@ export class AgentManager extends EventEmitter {
       harnessHome: this.resolveAgentInstance(agent)?.home,
       permissionMode: agent.config?.permission_mode,
       sandboxMode: agent.config?.sandbox_mode,
-      apiKeys: agent.config?.api_keys,
+      apiKeys: onRunner ? undefined : agent.config?.api_keys,
       tillDone: this.shouldEnableTillDone(taskId, task),
-      suggestNextPrompt: this.shouldSuggestNextPrompt(taskId, task)
+      suggestNextPrompt: this.shouldSuggestNextPrompt(taskId, task, agentId)
     }
 
     // Attach secret broker info if agent session has an active secret token
     const session = this.findSessionByTask(agentId, taskId)
-    if (session?.secretSessionToken) {
+    if (!onRunner && session?.secretSessionToken) {
       const brokerPort = getSecretBrokerPort()
       if (brokerPort) {
         config.secretBrokerPort = brokerPort
@@ -1784,7 +1833,7 @@ export class AgentManager extends EventEmitter {
     }
 
     // Populate secret env vars and system prompt awareness
-    const secretIds = secretIdsForAgent(agent)
+    const secretIds = onRunner ? undefined : secretIdsForAgent(agent)
     // secretIds checked for agent config
     if (secretIds && secretIds.length > 0) {
       const secretRecords = this.db.getSecretsByIds(secretIds)
@@ -2394,6 +2443,10 @@ export class AgentManager extends EventEmitter {
     skipInitialPrompt?: boolean,
     fresh?: FreshSessionIntent
   ): Promise<string> {
+    // A task that runs on a runner is a Spaces task: sync it before the
+    // local-help guard looks for a pending upload.
+    const onRunner = this.runsOnRunner(agentId, taskId)
+    if (onRunner && this.enterpriseRunnerRuntime) await this.enterpriseRunnerRuntime.ensureServerTask(taskId)
     this.assertLocalHelpAllowed(taskId)
     // Helper: yield event loop between bursts of synchronous DB / FS calls
     // so the renderer can process IPC and paint frames during session setup.
@@ -2442,13 +2495,14 @@ export class AgentManager extends EventEmitter {
       harnessHome: this.resolveAgentInstance(agent)?.home,
       permissionMode: agent.config?.permission_mode,
       sandboxMode: agent.config?.sandbox_mode,
-      apiKeys: agent.config?.api_keys,
+      apiKeys: onRunner ? undefined : agent.config?.api_keys,
       tillDone: this.shouldEnableTillDone(taskId, task),
-      suggestNextPrompt: this.shouldSuggestNextPrompt(taskId, task)
+      suggestNextPrompt: this.shouldSuggestNextPrompt(taskId, task, agentId)
     }
 
     // Setup secret broker session if agent has secrets
-    const secretToken = this.setupSecretSession(agentId)
+    // Never for a runner: local secrets and the broker are 127.0.0.1-only.
+    const secretToken = onRunner ? undefined : this.setupSecretSession(agentId)
     if (secretToken) {
       const brokerPort = getSecretBrokerPort()
       if (brokerPort) {
@@ -2459,7 +2513,7 @@ export class AgentManager extends EventEmitter {
     }
 
     // Populate secret env vars + system prompt awareness
-    const secretIds = secretIdsForAgent(agent)
+    const secretIds = onRunner ? undefined : secretIdsForAgent(agent)
     if (secretIds && secretIds.length > 0) {
       const secretRecords = this.db.getSecretsByIds(secretIds)
       const secretsWithValues = this.db.getSecretsWithValues(secretIds)
@@ -2576,13 +2630,22 @@ export class AgentManager extends EventEmitter {
           this.persistTranscriptEvent('agent:output', {
             sessionId: adapterSessionId, taskId, data: {
               id: `session-replaced-${adapterSessionId}`, role: 'system', partType: 'text',
-              content: `Session replaced (${fresh!.reason}). Previous session: ${previousSessionId}. Prior context will be sent with the next prompt.`
+              content: onRunner
+                ? `Session replaced (${fresh!.reason}). Previous session: ${previousSessionId}. The runner session starts without local context.`
+                : `Session replaced (${fresh!.reason}). Previous session: ${previousSessionId}. Prior context will be sent with the next prompt.`
             }
           })
         }
         this.updateTaskFromLocalAgent(taskId, { session_id: adapterSessionId })
         this.sessions.set(adapterSessionId, newSession)
         this.sendToRenderer('task:updated', { taskId, updates: { session_id: adapterSessionId } })
+        // The explicit Reassign is acted on, whichever way the session started.
+        this.db.deleteSetting(AgentManager.runnerFreshKey(taskId))
+        if (onRunner) {
+          // No handoff ever goes to a runner, so a pending marker would only make a
+          // later resolve plan a replacement.
+          this.db.deleteSetting(contextHandoffSettingKey(taskId))
+        }
       } catch (error) {
         // A failed write or notice must not leave a candidate available for reuse.
         try { await adapter.destroySession(adapterSessionId, sessionConfig) } catch { /* best effort */ }
@@ -2651,6 +2714,7 @@ export class AgentManager extends EventEmitter {
     this.db.setSetting(`task-prompt-sent:${taskId}`, adapterSessionId)
     const adapter = newSession.adapter!
     const task = this.db.getTask(taskId)
+    const onRunner = this.runsOnRunner(agentId, taskId)
     let promptText: string
 
     if (isTriageSession && task) {
@@ -2661,6 +2725,10 @@ export class AgentManager extends EventEmitter {
       })
       // Use triage-specific prompt
       promptText = this.buildTriagePrompt(task)
+    } else if (onRunner) {
+      // The runner has no local MCP, skills files or attachments: send only the task.
+      const runnerTask = task || this.db.getTask(taskId)
+      promptText = runnerTask ? `Work on task: "${runnerTask.title}"\n\n${runnerTask.description || ''}` : `Work on task: ${taskId}`
     } else {
       // Reuse the task we already fetched above instead of hitting the DB again
       const currentTask = task || this.db.getTask(taskId)
@@ -2732,20 +2800,23 @@ export class AgentManager extends EventEmitter {
       }
     }
 
-    // Append heartbeat monitoring instructions
-    promptText += `\n\n## Heartbeat Monitoring (Optional)
+    if (!onRunner) {
+      // Append heartbeat monitoring instructions
+      promptText += `\n\n## Heartbeat Monitoring (Optional)
 
 If a PR, deploy, or linked issue should be checked after this task, write \`heartbeat.md\` in the working directory as a checklist that includes the URLs. Skip it when the task is self-contained.`
 
-    // Append memory file read instruction to user message
-    // (user messages are more reliably followed than system prompt instructions)
-    const memoryFileName = this.getMemoryFileName(agentId)
-    promptText += `\n\nIMPORTANT: First, read the \`${memoryFileName}\` file in the working directory — it has workspace config, skills, and project context.`
+      // Append memory file read instruction to user message
+      // (user messages are more reliably followed than system prompt instructions)
+      const memoryFileName = this.getMemoryFileName(agentId)
+      promptText += `\n\nIMPORTANT: First, read the \`${memoryFileName}\` file in the working directory — it has workspace config, skills, and project context.`
+    }
 
     // A reassigned task's earlier conversation is prepared here, before the
     // prompt is shown, so the transcript note sits ahead of the prompt.
+    // A runner prompt never carries local transcripts (they can hold secrets or local URLs).
     const nativeFirstPrompt = newSession.nativeResumeAwaitingAck === true
-    const handoff = nativeFirstPrompt ? null : this.prepareContextHandoff(taskId, agentId)
+    const handoff = nativeFirstPrompt || onRunner ? null : this.prepareContextHandoff(taskId, agentId)
     if (handoff?.announce) this.announceContextHandoff(adapterSessionId, taskId, handoff)
 
     // Show the full prompt in the UI so the user can see the complete
@@ -3920,6 +3991,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     // task-context reminder to the outgoing message instead of system.
     const baseSystemPrompt = agent.config?.system_prompt || ''
 
+    // Runner sessions never get local secrets, the broker or local API keys.
+    const onRunner = this.runsOnRunner(agentId, taskId)
+
     // Build session config
     const sessionConfig: SessionConfig = {
       agentId,
@@ -3934,13 +4008,13 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       harnessHome: this.resolveAgentInstance(agent)?.home,
       permissionMode: agent.config?.permission_mode,
       sandboxMode: agent.config?.sandbox_mode,
-      apiKeys: agent.config?.api_keys,
+      apiKeys: onRunner ? undefined : agent.config?.api_keys,
       tillDone: this.shouldEnableTillDone(taskId, task),
-      suggestNextPrompt: this.shouldSuggestNextPrompt(taskId, task)
+      suggestNextPrompt: this.shouldSuggestNextPrompt(taskId, task, agentId)
     }
 
     // Setup secret broker session if agent has secrets
-    const secretToken = this.setupSecretSession(agentId)
+    const secretToken = onRunner ? undefined : this.setupSecretSession(agentId)
     if (secretToken) {
       const brokerPort = getSecretBrokerPort()
       if (brokerPort) {
@@ -3951,7 +4025,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     }
 
     // Populate secret env vars + system prompt awareness
-    const secretIds = secretIdsForAgent(agent)
+    const secretIds = onRunner ? undefined : secretIdsForAgent(agent)
     if (secretIds && secretIds.length > 0) {
       const secretRecords = this.db.getSecretsByIds(secretIds)
       const secretsWithValues = this.db.getSecretsWithValues(secretIds)
@@ -4086,6 +4160,23 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         taskId,
         status: 'idle'
       })
+      // A runner kept working while the app was closed: show what it did since the saved rev.
+      const drainBackfill = (adapter as unknown as { drainBackfill?: (id: string) => MessagePart[] }).drainBackfill
+      if (onRunner && typeof drainBackfill === 'function') {
+        const missed = drainBackfill.call(adapter, adapterSessionId)
+        if (missed.length > 0) {
+          const session = this.sessions.get(adapterSessionId)
+          for (const part of missed) if (part.id) session?.seenPartIds.add(part.id)
+          this.sendToRenderer('agent:output-batch', {
+            sessionId: adapterSessionId,
+            taskId,
+            messages: missed.map((part) => ({
+              id: part.id, role: part.role ?? 'assistant', content: part.content || part.text || '',
+              partType: String(part.type), tool: part.tool, taskProgress: part.taskProgress, receivedAt: part.receivedAt
+            }))
+          })
+        }
+      }
       analytics()?.record('provider.session.recovered', {
         provider: getAgentProvider(agent),
         strategy: 'resume-thread',
@@ -4322,11 +4413,16 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     const agent = this.db.getAgent(agentId)
     if (!agent) throw new Error(`Agent not found: ${agentId}`)
     const live = this.findSessionByTaskId(taskId)
-    if (existingOnly || (!fresh && this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
+    // An explicit Reassign of a runner task is the user's authorization to replace its
+    // session. It is acted on before a live session is reused or a saved one resumed.
+    const reassign = fresh ? null : this.pendingRunnerFresh(taskId, agentId)
+    if (existingOnly || (!fresh && !reassign && this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
+      // A reassigned runner task must not re-attach to the session it was moved from.
+      if (reassign) return ''
       if (live?.session.agentId === agentId) return live.sessionId
       const saved = this.db.getTask(taskId)?.session_id
       if (!saved) return ''
-      const adapter = this.getAdapter(agentId)
+      const adapter = this.getAdapter(agentId, taskId)
       if (!adapter) throw new Error(`No adapter available for agent ${agentId}`)
       try { return await this.resumeAdapterSession(adapter, agentId, taskId, saved) } catch (error) {
         this.recordSessionDecision(taskId, 'resume', saved, saved, 'preserved_error', sessionErrorClass(error))
@@ -4334,6 +4430,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         throw error
       }
     }
+    if (reassign) fresh = reassign
     if (!fresh && live && live.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
       this.recordSessionDecision(taskId, 'continue', live.sessionId, live.sessionId, 'reuse_live')
       return live.sessionId
@@ -4349,7 +4446,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         await this.stopSession(live.sessionId, false)
       }
     }
-    const adapter = this.getAdapter(agentId)
+    const adapter = this.getAdapter(agentId, taskId)
     if (!adapter) throw new Error(`No adapter available for agent ${agentId}`)
     const saved = this.db.getTask(taskId)?.session_id
     if (saved && !fresh) {
@@ -4365,6 +4462,11 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           }
           throw new Error('Resume did not return a session; saved session preserved')
         } catch (error) {
+          const gone = this.runnerGoneError(taskId, agentId, error)
+          if (gone) {
+            this.recordSessionDecision(taskId, 'resume', saved, saved, 'preserved_error', 'thread_missing')
+            throw gone
+          }
           const kind = sessionErrorClass(error)
           if (kind === 'thread_missing' || kind === 'thread_incompatible') {
             fresh = { reason: kind, caller: 'resume' }
@@ -4379,6 +4481,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       }
     }
     if (live && this.sessions.has(live.sessionId)) await this.stopSession(live.sessionId, false)
+    // An explicit restart or Reassign on a runner ends the saved Spaces session and
+    // forgets its record, so the new session cannot reuse a dead or old one.
+    if (fresh && this.runsOnRunner(agentId, taskId)) await this.enterpriseRunnerRuntime?.service.discardSession(taskId)
     workspaceDir ||= await this.setupWorktreeIfNeeded(taskId)
     return this.startAdapterSession(adapter, agentId, taskId, workspaceDir, skipInitialPrompt, fresh)
   }
@@ -4815,7 +4920,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     const agentId = task?.agent_id
     if (!sessionId || !agentId) return
 
-    const adapter = this.getAdapter(agentId)
+    const adapter = this.getAdapter(agentId, taskId)
     if (!adapter || typeof adapter.getPersistedMessages !== 'function') return
 
     this.backfillInFlight.add(taskId)
@@ -4985,13 +5090,18 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     this.assertLocalHelpAllowed(taskId)
     if (!this.db.getAgent(agentId)) throw new Error(`Agent not found: ${agentId}`)
     return this.withTaskSessionLock(taskId, async () => {
+      // A reassigned runner task does not re-attach to the session it was moved from.
+      if (this.pendingRunnerFresh(taskId, agentId)) {
+        this.sessionResumeFailures.set(taskId, 'This task was moved to another runner. Send a message to start the new session.')
+        return ''
+      }
       const live = this.findSessionByTaskId(taskId)
       if (live?.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
         this.sessionResumeFailures.delete(taskId)
         return live.sessionId
       }
       const saved = this.db.getTask(taskId)?.session_id || sessionId
-      const adapter = this.getAdapter(agentId)
+      const adapter = this.getAdapter(agentId, taskId)
       if (!adapter) throw new Error(`No adapter available for agent ${agentId}`)
       try {
         const id = await this.resumeAdapterSession(adapter, agentId, taskId, saved)
@@ -4999,6 +5109,11 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         else this.sessionResumeFailures.set(taskId, 'The assigned agent cannot use the saved conversation. Use Restart to start a new session with prior context.')
         return id
       } catch (error) {
+        const gone = this.runnerGoneError(taskId, agentId, error)
+        if (gone) {
+          this.recordSessionDecision(taskId, 'attach', saved, saved, 'preserved_error', 'thread_missing')
+          throw gone
+        }
         this.recordSessionDecision(taskId, 'attach', saved, saved, 'preserved_error', sessionErrorClass(error))
         if (isSessionGoneMessage(error instanceof Error ? error.message : error)) {
           const reason = sessionErrorClass(error) === 'thread_missing' ? 'The saved conversation is missing.' : 'The agent cannot use the saved conversation.'
@@ -5460,7 +5575,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     this.stopAdapterPolling(sessionId)
 
     // Abort via adapter
-    const adapter = this.getAdapter(session.agentId)
+    const adapter = this.getAdapter(session.agentId, session.taskId)
     if (adapter) {
       try {
         const sessionConfig = await this.buildSessionConfig(session.agentId, session.taskId, session.workspaceDir)
@@ -5502,7 +5617,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     this.promptSuggestions.endSession(sessionId)
 
     this.stopAdapterPolling(sessionId)
-    const adapter = session.adapter ?? this.getAdapter(session.agentId)
+    const adapter = session.adapter ?? this.getAdapter(session.agentId, session.taskId)
     if (!adapter) return
     try {
       const sessionConfig = await this.buildSessionConfig(session.agentId, session.taskId, session.workspaceDir)
@@ -5545,10 +5660,13 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     this.overloadRetryTracker.reset(sessionId)
 
     // Destroy via adapter
-    const adapter = this.getAdapter(session.agentId)
+    const adapter = this.getAdapter(session.agentId, session.taskId)
     if (adapter) {
       try {
         const sessionConfig = await this.buildSessionConfig(session.agentId, session.taskId, session.workspaceDir)
+        // A user Stop (resetTaskStatus) ends a runner session on the server.
+        // Quit and the idle release only detach, so it resumes after a restart.
+        if (resetTaskStatus && typeof adapter.endSession === 'function') await adapter.endSession(sessionId, sessionConfig)
         await adapter.destroySession(sessionId, sessionConfig)
       } catch (error) {
         console.error(`[AgentManager] Error destroying adapter session:`, error)
@@ -5794,7 +5912,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
     // Sync any attachments added mid-session into the workspace so
     // the agent can reference them immediately.
-    if (session.workspaceDir) {
+    if (session.workspaceDir && !this.runsOnRunner(session.agentId, session.taskId)) {
       this.syncAttachmentsToWorkspace(session.taskId, session.workspaceDir)
     }
 
@@ -5832,7 +5950,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     // handoff is only sent if that prompt finds no session (see fallBackToHandoff).
     const nativeFirstPrompt = session.nativeResumeAwaitingAck === true
     // First message of a session that took over a reassigned task: announce the carried-over context.
-    const handoff = nativeFirstPrompt ? null : this.prepareContextHandoff(session.taskId, session.agentId)
+    const onRunnerSend = this.runsOnRunner(session.agentId, session.taskId)
+    const handoff = nativeFirstPrompt || onRunnerSend ? null : this.prepareContextHandoff(session.taskId, session.agentId)
     if (handoff?.announce) this.announceContextHandoff(sessionId, session.taskId, handoff)
 
     // Show user's message in UI
@@ -5875,8 +5994,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     // systemPrompt which some adapters only consult when spawning a fresh
     // process). It's appended here, not shown in the UI (userFacingMessage
     // above), same treatment as the attachment-context block below.
-    let promptText = this.buildMessageWithAttachmentContext(session, message, attachments)
-    if (currentTask) {
+    // Runner follow-ups carry only the user's text: local tools, attachment
+    // paths and artifact instructions mean nothing there and web participants see them.
+    let promptText = onRunnerSend ? message : this.buildMessageWithAttachmentContext(session, message, attachments)
+    if (currentTask && !onRunnerSend) {
       promptText += this.buildTaskContextReminder(currentTask, liveTaskContextMode)
     }
     if (handoff) promptText = handoff.block + CONTEXT_HANDOFF_SEPARATOR + promptText
@@ -5939,7 +6060,16 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       decision: approved ? 'approved' : 'rejected'
     })
 
-    const adapter = this.getAdapter(session.agentId)
+    const adapter = this.getAdapter(session.agentId, session.taskId)
+
+    // A runner approval is answered by Allow / Reject only, never by free text: a
+    // message must be one of the options the runner offered. (Clients send the boolean
+    // alone, or the option's label.) Questions still take typed answers.
+    if (this.runsOnRunner(session.agentId, session.taskId) && responseType !== 'question' && message && message.trim()) {
+      const pending = (adapter as unknown as { getPendingApproval?: (id: string) => { options: Array<{ name: string }> } | null })?.getPendingApproval?.(sessionId)
+      const labels = (pending?.options ?? [{ name: 'Allow' }, { name: 'Reject' }]).map((o) => o.name.trim().toLowerCase())
+      if (!labels.includes(message.trim().toLowerCase())) throw new Error('A runner approval is answered with Allow or Reject only.')
+    }
 
     const approvalAdapter = adapter && 'respondToApproval' in adapter
       && typeof (adapter as unknown as AcpAgentAdapter).respondToApproval === 'function'
@@ -7299,6 +7429,41 @@ Important:
     }
   }
 
+  /** Setting written by the runner service when the user reassigns a runner task. */
+  private static runnerFreshKey(taskId: string): string { return `enterprise-runner:fresh:${taskId}` }
+
+  /**
+   * The user's explicit "Reassign" of a runner task, if it has not been acted on
+   * yet. It only ever applies to a task that runs on a runner: on any other task
+   * it is stale (the user went back to This Mac or changed the agent) and is dropped,
+   * so it can never replace a local session.
+   */
+  private pendingRunnerFresh(taskId: string, agentId: string): FreshSessionIntent | null {
+    const key = AgentManager.runnerFreshKey(taskId)
+    if (!this.db.getSetting(key)) return null
+    if (this.runsOnRunner(agentId, taskId)) return { reason: 'user_restart', caller: 'reassign_runner' }
+    this.db.deleteSetting(key)
+    return null
+  }
+
+  /** A runner session that was deleted in Spaces is not a recoverable thread: say so plainly. */
+  private runnerGoneError(taskId: string, agentId: string, error: unknown): Error | null {
+    if (!(error instanceof Error) || error.name !== 'RunnerSessionGoneError' || !this.runsOnRunner(agentId, taskId)) return null
+    const message = 'This session was deleted in Spaces. Start a new session, or reassign the task to another runner.'
+    this.sessionResumeFailures.set(taskId, message)
+    return new Error(message)
+  }
+
+  /** True when this task's running state lives on a runner (a session in flight or a live one). */
+  isTaskSessionBusy(taskId: string): boolean {
+    return !!this.findSessionByTaskId(taskId) || this.taskSessionOperations.has(taskId)
+  }
+
+  /** Runs `operation` under the task's session lock, like a resume or a start would. */
+  runExclusive<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
+    return this.withTaskSessionLock(taskId, operation)
+  }
+
   /**
    * Plans a resume of the task's backend session on `agentId`. With no handoff
    * marker the session belongs to the current agent, so it is resumed natively.
@@ -7306,6 +7471,9 @@ Important:
    * under a shareable instance resumes natively, anything else continues by handoff.
    */
   private planResume(taskId: string, agentId: string, sessionId: string): ContinuationPlan {
+    // A runner session is never replaced by a plan: it resumes from Spaces, or the
+    // user restarts it. (No handoff is ever sent to a runner, so a marker cannot apply.)
+    if (this.runsOnRunner(agentId, taskId) && this.enterpriseRunnerRuntime?.service.isRunnerSession(taskId, sessionId)) return 'native-resume'
     const marker = parseContextHandoffMarker(this.db.getSetting(contextHandoffSettingKey(taskId)))
     if (!marker) return 'native-resume'
     const from = marker.fromAgentId ? this.db.getAgent(marker.fromAgentId) : undefined
@@ -7495,6 +7663,8 @@ Important:
     attachments: MessageAttachmentRef[] | undefined,
     cause: unknown
   ): Promise<void> {
+    // A runner session is never replaced by a fallback: surface the error, keep the session.
+    if (this.runsOnRunner(session.agentId, session.taskId)) throw cause instanceof Error ? cause : new Error(String(cause))
     const reason = cause instanceof Error ? cause.message : String(cause)
     console.warn(`[AgentManager] Native resume of ${sessionId} failed on its first prompt (${reason}); task ${session.taskId} continues by handoff`)
     session.nativeResumeAwaitingAck = false
@@ -7521,6 +7691,8 @@ Important:
    */
   async handleTaskAgentChanged(taskId: string): Promise<void> {
     this.promptSuggestions.clearTask(taskId)
+    // A pending Reassign belonged to the previous agent.
+    this.db.deleteSetting(AgentManager.runnerFreshKey(taskId))
     await this.stopByTaskId(taskId)
   }
 

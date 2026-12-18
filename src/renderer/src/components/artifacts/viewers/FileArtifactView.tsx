@@ -10,6 +10,6 @@ export function FileArtifactView({ artifact, artifactApi, refreshTrigger = 0 }: 
   return <ArtifactViewState loading={state.loading} error={state.error} missing={state.content === null}>
     {media?.mimeType?.startsWith('video/') ? <video controls src={media.content} className="h-full w-full object-contain" />
       : media?.mimeType?.startsWith('audio/') ? <audio controls src={media.content} className="w-full" />
-        : <pre className="h-full overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-xs text-foreground/80">{text ?? 'Binary file preview is not available. Use Copy file to open it in another application.'}</pre>}
+        : <pre className="h-full overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-xs text-foreground/80">{text ?? (artifact.source === 'spaces' ? 'Binary file preview is not available. Open it in Spaces to download it.' : 'Binary file preview is not available. Use Copy file to open it in another application.')}</pre>}
   </ArtifactViewState>
 }

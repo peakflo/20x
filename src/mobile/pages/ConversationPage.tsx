@@ -7,6 +7,7 @@ import { useAgentStore, SessionStatus, type AgentMessage } from '../stores/agent
 import { api } from '../api/client'
 import { onEvent } from '../api/websocket'
 import { useConnectionStore } from '../stores/connection-store'
+import { useRemoteTaskStore } from '../stores/remote-task-store'
 import { PromptSuggestionCard } from '../../renderer/src/components/agents/PromptSuggestionCard'
 import { PROMPT_SUGGESTION_CHANNEL, type PromptSuggestionEvent } from '@shared/prompt-suggestion'
 import { useSessionControls } from '../hooks/useSessionControls'
@@ -146,6 +147,9 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const hydrateArtifacts = useArtifactStore((s) => s.hydrate)
   const artifacts = artifactsByTask.get(taskId) || EMPTY_ARTIFACTS
   const openArtifact = useCallback((artifact: Artifact) => onNavigate({ page: 'artifact', taskId, artifactId: artifact.id }), [onNavigate, taskId])
+
+  // Whether this task runs on a runner decides how typed text is treated (see handleSend).
+  useEffect(() => { void useRemoteTaskStore.getState().load(taskId) }, [taskId])
 
   // Bind this task's transcript from the durable projection on open (and taskId
   // change). The view renders projection state; live updates arrive as deltas.
@@ -293,8 +297,11 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
       const currentSession = useAgentStore.getState().sessions.get(taskId)
       if (!currentSession?.sessionId) return
       try {
-        if (isQuestion) {
-          const activeQuestion = currentSession.messages.find((item) => item.id === activeQuestionId)
+        const activeQuestion = isQuestion ? currentSession.messages.find((item) => item.id === activeQuestionId) : undefined
+        // On a runner, typed text is a normal message and never answers a permission request:
+        // only Allow / Reject on the approval card can (the same rule as desktop).
+        const runnerPermission = !!useRemoteTaskStore.getState().states[taskId] && activeQuestion?.tool?.name === 'permission'
+        if (isQuestion && !runnerPermission) {
           const responseType = activeQuestion?.tool?.name === 'permission' ? 'permission' : 'question'
           await api.sessions.approve(currentSession.sessionId, true, message, responseType, activeQuestion?.tool?.requestId)
           captureAnalyticsEvent('agent_approval_responded', {

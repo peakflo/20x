@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { AgentTranscriptPanel } from './AgentTranscriptPanel'
 import { SessionStatus } from '@/stores/agent-store'
 import { usePromptSuggestionStore } from '@/stores/prompt-suggestion-store'
+import { RemoteDecisionContext, RemoteTaskContext } from '@/hooks/use-remote-task-state'
 
 const event = (over: Record<string, unknown> = {}) => ({
   taskId: 'task-1', sessionId: 's1', runId: 's1:1', text: 'run the tests', ...over
@@ -133,5 +134,32 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
     const text = screen.getByTestId('prompt-suggestion-text')
     expect(text).toHaveAttribute('dir', 'auto')
     expect(text.className).toContain('break-words')
+  })
+})
+
+describe('AgentTranscriptPanel suggestion card on a runner approval', () => {
+  beforeEach(() => usePromptSuggestionStore.setState({ byTask: {}, dismissed: {} }))
+  afterEach(() => { cleanup(); vi.clearAllMocks() })
+
+  it.each(['Tab', 'ArrowRight'])('%s only fills the composer and never answers the approval', (key) => {
+    const onSend = vi.fn()
+    const decide = vi.fn()
+    const approval = {
+      id: 'p1', role: 'assistant', content: '', timestamp: new Date(), partType: 'question',
+      tool: { name: 'permission', status: 'pending', requestId: 'p1', questions: [{ header: '', question: 'git push', options: [{ label: 'Allow' }, { label: 'Reject' }] }] }
+    }
+    render(
+      <RemoteTaskContext.Provider value={{ taskId: 'task-1', sync: 'live' } as never}>
+        <RemoteDecisionContext.Provider value={decide}>
+          <AgentTranscriptPanel taskId="task-1" messages={[approval] as never} status={SessionStatus.IDLE} onStop={() => undefined} onSend={onSend} />
+        </RemoteDecisionContext.Provider>
+      </RemoteTaskContext.Provider>
+    )
+    act(() => usePromptSuggestionStore.getState().apply(event({ text: 'Allow' }) as never))
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.keyDown(box, { key })
+    expect(box.value).toBe('Allow') // inserted as draft text only
+    expect(onSend).not.toHaveBeenCalled()
+    expect(decide).not.toHaveBeenCalled()
   })
 })
