@@ -5522,6 +5522,48 @@ describe('task session continuity invariant', () => {
     expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('The fault is in checkout.ts')
   })
 
+  it.each(['agent-1', 'agent-2'])('starts %s after completed triage with one prompt and the prior context', async assigned => {
+    const { manager, task, settings, adapter } = setup('codex', null)
+    Object.assign(task, { status: TaskStatus.NotStarted, agent_id: null })
+    vi.spyOn(manager, 'resolveDefaultAgentId').mockReturnValue('agent-1')
+    adapter.createSession.mockResolvedValueOnce('triage-thread')
+    await manager.startTask(task.id, { preferSubtasks: false })
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledOnce())
+    task.agent_id = assigned
+    await manager.transitionToIdle('triage-thread', manager.sessions.get('triage-thread'))
+    expect(task).toMatchObject({ status: TaskStatus.NotStarted, session_id: null })
+    expect(manager.sendToRenderer).toHaveBeenCalledWith('agent:status', expect.objectContaining({
+      sessionId: 'triage-thread', status: 'idle', completedTriageId: 'triage-thread'
+    }))
+    expect(manager.sessions.has('triage-thread')).toBe(false)
+    expect(adapter.destroySession).toHaveBeenCalledOnce()
+    await expect(manager.resumeSession(assigned, task.id, 'triage-thread')).resolves.toBe('')
+    await manager.startSession(assigned, task.id)
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledTimes(2))
+    expect(adapter.resumeSession).not.toHaveBeenCalled()
+    expect(adapter.sendPrompt.mock.calls[1][1][0].text).toContain('Work on task: "Fix checkout"')
+    expect(adapter.sendPrompt.mock.calls[1][1][0].text).toContain('The fault is in checkout.ts')
+    expect(task.session_id).toBe('new-thread')
+    expect(JSON.parse(settings.get('session-history:task-1')!)[0]).toMatchObject({
+      oldId: 'triage-thread', newId: 'new-thread', decision: 'triage_handoff'
+    })
+  })
+
+  it('keeps a newer work session when a delayed triage poll finishes', async () => {
+    const { manager, task, adapter, settings } = setup('codex', null)
+    Object.assign(task, { status: TaskStatus.NotStarted, agent_id: null })
+    vi.spyOn(manager, 'resolveDefaultAgentId').mockReturnValue('agent-1')
+    adapter.createSession.mockResolvedValueOnce('triage-thread')
+    await manager.startTask(task.id, { preferSubtasks: false })
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledOnce())
+    Object.assign(task, { status: TaskStatus.AgentWorking, agent_id: 'agent-2', session_id: 'work-thread' })
+    await manager.transitionToIdle('triage-thread', manager.sessions.get('triage-thread'))
+    expect(task).toMatchObject({ status: TaskStatus.AgentWorking, session_id: 'work-thread' })
+    expect(settings.has('triage-session:task-1')).toBe(false)
+    expect(manager.sessions.has('triage-thread')).toBe(false)
+    expect(adapter.destroySession).toHaveBeenCalledWith('triage-thread', expect.anything())
+  })
+
   it('continues a completed triage session by a recorded handoff', async () => {
     const { manager, settings, adapter } = setup()
     settings.set('triage-session:task-1', 'saved-thread')

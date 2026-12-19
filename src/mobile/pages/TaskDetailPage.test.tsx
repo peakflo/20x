@@ -484,6 +484,27 @@ describe('TaskDetailPage', () => {
     expect(startButton).toBeUndefined()
   })
 
+  it('starts triage through the main process without changing the task status first', async () => {
+    const task = makeTask({ agent_id: null })
+    const agent = {
+      id: 'default', name: 'Default', server_url: '', is_default: true,
+      config: { coding_agent: 'codex', model: 'gpt-6' }, created_at: '', updated_at: ''
+    }
+    useAgentStore.setState({ agents: [agent] })
+    useTaskStore.setState({ tasks: [task], isLoading: false })
+    const update = vi.spyOn(useTaskStore.getState(), 'updateTask')
+    const start = vi.spyOn(api.sessions, 'start').mockResolvedValue({ sessionId: 'triage' })
+    try {
+      const view = render(<TaskDetailPage taskId={task.id} onNavigate={mockNavigate} />)
+      fireEvent.click(view.getByTestId('main-cta-triage'))
+      await waitFor(() => expect(start).toHaveBeenCalledWith(agent.id, task.id))
+      expect(update).not.toHaveBeenCalled()
+    } finally {
+      start.mockRestore()
+      update.mockRestore()
+    }
+  })
+
   it('blocks Triage and shows a config warning naming the default agent when unconfigured', () => {
     const unconfiguredDefault = {
       id: 'agent-default',

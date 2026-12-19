@@ -2497,7 +2497,9 @@ export class AgentManager extends EventEmitter {
 
     // Check before the external create as well as at the saved-ID write.
     this.assertSessionReplacement(taskId, fresh)
+    // Completed triage is history, never a resumable work session.
     const previousSessionId = this.db.getTask(taskId)?.session_id || this.findSessionByTaskId(taskId)?.sessionId
+      || (fresh?.reason === 'triage_handoff' ? this.db.getSetting(`triage-session:${taskId}`) : null)
     const previousHandoff = parseContextHandoffMarker(this.db.getSetting(contextHandoffSettingKey(taskId)))
     if (previousSessionId && (!previousHandoff || previousHandoff.fromAgentId === agentId)) {
       this.db.setSetting(contextHandoffSettingKey(taskId), JSON.stringify({
@@ -3875,8 +3877,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
     const agent = this.db.getAgent(agentId)!
 
-    // A session of another harness cannot be resumed here. Drop the reference
-    // and return the sentinel; the caller starts a new session, which receives the handoff.
+    // A stale client can still request the ID after the task was detached.
+    if (this.db.getSetting(`triage-session:${taskId}`) === adapterSessionId) return ''
     const resumePlan = this.planResume(taskId, agentId, adapterSessionId)
     if (resumePlan !== 'native-resume') {
       // The caller starts a new session, which receives the handoff. The old
@@ -4065,6 +4067,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         assistantTextKeys: resumedAssistantTextKeys,
         adapter,
         pollingStarted: false,
+        isTriageSession,
         secretSessionToken: secretToken,
         taskContextMode: resumeTaskContextMode,
         nativeResumeAwaitingAck: true,
@@ -4352,10 +4355,12 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     const adapter = this.getAdapter(agentId)
     if (!adapter) throw new Error(`No adapter available for agent ${agentId}`)
     const saved = this.db.getTask(taskId)?.session_id
+    const triageId = this.db.getSetting(`triage-session:${taskId}`)
+    if (!fresh && triageId && (!saved || saved === triageId)) {
+      fresh = { reason: 'triage_handoff', caller: 'resolveTaskSession' }
+    }
     if (saved && !fresh) {
-      const triageDone = this.db.getSetting(`triage-session:${taskId}`) === saved
-      if (triageDone) fresh = { reason: 'triage_handoff', caller: 'resolveTaskSession' }
-      else if (this.planResume(taskId, agentId, saved) !== 'native-resume') fresh = { reason: 'agent_changed', caller: 'resolveTaskSession' }
+      if (this.planResume(taskId, agentId, saved) !== 'native-resume') fresh = { reason: 'agent_changed', caller: 'resolveTaskSession' }
       else {
         try {
           const resumed = await this.resumeAdapterSession(adapter, agentId, taskId, saved)
@@ -5243,27 +5248,27 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
     // In triage mode, set status back to NotStarted (now with agent_id assigned) and return early
     if (session.isTriageSession) {
+      if (this.sessions.get(sessionId) !== session) return
       session.status = 'idle'
-      console.log(`[AgentManager] Triage session completed for task ${session.taskId}, reverting to NotStarted`)
-      this.db.setSetting(`triage-session:${session.taskId}`, sessionId)
-      this.updateTaskFromLocalAgent(session.taskId, { status: TaskStatus.NotStarted })
-      await yieldEventLoop()
+      // A delayed poll must not reset a task that has already started work.
+      if (this.db.getTask(session.taskId)?.session_id === sessionId) {
+        console.log(`[AgentManager] Triage session completed for task ${session.taskId}, reverting to NotStarted`)
+        this.db.setSetting(`triage-session:${session.taskId}`, sessionId)
+        const updated = this.updateTaskFromLocalAgent(session.taskId, { status: TaskStatus.NotStarted, session_id: null })
 
-      this.sendToRenderer('task:updated', {
-        taskId: session.taskId,
-        updates: this.db.getTask(session.taskId) || { status: TaskStatus.NotStarted, session_id: null }
-      })
-
-      this.sendToRenderer('agent:status', {
-        sessionId, agentId: session.agentId, taskId: session.taskId, status: 'idle'
-      })
-
-      // Clean up backend session — triage is done, no need to keep it.
-      // Release it through the adapter first: otherwise the agent CLI process and
-      // its task-management MCP child stay alive with no handle left to stop them.
-      await this.releaseAdapterSession(sessionId, 'triage_completed')
+        this.sendToRenderer('task:updated', {
+          taskId: session.taskId,
+          updates: updated || { status: TaskStatus.NotStarted, session_id: null }
+        })
+        this.sendToRenderer('agent:status', {
+          sessionId, agentId: session.agentId, taskId: session.taskId, status: 'idle', completedTriageId: session.id
+        })
+      }
+      // Capture the adapter for cleanup and detach before yielding to a new Start.
+      const release = this.releaseAdapterSession(sessionId, 'triage_completed')
       this.sessions.delete(sessionId)
       this.schedulePowerSaveBlockerUpdate()
+      await release
       console.log(`[SessionTracker] DESTROYED session=${sessionId} task=${session.taskId} reason=triage_completed`)
       return
     }

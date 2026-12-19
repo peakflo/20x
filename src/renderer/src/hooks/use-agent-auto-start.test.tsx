@@ -3,13 +3,14 @@ import { renderHook, act } from '@testing-library/react'
 import { useAgentAutoStart } from './use-agent-auto-start'
 import { useAgentSchedulerStore } from '@/stores/agent-scheduler-store'
 import { useAgentStore, SessionStatus } from '@/stores/agent-store'
+import type { AgentStatusEvent } from '@/types/electron.d'
 import { TaskStatus } from '@/types'
 import type { Agent, WorkfloTask } from '@/types'
 import type { Mock } from 'vitest'
 
 const mockElectronAPI = window.electronAPI
 
-function getLatestAgentStatusCallback(): ((event: { sessionId: string; agentId: string; taskId: string; status: SessionStatus }) => void) | undefined {
+function getLatestAgentStatusCallback(): ((event: AgentStatusEvent) => void) | undefined {
   const calls = (mockElectronAPI.onAgentStatus as unknown as Mock).mock.calls
   const latest = calls[calls.length - 1]
   return latest?.[0]
@@ -95,7 +96,7 @@ describe('useAgentAutoStart', () => {
     vi.useRealTimers()
   })
 
-  it('sets status to triaging before starting triage session', async () => {
+  it('leaves the triage transition to the main process', async () => {
     const task = makeTask()
     const triageAgent = makeAgent({ id: 'agent-triage', is_default: true })
 
@@ -113,12 +114,8 @@ describe('useAgentAutoStart', () => {
       await Promise.resolve()
     })
 
-    expect(mockElectronAPI.db.updateTask).toHaveBeenCalledWith(task.id, { status: TaskStatus.Triaging })
+    expect(mockElectronAPI.db.updateTask).not.toHaveBeenCalledWith(task.id, { status: TaskStatus.Triaging })
     expect(mockElectronAPI.agentSession.start).toHaveBeenCalledWith(triageAgent.id, task.id, undefined, undefined)
-
-    const updateCallOrder = (mockElectronAPI.db.updateTask as unknown as Mock).mock.invocationCallOrder[0]
-    const startCallOrder = (mockElectronAPI.agentSession.start as unknown as Mock).mock.invocationCallOrder[0]
-    expect(updateCallOrder).toBeLessThan(startCallOrder)
   })
 
   it('does not triage recurring parent template tasks', async () => {
@@ -204,7 +201,7 @@ describe('useAgentAutoStart', () => {
     })
 
     // Should triage the instance normally
-    expect(mockElectronAPI.db.updateTask).toHaveBeenCalledWith(instanceTask.id, { status: TaskStatus.Triaging })
+    expect(mockElectronAPI.db.updateTask).not.toHaveBeenCalledWith(instanceTask.id, { status: TaskStatus.Triaging })
     expect(mockElectronAPI.agentSession.start).toHaveBeenCalledWith(triageAgent.id, instanceTask.id, undefined, undefined)
   })
 
@@ -237,9 +234,20 @@ describe('useAgentAutoStart', () => {
 
     await act(async () => {
       getLatestAgentStatusCallback()?.({
+        sessionId: '', agentId: triageAgent.id, taskId: task.id,
+        status: SessionStatus.IDLE, pendingSend: false
+      })
+      vi.advanceTimersByTime(600)
+      await Promise.resolve()
+    })
+    expect(mockElectronAPI.agentSession.start).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      getLatestAgentStatusCallback()?.({
         sessionId: 'triage-session',
         agentId: triageAgent.id,
         taskId: task.id,
+        completedTriageId: 'triage-session',
         status: SessionStatus.IDLE
       })
       vi.advanceTimersByTime(600)
@@ -480,6 +488,7 @@ describe('useAgentAutoStart', () => {
         sessionId: 'triage-session',
         agentId: triageAgent.id,
         taskId: task.id,
+        completedTriageId: 'triage-session',
         status: SessionStatus.IDLE
       })
       vi.advanceTimersByTime(600)

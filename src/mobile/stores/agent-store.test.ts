@@ -272,6 +272,18 @@ describe('useAgentStore (projection model)', () => {
   })
 
   describe('agent:status (state only, never messages)', () => {
+    it('detaches completed triage even off screen and ignores late completion for older sessions', () => {
+      const store = useAgentStore.getState()
+      store.initSession('task-1', 'temporary-id', 'default')
+      const done = { taskId: 'task-1', sessionId: 'triage', agentId: 'default', status: SessionStatus.IDLE, completedTriageId: 'temporary-id' }
+      statusHandler(done)
+      expect(useAgentStore.getState().sessions.get('task-1')?.sessionId).toBeNull()
+      store.initSession('task-1', 'work', 'assigned')
+      statusHandler({ ...done, sessionId: 'work', status: SessionStatus.WORKING, completedTriageId: undefined })
+      statusHandler(done)
+      expect(useAgentStore.getState().sessions.get('task-1')).toMatchObject({ sessionId: 'work', status: SessionStatus.WORKING })
+    })
+
     it('updates status without touching the derived messages', async () => {
       await useAgentStore.getState().bindTranscript('task-1')
       setSession('task-1', SessionStatus.WORKING)

@@ -152,18 +152,17 @@ export function TaskDetailPage({ taskId, onNavigate }: { taskId: string; onNavig
     if (!defaultAgent) return
     busyRef.current = true
     try {
-      await updateTask(task.id, { status: TaskStatus.Triaging })
+      // The main process starts triage and rolls back the status on failure.
       initSession(task.id, '', defaultAgent.id)
       const { sessionId } = await api.sessions.start(defaultAgent.id, task.id)
       initSession(task.id, sessionId, defaultAgent.id)
     } catch (e) {
       console.error('Failed to triage:', e)
       endSession(task.id)
-      await updateTask(task.id, { status: TaskStatus.NotStarted })
     } finally {
       busyRef.current = false
     }
-  }, [task, agents, updateTask, initSession, endSession])
+  }, [task, agents, initSession, endSession])
 
   const handleUpdateSkillIds = useCallback(async (ids: string[] | null) => {
     if (!task) return
