@@ -164,6 +164,29 @@ describe('CodexAppServerAdapter', () => {
     })
   })
 
+  it('keeps idle history reads separate from the live stream when the last delta arrives late', async () => {
+    const adapter = new CodexAppServerAdapter()
+    const session = createSession()
+    adapterPrivate(adapter).sessions.set(session.sessionId, session)
+    const config = { agentId: 'agent', taskId: 'task-1', workspaceDir: '/tmp' }
+    const messages = new Set<string>()
+    const parts = new Set<string>()
+    const lengths = new Map<string, string>()
+    const poll = () => adapter.pollMessages(session.sessionId, messages, parts, lengths, config)
+    const push = (delta: string) => {
+      const event = { method: 'item/agentMessage/delta', params: { itemId: 'a', delta } }
+      session.messageBuffer.push(event)
+      session.permanentMessages.push(event)
+    }
+
+    push('Almost')
+    await poll()
+    const history = await adapter.getAllMessages(session.sessionId, config)
+    push(' done')
+    expect((await poll())[0]).toMatchObject({ text: 'Almost done', update: true })
+    expect(history[0].parts[0].text).toBe('Almost')
+  })
+
   it('converts generic assistant message items into final text parts', () => {
     const adapter = adapterPrivate(new CodexAppServerAdapter())
     const session = createSession()
