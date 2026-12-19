@@ -215,22 +215,12 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
       triagingRef.current.add(taskId)
 
       try {
-        // Update task status to Triaging
-        await taskApi.update(taskId, { status: TaskStatus.Triaging })
-
-        // Start the default agent session for this task
+        // startTask owns the transition. Pre-setting Triaging forces resume-only mode.
         incrementRunningCount(defaultAgent.id)
         await start(defaultAgent.id, taskId)
       } catch (error) {
         console.error(`[AutoStart] Failed to start triage for task ${taskId}:`, error)
         triagingRef.current.delete(taskId)
-
-        // Revert status to NotStarted
-        try {
-          await taskApi.update(taskId, { status: TaskStatus.NotStarted })
-        } catch {
-          // ignore revert error
-        }
 
         decrementRunningCount(defaultAgent.id)
       }
@@ -544,6 +534,8 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
 
       // Handle triage session completion
       if (triagingRef.current.has(taskId)) {
+        // Adapter setup also publishes idle while preparing the session.
+        if (!event.completedTriageId) return
         console.log(`[AutoStart] Triage completed for task ${taskId}`)
         triagingRef.current.delete(taskId)
         decrementRunningCount(agentId)
