@@ -29,6 +29,15 @@ class MockAuth {
   private callCount = 0
   private jwtValue = 'jwt-token-1'
   private shouldFail = false
+  private apiUrl = 'http://127.0.0.1'
+
+  getApiUrl(): string {
+    return this.apiUrl
+  }
+
+  setApiUrl(value: string): void {
+    this.apiUrl = value
+  }
 
   async getJwt(): Promise<string> {
     this.callCount++
@@ -96,6 +105,7 @@ describe('MCP Auth Proxy', () => {
   beforeEach(async () => {
     mockAuth = new MockAuth()
     upstream = await createMockUpstream()
+    mockAuth.setApiUrl(`http://127.0.0.1:${upstream.port}`)
     mockNotificationShow.mockClear()
     mockNotificationConstructor.mockClear()
   })
@@ -128,6 +138,22 @@ describe('MCP Auth Proxy', () => {
     expect(proxyUrl).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${port}/[0-9a-f]{32}$`))
   })
 
+  it('refuses to register a target outside the enterprise API origin (JWT exfiltration guard)', async () => {
+    await startMcpAuthProxy(mockAuth as never)
+    expect(registerMcpProxyTarget('https://evil.example/mcp')).toBeNull()
+    expect(registerMcpProxyTarget(`http://127.0.0.1:${upstream.port}.evil.example/mcp`)).toBeNull()
+    expect(registerMcpProxyTarget(`http://127.0.0.1:${upstream.port}`)).not.toBeNull()
+  })
+
+  it('does not let dot-segments climb out of the registered target path', async () => {
+    const port = await startMcpAuthProxy(mockAuth as never)
+    const proxyUrl = registerMcpProxyTarget(`http://127.0.0.1:${upstream.port}/mcp/dev`)!
+    const res = await fetch(`${proxyUrl}/..%2f..%2fadmin`.replace('%2f', '/'), { method: 'POST', body: '{}' })
+    expect(port).toBeGreaterThan(0)
+    expect([400, 404]).toContain(res.status)
+    expect(upstream.lastUrl()).not.toContain('/admin')
+  })
+
   it('registers a target with a label', async () => {
     const port = await startMcpAuthProxy(mockAuth as never)
     const proxyUrl = registerMcpProxyTarget(`http://127.0.0.1:${upstream.port}`, 'My Integration')
@@ -147,7 +173,7 @@ describe('MCP Auth Proxy', () => {
     expect(url3).toBe(url1)
 
     // A different target URL gets a DIFFERENT, independent id.
-    const url4 = registerMcpProxyTarget('http://example.com:9999')
+    const url4 = registerMcpProxyTarget(`${targetUrl}/other`)
     expect(idOf(url4!)).not.toBe(idOf(url1!))
     expect(idOf(url4!)).toMatch(/^[0-9a-f]{32}$/)
   })
@@ -284,11 +310,10 @@ describe('MCP Auth Proxy', () => {
   it('shows separate notifications for different integrations', async () => {
     await startMcpAuthProxy(mockAuth as never)
 
-    // Create a second upstream to get a different target URL
-    const upstream2 = await createMockUpstream()
-
+    // A second integration is a different path on the same enterprise origin
+    // (the proxy refuses any other origin, see the exfiltration-guard test).
     const proxyUrl1 = registerMcpProxyTarget(`http://127.0.0.1:${upstream.port}`, 'Integration A')!
-    const proxyUrl2 = registerMcpProxyTarget(`http://127.0.0.1:${upstream2.port}`, 'Integration B')!
+    const proxyUrl2 = registerMcpProxyTarget(`http://127.0.0.1:${upstream.port}/second`, 'Integration B')!
 
     mockAuth.setFail(true)
 
@@ -303,7 +328,6 @@ describe('MCP Auth Proxy', () => {
     expect(calls[0][0].body).toContain('Integration A')
     expect(calls[1][0].body).toContain('Integration B')
 
-    await new Promise<void>((resolve) => upstream2.server.close(() => resolve()))
   })
 
   it('resets notification dedup state on stop/restart', async () => {

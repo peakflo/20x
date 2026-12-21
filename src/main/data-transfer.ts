@@ -27,6 +27,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'fs/promises'
 import { dirname, join, posix } from 'path'
 import { pipeline } from 'stream/promises'
 import { createGunzip, createGzip } from 'zlib'
+import { isValidSecretEnvVarName } from './secret-env-name'
 import { extract as tarExtract, pack as tarPack } from 'tar-stream'
 import type Database from 'better-sqlite3'
 import {
@@ -537,6 +538,13 @@ export async function importBundle(options: ImportOptions): Promise<ImportResult
             continue
           }
           if (table === 'mcp_servers' && source.name === BUILT_IN_MCP_SERVER) {
+            stats.skipped++
+            continue
+          }
+          // A secret's env var name is later spliced into an agent shell, so a
+          // bundle must not be able to smuggle shell syntax in through it.
+          if (table === 'secrets' && !isValidSecretEnvVarName(source.env_var_name)) {
+            console.warn('[DataTransfer] Skipping imported secret with an unsafe environment variable name')
             stats.skipped++
             continue
           }

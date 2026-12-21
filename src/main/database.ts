@@ -12,6 +12,7 @@ import { desktopBrandName } from './brand'
 import type { ReasoningEffort } from '../shared/reasoning-effort'
 import type { SpeedMode } from '../shared/ultrafast'
 import { startTaskApiServer } from './task-api-server'
+import { assertValidSecretEnvVarName } from './secret-env-name'
 import { UsageStore } from './usage/usage-store'
 import { contextHandoffSettingKey, parseContextHandoffMarker, type ContextHandoffMarker } from './context-handoff'
 import { harnessTypeOf, type HarnessInstance, type HarnessType } from '../shared/harness-instances'
@@ -4280,6 +4281,7 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
   }
 
   createSecret(data: CreateSecretData): SecretRecord | undefined {
+    assertValidSecretEnvVarName(data.env_var_name)
     const id = createId()
     const now = new Date().toISOString()
     const encryptedValue = safeStorage.isEncryptionAvailable()
@@ -4301,7 +4303,10 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
 
     if (data.name !== undefined) { setClauses.push('name = ?'); values.push(data.name) }
     if (data.description !== undefined) { setClauses.push('description = ?'); values.push(data.description) }
-    if (data.env_var_name !== undefined) { setClauses.push('env_var_name = ?'); values.push(data.env_var_name) }
+    if (data.env_var_name !== undefined) {
+      assertValidSecretEnvVarName(data.env_var_name)
+      setClauses.push('env_var_name = ?'); values.push(data.env_var_name)
+    }
     if (data.value !== undefined) {
       setClauses.push('value = ?')
       const encryptedValue = safeStorage.isEncryptionAvailable()

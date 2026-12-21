@@ -1,4 +1,5 @@
 import { sessionErrorClass, type FreshSessionIntent } from '../shared/session-lifecycle'
+import { isEnterpriseApiUrl } from './enterprise-url'
 import { finishSessionFeedback, updateTaskFromUser } from './session-feedback'
 import { serverTaskSnapshot } from './workflo-task-sync'
 import { desktopBrandName, displayMcpServerName, mcpRuntimeName } from './brand'
@@ -24,7 +25,7 @@ import { CodexAppServerAdapter } from './adapters/codex-app-server-adapter'
 import { PiAdapter } from './adapters/pi-adapter'
 import type { CodingAgentAdapter, SessionConfig, MessagePart, SessionMessage, McpServerConfig } from './adapters/coding-agent-adapter'
 import { SessionStatusType, MessagePartType, MessageRole } from './adapters/coding-agent-adapter'
-import { getTaskApiPort, waitForTaskApiServer } from './task-api-server'
+import { getTaskApiPort, getTaskApiToken, waitForTaskApiServer } from './task-api-server'
 import { buildTaskMcpUrl } from './task-mcp-endpoint'
 import { guardChildStreams, writeToChildStdin } from './child-stream-guards'
 import { randomUUID } from 'crypto'
@@ -1683,7 +1684,8 @@ export class AgentManager extends EventEmitter {
         taskId: opts?.taskScope?.taskId,
         parentTaskId: opts?.taskScope?.parentTaskId,
         artifactTaskId: opts?.artifactTaskId
-      })
+      }),
+      headers: { Authorization: `Bearer ${getTaskApiToken()}` }
     }
   }
 
@@ -6199,7 +6201,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     if (!apiPort) {
       return { status: 'failed', error: 'Task API server is not running' }
     }
-    return this.testRemoteMcpServer({ name: 'task-management', url: buildTaskMcpUrl(apiPort) })
+    return this.testRemoteMcpServer({ name: 'task-management', url: buildTaskMcpUrl(apiPort), headers: { Authorization: `Bearer ${getTaskApiToken()}` } })
   }
 
   private testLocalMcpServer(serverData: { name: string; command?: string; args?: string[]; environment?: Record<string, string> }): Promise<{ status: 'connected' | 'failed'; error?: string; errorDetail?: string; toolCount?: number; tools?: { name: string; description: string }[] }> {
@@ -6319,7 +6321,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       if (this.enterpriseAuth) {
         try {
           const apiUrl = this.enterpriseAuth.getApiUrl()
-          if (serverData.url.startsWith(apiUrl)) {
+          if (isEnterpriseApiUrl(serverData.url, apiUrl)) {
             const jwt = await this.enterpriseAuth.getJwt()
             headers['Authorization'] = `Bearer ${jwt}`
           }
