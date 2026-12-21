@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { AgentTranscriptPanel } from './AgentTranscriptPanel'
 import { SessionStatus } from '@/stores/agent-store'
 import { onShortcutFeedback } from '@/lib/keyboard-shortcuts'
+import { usePromptSuggestionStore } from '@/stores/prompt-suggestion-store'
 import { useArtifactStore } from '@/stores/artifact-store'
 import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifacts'
 
@@ -59,9 +60,9 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
       />
     )
 
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 80, scrollPaddingEnd: 80 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 16, scrollPaddingEnd: 16 })
     fireEvent.click(screen.getByRole('button', { name: 'Search transcript' }))
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 80 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 16 })
   })
 
   it('uses the task header without duplicating the transcript title, and opens search from it', async () => {
@@ -71,13 +72,13 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
     expect(screen.queryByText('Agent transcript')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Search transcript' })).not.toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 80 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 16 })
 
     rerender(
       <AgentTranscriptPanel embeddedHeader searchRequest={1} messages={[]} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />
     )
     expect(await screen.findByPlaceholderText('Search transcript...')).toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 80 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 16 })
   })
 
   it('keeps the floating task header and pinned todos in the virtualized scroll clearance', () => {
@@ -102,7 +103,7 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
       expect(container.querySelector('.glass-todo-summary')).toHaveTextContent('Tasks')
       expect(container.querySelector('.glass-todo-summary')?.closest('.glass-bar')).toBeTruthy()
-      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 80 })
+      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 16 })
     } finally {
       rect.mockRestore()
     }
@@ -397,12 +398,12 @@ describe('AgentTranscriptPanel message layout', () => {
       const { rerender } = render(<AgentTranscriptPanel {...props} />)
       const wrapper = screen.getByTestId('transcript-virtual-window').parentElement!
       // Two rows above and below. The working indicator is still offscreen.
-      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '348px' })
+      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '284px' })
       expect(screen.queryByText('Agent is working...')).toBeNull()
 
       visibleRange.mockReturnValue([2])
       rerender(<AgentTranscriptPanel {...props} />)
-      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '80px' })
+      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '16px' })
       expect(wrapper.style.height).toBe('')
       expect(screen.getByText('Agent is working...')).toBeInTheDocument()
     } finally {
@@ -429,13 +430,13 @@ describe('AgentTranscriptPanel message layout', () => {
     // The actual rows and indicator set the height even if a report shrinks
     // before the next measurement. Only the composer gap follows them.
     expect(virtualWindow.parentElement?.style.height).toBe('')
-    expect(virtualWindow.parentElement).toHaveStyle({ paddingBottom: '80px' })
+    expect(virtualWindow.parentElement).toHaveStyle({ paddingBottom: '16px' })
     expect(composer.contains(indicator)).toBe(false)
 
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 64 + 16 + 28, scrollPaddingEnd: 64 + 16 + 28 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 16 + 28, scrollPaddingEnd: 16 + 28 })
 
-    // The scroll area stays behind the glass controls, with a gap at the end.
-    expect(composer.parentElement).toHaveStyle({ marginTop: '-64px' })
+    // All rows scroll within the space above the input.
+    expect(composer.parentElement?.style.marginTop).toBe('')
 
     // The scroll container renders the virtual-size wrapper, then the virtual
     // window (which now contains the indicator) — never the indicator as a
@@ -444,6 +445,24 @@ describe('AgentTranscriptPanel message layout', () => {
     const directChildren = Array.from(scrollContainer.children)
     expect(directChildren).toHaveLength(1)
     expect(directChildren[0].contains(indicator)).toBe(true)
+  })
+
+  it('scrolls to a new suggestion by message index without changing the bottom gap', async () => {
+    const taskId = 'suggestion-scroll'
+    const messages = [{ id: 'reply', role: 'assistant' as const, content: 'Done', timestamp: new Date() }]
+    render(
+      <AgentTranscriptPanel taskId={taskId} messages={messages} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'end' }))
+    const { paddingEnd, scrollPaddingEnd } = virtualizerOptions.mock.lastCall![0]
+    const event = { taskId, sessionId: 's', runId: 'r', text: 'Check the results' }
+    act(() => usePromptSuggestionStore.getState().apply(event))
+    await waitFor(() => expect(scrollToIndex).toHaveBeenLastCalledWith(1, { align: 'end' }))
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ count: 2, paddingEnd, scrollPaddingEnd })
+
+    act(() => usePromptSuggestionStore.getState().apply({ ...event, text: null }))
+    await waitFor(() => expect(scrollToIndex).toHaveBeenLastCalledWith(0, { align: 'end' }))
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ count: 1, paddingEnd, scrollPaddingEnd })
   })
 
   it('scrolls the working indicator into view when the agent starts working', async () => {

@@ -30,28 +30,29 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
   const push = (over: Record<string, unknown> = {}) =>
     act(() => usePromptSuggestionStore.getState().apply(event(over) as never))
 
-  it('shows the suggestion after the messages, not in the composer, while the draft is empty', () => {
+  it('measures a late suggestion as the next message until the user types', () => {
     renderPanel()
     expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
     push()
     const card = screen.getByTestId('prompt-suggestion-card')
-    const rail = screen.getByTestId('transcript-composer').parentElement!
-    const list = screen.getByTestId('transcript-virtual-window').parentElement!
-    expect(list).toHaveStyle({ paddingBottom: '16px' })
-    expect(list.closest('.overflow-y-auto')?.parentElement?.nextElementSibling).toBe(card)
-    expect(card.nextElementSibling).toBe(rail)
-    expect(rail).toHaveStyle({ marginTop: '0px' })
+    const reply = screen.getByText('done').closest('[data-index]')
+    const row = card.closest('[data-index]')
+    expect(row).toHaveAttribute('data-index', '1')
+    expect(reply?.nextElementSibling).toBe(row)
+    expect(screen.getByTestId('transcript-virtual-window')).toContainElement(card)
+    push({ text: 'A longer suggestion that wraps onto multiple lines' })
+    expect(screen.getByTestId('prompt-suggestion-card').closest('[data-index]')).toBe(row)
+    push()
     expect(screen.getByTestId('prompt-suggestion-text')).toHaveTextContent('run the tests')
     expect(screen.getByTestId('prompt-suggestion-hint')).toHaveTextContent('Tab')
     expect(textarea().placeholder).toBe('Write a message...')
 
     fireEvent.change(textarea(), { target: { value: 'hello' } })
     expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
-    expect(rail).toHaveStyle({ marginTop: '-64px' })
-    expect(list).toHaveStyle({ paddingBottom: '80px' })
+    expect(reply?.nextElementSibling).toBeNull()
   })
 
-  it('keeps the suggestion usable when the last message is outside the virtual window', () => {
+  it('unmounts the suggestion with the other messages outside the virtual window', () => {
     const messages = Array.from({ length: 50 }, (_, index) => ({
       id: String(index), role: 'assistant' as const, content: `Reply ${index}`, timestamp: new Date()
     }))
@@ -67,8 +68,10 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
     push()
     expect(screen.getByText('Reply 0')).toBeInTheDocument()
     expect(screen.queryByText('Reply 49')).toBeNull()
-    fireEvent.click(screen.getByTestId('prompt-suggestion-accept'))
-    expect(textarea().value).toBe('run the tests')
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
+    expect(textarea()).not.toHaveAttribute('aria-describedby')
+    expect(fireEvent.keyDown(textarea(), { key: 'Tab' })).toBe(true)
+    expect(textarea().value).toBe('')
   })
 
   it('announces the suggestion and the Tab shortcut to screen readers; Shift+Tab still moves focus', () => {

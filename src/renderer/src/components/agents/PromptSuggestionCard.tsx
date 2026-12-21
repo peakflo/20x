@@ -1,7 +1,7 @@
 import { Sparkles, X } from 'lucide-react'
 
 /**
- * The predicted next message, shown between the transcript and the input.
+ * The predicted next message, shown as the final transcript message.
  * Shared by desktop and mobile web. Using it only fills the composer; nothing
  * is sent until the user sends it.
  */
@@ -17,8 +17,7 @@ interface PromptSuggestionCardProps {
 
 export function PromptSuggestionCard({ text, onAccept, onDismiss, touch = false, descriptionId }: PromptSuggestionCardProps) {
   return (
-    // Long suggestions scroll independently so the transcript and input stay usable.
-    <div data-testid="prompt-suggestion-card" className="flex max-h-[35%] shrink-0 items-start justify-end overflow-y-auto px-4 py-2 text-sm">
+    <div data-testid="prompt-suggestion-card" className="flex justify-end">
       <span id={descriptionId} className="sr-only">
         {touch ? `Suggested message: ${text}. Tap it to use it.` : `Suggested message: ${text}. Press Tab to use it, Escape to dismiss.`}
       </span>

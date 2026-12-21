@@ -8,7 +8,7 @@ import { api } from '../api/client'
 import { onEvent } from '../api/websocket'
 import { useConnectionStore } from '../stores/connection-store'
 import { PromptSuggestionCard } from '../../renderer/src/components/agents/PromptSuggestionCard'
-import { PROMPT_SUGGESTION_CHANNEL, type PromptSuggestionEvent } from '@shared/prompt-suggestion'
+import { PROMPT_SUGGESTION_CHANNEL, withPromptSuggestion, type PromptSuggestionEvent } from '@shared/prompt-suggestion'
 import { useSessionControls } from '../hooks/useSessionControls'
 import { ActivityBlockView, MessageBubble } from '../components/MessageBubble'
 import { groupActivity, lastActivityBlockId, type ActivityTranscriptItem } from '@shared/transcript-activity'
@@ -45,7 +45,6 @@ const EMPTY_ARTIFACTS: Artifact[] = []
 // Approximate rendered height (px) of the "Agent is working..." row (dots +
 // label, with its vertical padding).
 const WORKING_INDICATOR_HEIGHT = 36
-const COMPOSER_OVERLAP = 80
 const COMPOSER_GAP = 16
 
 // Cache per message object: search runs over the whole transcript on every
@@ -196,10 +195,20 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const messages = session?.messages || EMPTY_MESSAGES
   const normalizedSearchQuery = searchQuery.trim().toLowerCase()
 
+  const chatInputRef = useRef<ChatInputHandle>(null)
+  const [hasDraft, setHasDraft] = useState(false)
+  const suggestionDescriptionId = useId()
+  const suggestionText = session?.status === SessionStatus.IDLE && !hasDraft && !session.pendingSend
+    ? suggestion
+    : null
+
   // One collapsible activity block per agent turn — same rules as desktop
   // (see @shared/transcript-activity). Blocks start collapsed; a block the user
   // opened or closed keeps that choice.
-  const transcriptItems = useMemo<TranscriptItem[]>(() => groupActivity(messages), [messages])
+  const transcriptItems = useMemo<TranscriptItem[]>(
+    () => groupActivity<AgentMessage>(withPromptSuggestion(messages, suggestionText)),
+    [messages, suggestionText]
+  )
   const [blockOpenState, setBlockOpenState] = useState<Record<string, boolean>>({})
   const handleBlockOpenChange = useCallback((blockId: string, open: boolean) => {
     setBlockOpenState((current) => ({ ...current, [blockId]: open }))
@@ -414,22 +423,15 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   // search controls and the diffused todo summary below it.
   const topOverlayOverlap = Math.max(0, topOverlayHeight - 68)
   const headerClearance = topOverlayHeight > 0 ? topOverlayOverlap + 12 : isSearchOpen ? (normalizedSearchQuery ? 124 : 76) : 12
-  const chatInputRef = useRef<ChatInputHandle>(null)
-  const [hasDraft, setHasDraft] = useState(false)
-  const suggestionDescriptionId = useId()
-  const suggestionText = transcriptItems.length > 0 && session?.status === SessionStatus.IDLE && !hasDraft && !session.pendingSend
-    ? suggestion
-    : null
   const hasLeadingContent = Boolean(session?.systemStatus || artifacts.length)
-  // Keep the suggestion outside the scrolling list and clear of the floating input.
-  const composerOverlap = suggestionText ? 0 : COMPOSER_OVERLAP
-  const paddingEnd = composerOverlap + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0)
+  const paddingEnd = COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0)
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
     paddingStart: hasLeadingContent ? 0 : headerClearance,
     paddingEnd,
     scrollPaddingEnd: paddingEnd,
+    getItemKey: (index) => transcriptItems[index]?.key ?? index,
     estimateSize: () => 120,
     overscan: 8
   })
@@ -438,8 +440,10 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   // Follow every change to the list's height while pinned to the bottom, not
   // just new or streamed messages. The "Agent is working" row, a late image
   // load or an expanding activity block all grow the list without changing
-  // message content; without this, the indicator lands behind the composer.
+  // message content.
   const virtualTotalSize = virtualizer.getTotalSize()
+  const virtualRows = virtualizer.getVirtualItems()
+  const includesLastItem = virtualRows[virtualRows.length - 1]?.index === transcriptItems.length - 1
 
   useEffect(() => {
     if (activeSearchItemIndex < 0) return
@@ -786,7 +790,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
 
           {messages.length > 0 && (
             <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
-              {virtualizer.getVirtualItems().map((virtualRow) => {
+              {virtualRows.map((virtualRow) => {
                 const item = transcriptItems[virtualRow.index]
                 return (
                   <div
@@ -802,18 +806,28 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                     }}
                   >
                     <div className="pb-2 rounded-md">
-                      <TranscriptRow
-                        item={item}
-                        activeQuestionId={activeQuestionId}
-                        normalizedSearchQuery={normalizedSearchQuery}
-                        onAnswer={handleAnswer}
-                        artifacts={artifacts}
-                        onOpenArtifact={openArtifact}
-                        // The active search hit opens its block so the match is visible.
-                        blockOpen={blockOpenState[item.key] ?? virtualRow.index === activeSearchItemIndex}
-                        blockRunning={item.key === liveBlockId}
-                        onBlockOpenChange={handleBlockOpenChange}
-                      />
+                      {item.type === 'message' && item.message.partType === 'prompt-suggestion' ? (
+                        <PromptSuggestionCard
+                          text={item.message.content}
+                          onAccept={() => chatInputRef.current?.acceptSuggestion()}
+                          onDismiss={() => setSuggestion(null)}
+                          touch
+                          descriptionId={suggestionDescriptionId}
+                        />
+                      ) : (
+                        <TranscriptRow
+                          item={item}
+                          activeQuestionId={activeQuestionId}
+                          normalizedSearchQuery={normalizedSearchQuery}
+                          onAnswer={handleAnswer}
+                          artifacts={artifacts}
+                          onOpenArtifact={openArtifact}
+                          // The active search hit opens its block so the match is visible.
+                          blockOpen={blockOpenState[item.key] ?? virtualRow.index === activeSearchItemIndex}
+                          blockRunning={item.key === liveBlockId}
+                          onBlockOpenChange={handleBlockOpenChange}
+                        />
+                      )}
                     </div>
                   </div>
                 )
@@ -845,7 +859,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
         {showScrollToBottom && messages.length > 0 && (
           <button
             onClick={scrollToBottom}
-            className="glass-action absolute bottom-32 right-4 z-20 !h-[44px] !w-[44px] text-muted-foreground hover:text-foreground"
+            className="glass-action absolute bottom-4 right-4 z-20 !h-[44px] !w-[44px] text-muted-foreground hover:text-foreground"
             title="Scroll to bottom"
             aria-label="Scroll to bottom"
           >
@@ -856,18 +870,8 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
         )}
       </div>
 
-      {suggestionText && (
-        <PromptSuggestionCard
-          text={suggestionText}
-          onAccept={() => chatInputRef.current?.acceptSuggestion()}
-          onDismiss={() => setSuggestion(null)}
-          touch
-          descriptionId={suggestionDescriptionId}
-        />
-      )}
-
       {/* Input area — matches desktop transcript panel input */}
-      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0" style={{ marginTop: -composerOverlap }}>
+      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0">
         {showAttachmentPicker && taskAttachments.length > 0 && (
           <div className="glass-popover pointer-events-auto mx-3 mb-2 max-h-40 overflow-y-auto rounded-2xl border px-3 py-2">
             <div className="flex items-center justify-between mb-2">
@@ -911,7 +915,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
           placeholder={placeholder}
           attachments={messageAttachments}
           onRemoveAttachment={removeAttachment}
-          suggestion={suggestionText}
+          suggestion={includesLastItem ? suggestionText : null}
           onDismissSuggestion={() => setSuggestion(null)}
           onOpenAttachmentPicker={taskAttachments.length > 0 ? () => setShowAttachmentPicker((prev) => !prev) : undefined}
         />
