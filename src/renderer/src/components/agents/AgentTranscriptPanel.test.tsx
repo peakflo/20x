@@ -435,7 +435,7 @@ describe('AgentTranscriptPanel message layout', () => {
     expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 64 + 16 + 28, scrollPaddingEnd: 64 + 16 + 28 })
 
     // The scroll area stays behind the glass controls, with a gap at the end.
-    expect(composer.parentElement?.className).toContain('-mt-[64px]')
+    expect(composer.parentElement).toHaveStyle({ marginTop: '-64px' })
 
     // The scroll container renders the virtual-size wrapper, then the virtual
     // window (which now contains the indicator) — never the indicator as a

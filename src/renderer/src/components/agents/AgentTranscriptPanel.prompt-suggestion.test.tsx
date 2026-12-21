@@ -34,15 +34,41 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
     renderPanel()
     expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
     push()
-    // The virtualizer observes this row when the suggestion wraps or changes.
-    const row = screen.getByText('done').closest('[data-index]')
-    expect(row).toContainElement(screen.getByTestId('prompt-suggestion-card'))
+    const card = screen.getByTestId('prompt-suggestion-card')
+    const rail = screen.getByTestId('transcript-composer').parentElement!
+    const list = screen.getByTestId('transcript-virtual-window').parentElement!
+    expect(list).toHaveStyle({ paddingBottom: '16px' })
+    expect(list.closest('.overflow-y-auto')?.parentElement?.nextElementSibling).toBe(card)
+    expect(card.nextElementSibling).toBe(rail)
+    expect(rail).toHaveStyle({ marginTop: '0px' })
     expect(screen.getByTestId('prompt-suggestion-text')).toHaveTextContent('run the tests')
     expect(screen.getByTestId('prompt-suggestion-hint')).toHaveTextContent('Tab')
     expect(textarea().placeholder).toBe('Write a message...')
 
     fireEvent.change(textarea(), { target: { value: 'hello' } })
     expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
+    expect(rail).toHaveStyle({ marginTop: '-64px' })
+    expect(list).toHaveStyle({ paddingBottom: '80px' })
+  })
+
+  it('keeps the suggestion usable when the last message is outside the virtual window', () => {
+    const messages = Array.from({ length: 50 }, (_, index) => ({
+      id: String(index), role: 'assistant' as const, content: `Reply ${index}`, timestamp: new Date()
+    }))
+    render(
+      <AgentTranscriptPanel
+        taskId="task-1"
+        messages={messages}
+        status={SessionStatus.IDLE}
+        onStop={() => undefined}
+        onSend={() => undefined}
+      />
+    )
+    push()
+    expect(screen.getByText('Reply 0')).toBeInTheDocument()
+    expect(screen.queryByText('Reply 49')).toBeNull()
+    fireEvent.click(screen.getByTestId('prompt-suggestion-accept'))
+    expect(textarea().value).toBe('run the tests')
   })
 
   it('announces the suggestion and the Tab shortcut to screen readers; Shift+Tab still moves focus', () => {

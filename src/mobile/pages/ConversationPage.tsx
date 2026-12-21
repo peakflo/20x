@@ -417,16 +417,19 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const chatInputRef = useRef<ChatInputHandle>(null)
   const [hasDraft, setHasDraft] = useState(false)
   const suggestionDescriptionId = useId()
-  const suggestionText = session?.status === SessionStatus.IDLE && !hasDraft && !session.pendingSend ? suggestion : null
+  const suggestionText = transcriptItems.length > 0 && session?.status === SessionStatus.IDLE && !hasDraft && !session.pendingSend
+    ? suggestion
+    : null
   const hasLeadingContent = Boolean(session?.systemStatus || artifacts.length)
+  // Keep the suggestion outside the scrolling list and clear of the floating input.
+  const composerOverlap = suggestionText ? 0 : COMPOSER_OVERLAP
+  const paddingEnd = composerOverlap + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0)
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
     paddingStart: hasLeadingContent ? 0 : headerClearance,
-    // Rows can pass behind the glass composer during scrolling. At the end,
-    // leave room for its overlap, a visible gap, and the working indicator.
-    paddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
-    scrollPaddingEnd: COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0),
+    paddingEnd,
+    scrollPaddingEnd: paddingEnd,
     estimateSize: () => 120,
     overscan: 8
   })
@@ -812,16 +815,6 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                         onBlockOpenChange={handleBlockOpenChange}
                       />
                     </div>
-                    {/* Measure the suggestion with the last row so wrapping and late updates resize the scroll area. */}
-                    {suggestionText && virtualRow.index === transcriptItems.length - 1 && (
-                      <PromptSuggestionCard
-                        text={suggestionText}
-                        onAccept={() => chatInputRef.current?.acceptSuggestion()}
-                        onDismiss={() => setSuggestion(null)}
-                        touch
-                        descriptionId={suggestionDescriptionId}
-                      />
-                    )}
                   </div>
                 )
               })}
@@ -832,7 +825,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                   className="flex items-center gap-2 px-3 py-2"
                   style={{
                     position: 'absolute',
-                    top: virtualizer.getTotalSize() - COMPOSER_OVERLAP - COMPOSER_GAP - WORKING_INDICATOR_HEIGHT,
+                    top: virtualizer.getTotalSize() - paddingEnd,
                     left: 0,
                     right: 0
                   }}
@@ -863,8 +856,18 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
         )}
       </div>
 
+      {suggestionText && (
+        <PromptSuggestionCard
+          text={suggestionText}
+          onAccept={() => chatInputRef.current?.acceptSuggestion()}
+          onDismiss={() => setSuggestion(null)}
+          touch
+          descriptionId={suggestionDescriptionId}
+        />
+      )}
+
       {/* Input area — matches desktop transcript panel input */}
-      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0 -mt-[80px]">
+      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0" style={{ marginTop: -composerOverlap }}>
         {showAttachmentPicker && taskAttachments.length > 0 && (
           <div className="glass-popover pointer-events-auto mx-3 mb-2 max-h-40 overflow-y-auto rounded-2xl border px-3 py-2">
             <div className="flex items-center justify-between mb-2">

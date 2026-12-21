@@ -1165,11 +1165,14 @@ export function AgentTranscriptPanel({
   }, [activeSearchResult, searchResultIndexes.length])
 
   const suggestionDescriptionId = useId()
-  const suggestionText = suggestion && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
+  const suggestionText = suggestion && onSend && transcriptItems.length > 0
+    && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
     ? suggestion.text
     : null
 
-  const bottomGap = onSend ? COMPOSER_OVERLAP + COMPOSER_GAP : 16
+  // Keep the suggestion outside the scrolling list and clear of the floating input.
+  const composerOverlap = onSend && !suggestionText ? COMPOSER_OVERLAP : 0
+  const bottomGap = composerOverlap + COMPOSER_GAP
   const paddingEnd = bottomGap + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0)
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
@@ -1177,8 +1180,6 @@ export function AgentTranscriptPanel({
     paddingStart: floatingTop
       ? topOverlayHeight > 0 ? topOverlayHeight + 12 : externalHeaderHeight + (embeddedHeader ? (isSearchOpen ? 80 : 16) : (isSearchOpen ? 96 : 48))
       : 16,
-    // Rows can pass behind the glass composer during scrolling. At the end,
-    // leave room for its overlap, a visible gap, and the working indicator.
     paddingEnd,
     scrollPaddingEnd: paddingEnd,
     // Transcript rows can change indexes when adjacent tool/reasoning parts are
@@ -1650,16 +1651,6 @@ export function AgentTranscriptPanel({
                             />
                           )}
                         </div>
-                        {/* Measure the suggestion with the last row so wrapping and late updates resize the scroll area. */}
-                        {suggestionText && virtualRow.index === transcriptItems.length - 1 && (
-                          <PromptSuggestionCard
-                            text={suggestionText}
-                            onAccept={acceptSuggestion}
-                            onDismiss={dismissSuggestion}
-                            touch={isTouchDevice()}
-                            descriptionId={suggestionDescriptionId}
-                          />
-                        )}
                       </div>
                     )
                   })}
@@ -1687,8 +1678,18 @@ export function AgentTranscriptPanel({
         )}
       </div>
 
+      {suggestionText && (
+        <PromptSuggestionCard
+          text={suggestionText}
+          onAccept={acceptSuggestion}
+          onDismiss={dismissSuggestion}
+          touch={isTouchDevice()}
+          descriptionId={suggestionDescriptionId}
+        />
+      )}
+
       {/* Input + Footer */}
-      <div className={cn('glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0', onSend && '-mt-[64px]')}>
+      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0" style={{ marginTop: -composerOverlap }}>
         {onSend && (
           <div
             data-testid="transcript-composer"

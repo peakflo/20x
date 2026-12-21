@@ -14,7 +14,7 @@ afterEach(() => {
   useAgentStore.setState(useAgentStore.getInitialState())
 })
 
-it('includes a late suggestion in the measured final message row', async () => {
+it('reserves space above the input for a late suggestion until it clears', async () => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
   const taskId = 'task-1'
   useAgentStore.setState({
@@ -25,8 +25,16 @@ it('includes a late suggestion in the measured final message row', async () => {
     }]])
   })
   render(<ConversationPage taskId={taskId} onNavigate={vi.fn()} />)
-  const row = screen.getByText('Done').closest('[data-index]')
+  const messages = screen.getByText('Done').closest('.overflow-y-auto')!
+  const rail = screen.getByRole('textbox').closest<HTMLElement>('.glass-composer-rail')!
   const listener = vi.mocked(onEvent).mock.calls.find(([channel]) => channel === PROMPT_SUGGESTION_CHANNEL)?.[1]
   await act(async () => listener?.({ taskId, text: 'Run the tests' }))
-  expect(row?.contains(screen.getByTestId('prompt-suggestion-card'))).toBe(true)
+  const card = screen.getByTestId('prompt-suggestion-card')
+  expect(messages.parentElement?.nextElementSibling).toBe(card)
+  expect(card.nextElementSibling).toBe(rail)
+  expect(rail.style.marginTop).toBe('0px')
+
+  await act(async () => listener?.({ taskId, text: null }))
+  expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
+  expect(rail.style.marginTop).toBe('-80px')
 })
