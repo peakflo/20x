@@ -402,6 +402,17 @@ describe('Agent CRUD', () => {
     expect(updated!.is_default).toBe(true)
   })
 
+  it('preserves session ownership across in-place harness changes', () => {
+    const agent = db.createAgent(makeAgent({ config: { coding_agent: 'claude-code' } }))!
+    const task = db.createTask(makeTask())!
+    db.updateTask(task.id, { agent_id: agent.id, session_id: 'old-session' })
+    db.updateAgent(agent.id, { config: { coding_agent: 'codex' } })
+    expect(db.getSetting('session-harness:old-session')).toBe('claude-code')
+    expect(db.getTask(task.id)?.session_id).toBe('old-session')
+    db.updateAgent(agent.id, { config: { coding_agent: 'pi' } })
+    expect(db.getSetting('session-harness:old-session')).toBe('claude-code')
+  })
+
   it('deletes an agent', () => {
     const agent = db.createAgent(makeAgent())!
     expect(db.deleteAgent(agent.id)).toBe(true)
