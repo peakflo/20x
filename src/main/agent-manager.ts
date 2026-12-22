@@ -4339,7 +4339,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       }
     }
     const liveHarness = live && this.db.getSetting(`session-harness:${live.sessionId}`)
-    if (!fresh && liveHarness && liveHarness !== (agent.config?.coding_agent || 'opencode')) {
+    if (!fresh && live?.session.agentId === agentId && liveHarness && liveHarness !== (agent.config?.coding_agent || 'opencode')) {
       fresh = { reason: 'agent_changed', caller: 'resolveTaskSession' }
     }
     if (!fresh && live && live.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
@@ -7320,13 +7320,16 @@ Important:
     const source = this.db.getSetting(`session-harness:${sessionId}`)
       || (/[\\/]\.pi[\\/]agent[\\/]sessions[\\/].*\.jsonl$/i.test(sessionId) ? 'pi' : null)
     const target = this.db.getAgent(agentId)?.config?.coding_agent || 'opencode'
+    const marker = parseContextHandoffMarker(this.db.getSetting(contextHandoffSettingKey(taskId)))
     if (source && source !== target) {
-      this.db.setSetting(contextHandoffSettingKey(taskId), JSON.stringify({
-        fromAgentId: null, recordedAt: Date.now(), announced: false
-      }))
+      // Keep the original source and delivery state across planning retries.
+      if (!marker) {
+        this.db.setSetting(contextHandoffSettingKey(taskId), JSON.stringify({
+          fromAgentId: null, recordedAt: Date.now(), announced: false
+        }))
+      }
       return 'handoff'
     }
-    const marker = parseContextHandoffMarker(this.db.getSetting(contextHandoffSettingKey(taskId)))
     if (!marker) return 'native-resume'
     const from = marker.fromAgentId ? this.db.getAgent(marker.fromAgentId) : undefined
     const to = this.db.getAgent(agentId)

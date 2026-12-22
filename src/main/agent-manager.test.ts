@@ -5527,6 +5527,48 @@ describe('task session continuity invariant', () => {
     expect(adapter.createSession).not.toHaveBeenCalled()
   })
 
+  it('requires replacement intent before stopping another agent live session with a different harness', async () => {
+    const { manager, adapter, db, task } = setup('codex')
+    await manager.startSession('agent-1', 'task-1')
+    const original = db.getAgent('agent-1')
+    db.getAgent.mockImplementation((id: string) => id === 'agent-1' ? original : {
+      ...original, id, config: { coding_agent: 'pi' }
+    })
+    task.agent_id = 'agent-2'
+    const stop = vi.spyOn(manager, 'stopSession')
+    await expect(manager.continueTask('task-1', 'keep working'))
+      .rejects.toThrow('A different live agent session requires an explicit replacement intent')
+    expect(stop).not.toHaveBeenCalled()
+    expect(adapter.createSession).not.toHaveBeenCalled()
+    expect(adapter.destroySession).not.toHaveBeenCalled()
+    expect(task.session_id).toBe('saved-thread')
+    expect(manager.sessions.get('saved-thread').agentId).toBe('agent-1')
+  })
+
+  it('preserves the source and announcement state when planning a harness mismatch repeatedly', async () => {
+    const { manager, adapter, db, settings } = setup('codex')
+    const current = db.getAgent('agent-1')
+    db.getAgent.mockImplementation((id: string) => id === 'agent-old' ? {
+      ...current, id, name: 'Original Pi Agent', config: { coding_agent: 'pi' }
+    } : current)
+    const key = 'context-handoff:task-1'
+    const marker = JSON.stringify({ fromAgentId: 'agent-old', recordedAt: 123, announced: true })
+    settings.set(key, marker)
+    settings.set('session-harness:saved-thread', 'pi')
+    expect(manager.planResume('task-1', 'agent-1', 'saved-thread')).toBe('handoff')
+    expect(manager.planResume('task-1', 'agent-1', 'saved-thread')).toBe('handoff')
+    expect(settings.get(key)).toBe(marker)
+    const prepared = manager.prepareContextHandoff('task-1', 'agent-1')
+    expect(prepared.previousAgentName).toBe('Original Pi Agent')
+    expect(prepared.announce).toBe(false)
+    await manager.continueTask('task-1', 'keep working')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledOnce())
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('Original Pi Agent')
+    expect(manager.sendToRenderer.mock.calls.filter(([channel, data]: any[]) =>
+      channel === 'agent:output' && data.data?.partType === 'context-handoff'
+    )).toHaveLength(0)
+  })
+
   it('replaces a live session after its agent changes harness', async () => {
     const { manager, adapter, db, task } = setup('codex')
     await manager.startSession('agent-1', 'task-1')
