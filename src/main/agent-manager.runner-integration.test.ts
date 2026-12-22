@@ -318,3 +318,66 @@ describe('M4: the secret guard is on after a restart', () => {
     expect(sent[0]).toContain('http://localhost:3000')
   })
 })
+
+describe('#734 automatic handoff never touches a runner session', () => {
+  async function runnerSession(recordedHarness?: string) {
+    const rt = build()
+    const { agent, task } = synced()
+    rt.service.setTaskRunOn(task.id, { kind: 'runner', runnerId: R1, runnerName: 'studio-mac' })
+    db.updateTask(task.id, { session_id: 'sess-1' })
+    spaces.addPart('p1', 1, 'hello')
+    db.setSetting(`enterprise-runner:session:${task.id}`, JSON.stringify({ remoteSessionId: 'sess-1', clientRequestId: 'c', runnerId: R1, attached: true }))
+    if (recordedHarness) db.setSetting('session-harness:sess-1', recordedHarness)
+    return { rt, agent, task }
+  }
+
+  it.each([undefined, 'enterprise-runner', 'codex', 'claude-code'])('resume plans a native resume whatever harness is on record (%s), and creates no handoff marker', async (recorded) => {
+    const { agent, task } = await runnerSession(recorded)
+    expect(m().planResume(task.id, agent.id, 'sess-1')).toBe('native-resume')
+    expect(db.getSetting(`context-handoff:${task.id}`)).toBeUndefined()
+  })
+
+  it('a live runner session is reused, not replaced for "agent_changed", even if its recorded harness differs from the agent setting', async () => {
+    const { agent, task } = await runnerSession('enterprise-runner') // the agent itself says claude-code
+    m().sessions.set('sess-1', { id: 'sess-1', agentId: agent.id, taskId: task.id, status: 'idle', createdAt: new Date(), seenMessageIds: new Set(), seenPartIds: new Set(), partContentLengths: new Map(), adapter: {} })
+    m().startAdapterSession = vi.fn(async () => 'er-new')
+    expect(await m().resolveTaskSession(agent.id, task.id)).toBe('sess-1')
+    expect(m().startAdapterSession).not.toHaveBeenCalled()
+    db.setSetting('session-harness:sess-1', 'codex') // even a stale, different record
+    expect(await m().resolveTaskSession(agent.id, task.id)).toBe('sess-1')
+    expect(m().startAdapterSession).not.toHaveBeenCalled()
+  })
+
+  it('a resumed runner session is recorded as a runner session, a local one by its harness', async () => {
+    const { rt, agent, task } = await runnerSession()
+    await m().resumeAdapterSession(rt.createAdapter(), agent.id, task.id, 'sess-1')
+    expect(db.getSetting('session-harness:sess-1')).toBe('enterprise-runner')
+    expect(db.getSetting(`context-handoff:${task.id}`)).toBeUndefined()
+    expect(() => rt.service.setTaskRunOn(task.id, { kind: 'local' })).toThrow(/locked/) // can't flip under a live session
+    expect(m().sessionHarnessFor(agent.id, task.id)).toBe('enterprise-runner') // still where it runs
+  })
+
+  it('no handoff is prepared for a runner on the first prompt, on resume or on a follow-up, even with a marker', async () => {
+    const { rt, agent, task } = await runnerSession()
+    db.setSetting(`context-handoff:${task.id}`, JSON.stringify({ fromAgentId: null, recordedAt: 1, announced: false }))
+    const prepare = vi.spyOn(m(), 'prepareContextHandoff')
+    const adapter = rt.createAdapter()
+    await m().resumeAdapterSession(adapter, agent.id, task.id, 'sess-1')
+    const session = m().sessions.get('sess-1')
+    // first prompt of the resumed session, then a follow-up
+    await m().doSendAdapterMessage(session, 'sess-1', 'first after resume')
+    await m().doSendAdapterMessage(session, 'sess-1', 'a follow-up')
+    expect(prepare).not.toHaveBeenCalled()
+    const sent = spaces.called('POST', /sess-1\/messages$/).map((c) => c.body.content)
+    expect(sent).toEqual(['first after resume', 'a follow-up'])
+    for (const content of sent) expect(content).not.toMatch(/\[Task Context\]|prior conversation|handoff/i)
+  })
+
+  it('a local session still hands off when its harness changed (#734 unchanged for local)', async () => {
+    build()
+    const { agent, task } = synced()
+    db.updateTask(task.id, { session_id: 'local-1' })
+    db.setSetting('session-harness:local-1', 'codex') // started on Codex; the agent is Claude Code now
+    expect(m().planResume(task.id, agent.id, 'local-1')).toBe('handoff')
+  })
+})

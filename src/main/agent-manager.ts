@@ -2636,6 +2636,7 @@ export class AgentManager extends EventEmitter {
             }
           })
         }
+        this.db.setSetting(`session-harness:${adapterSessionId}`, this.sessionHarnessFor(agentId, taskId))
         this.updateTaskFromLocalAgent(taskId, { session_id: adapterSessionId })
         this.sessions.set(adapterSessionId, newSession)
         this.sendToRenderer('task:updated', { taskId, updates: { session_id: adapterSessionId } })
@@ -3309,6 +3310,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           content: `Session ID confirmed by the adapter: ${sessionId} → ${realSessionId}. The same conversation continues.`
         } })
         this.sendToRenderer('task:updated', { taskId: config.taskId, updates: { session_id: realSessionId } })
+        const harness = this.db.getSetting(`session-harness:${sessionId}`)
+        if (harness) this.db.setSetting(`session-harness:${realSessionId}`, harness)
         // Update database with real session ID
         this.updateTaskFromLocalAgent(config.taskId, { session_id: realSessionId })
         if (this.db.getSetting(`task-prompt-sent:${config.taskId}`) === sessionId) {
@@ -4150,6 +4153,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       // (e.g. an event-driven wake-up after the runtime was released) leaves the
       // renderer bound to a stale session id and the wake turn's output renders
       // late or not at all.
+      this.db.setSetting(`session-harness:${adapterSessionId}`, this.sessionHarnessFor(agentId, taskId))
       this.updateTaskFromLocalAgent(taskId, { session_id: adapterSessionId })
       this.sendToRenderer('task:updated', { taskId, updates: { session_id: adapterSessionId } })
 
@@ -4431,6 +4435,14 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       }
     }
     if (reassign) fresh = reassign
+    // #734: a live session of another harness than the agent's current one is replaced by
+    // handoff. A runner session is compared by where it runs, not by the agent's harness
+    // setting, and is never replaced here: only an explicit Reassign or Restart does that.
+    const liveHarness = live && this.db.getSetting(`session-harness:${live.sessionId}`)
+    if (!fresh && live?.session.agentId === agentId && liveHarness && !this.runsOnRunner(agentId, taskId)
+      && liveHarness !== this.sessionHarnessFor(agentId, taskId)) {
+      fresh = { reason: 'agent_changed', caller: 'resolveTaskSession' }
+    }
     if (!fresh && live && live.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
       this.recordSessionDecision(taskId, 'continue', live.sessionId, live.sessionId, 'reuse_live')
       return live.sessionId
@@ -7465,16 +7477,41 @@ Important:
   }
 
   /**
-   * Plans a resume of the task's backend session on `agentId`. With no handoff
-   * marker the session belongs to the current agent, so it is resumed natively.
+   * The harness that owns a session started for this task now: where it runs, so a runner
+   * session is `enterprise-runner` whatever the synced agent's own harness setting says.
+   */
+  private sessionHarnessFor(agentId: string, taskId: string): string {
+    if (this.runsOnRunner(agentId, taskId)) return CodingAgentType.ENTERPRISE_RUNNER
+    return this.db.getAgent(agentId)?.config?.coding_agent || 'opencode'
+  }
+
+  /**
+   * Plans a resume using the saved session's harness before consulting handoff
+   * markers. Legacy sessions without provenance retain the previous behavior.
    * With a marker, the agent changed since the session last ran: the same harness
    * under a shareable instance resumes natively, anything else continues by handoff.
    */
   private planResume(taskId: string, agentId: string, sessionId: string): ContinuationPlan {
     // A runner session is never replaced by a plan: it resumes from Spaces, or the
-    // user restarts it. (No handoff is ever sent to a runner, so a marker cannot apply.)
+    // user restarts it. (No handoff is ever sent to a runner, so neither a marker nor
+    // #734's harness check can apply to it.)
     if (this.runsOnRunner(agentId, taskId) && this.enterpriseRunnerRuntime?.service.isRunnerSession(taskId, sessionId)) return 'native-resume'
+    // Session ownership survives edits to the agent's current backend. For old
+    // installations only Pi paths identify their source unambiguously; UUIDs
+    // are shared by several harnesses and must never be guessed.
+    const source = this.db.getSetting(`session-harness:${sessionId}`)
+      || (/[\\/]\.pi[\\/]agent[\\/]sessions[\\/].*\.jsonl$/i.test(sessionId) ? 'pi' : null)
+    const target = this.sessionHarnessFor(agentId, taskId)
     const marker = parseContextHandoffMarker(this.db.getSetting(contextHandoffSettingKey(taskId)))
+    if (source && source !== target) {
+      // Keep the original source and delivery state across planning retries.
+      if (!marker) {
+        this.db.setSetting(contextHandoffSettingKey(taskId), JSON.stringify({
+          fromAgentId: null, recordedAt: Date.now(), announced: false
+        }))
+      }
+      return 'handoff'
+    }
     if (!marker) return 'native-resume'
     const from = marker.fromAgentId ? this.db.getAgent(marker.fromAgentId) : undefined
     const to = this.db.getAgent(agentId)

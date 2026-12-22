@@ -84,6 +84,9 @@ describe('AgentForm — Enterprise runner group', () => {
     expect(screen.queryByText('MCP Servers')).toBeNull()
     expect(screen.queryByLabelText('System Prompt')).toBeNull()
     expect(screen.queryByText('Secrets')).toBeNull()
+    // The model comes from the Spaces agent; the local Claude Code picker (incl. #735's 5.6 models) is not offered.
+    expect(screen.queryByLabelText(/^Model/)).toBeNull()
+    expect(document.body.textContent).not.toMatch(/Opus 5\.6|Sonnet 5\.6|claude-opus-5-6/)
     expect(screen.getByText(/Edit in Spaces/)).toBeTruthy()
   })
 })
