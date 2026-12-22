@@ -14,18 +14,42 @@ function renderPanel(status = SessionStatus.IDLE) {
   )
 }
 
+/** Fake IntersectionObserver: reports "visible" on observe; tests flip it with setCardInView. */
+const observers = new Set<{ callback: IntersectionObserverCallback; visible: boolean }>()
+class FakeIntersectionObserver {
+  private entry = { callback: undefined as unknown as IntersectionObserverCallback, visible: true }
+  constructor(callback: IntersectionObserverCallback) { this.entry.callback = callback }
+  observe() { observers.add(this.entry); this.report() }
+  disconnect() { observers.delete(this.entry) }
+  unobserve() { /* unused */ }
+  takeRecords() { return [] }
+  report() {
+    const visible = this.entry.visible
+    this.entry.callback([{ isIntersecting: visible, intersectionRatio: visible ? 1 : 0 } as IntersectionObserverEntry], this as never)
+  }
+}
+const setCardInView = (visible: boolean) => act(() => {
+  for (const entry of observers) {
+    entry.visible = visible
+    entry.callback([{ isIntersecting: visible, intersectionRatio: visible ? 1 : 0 } as IntersectionObserverEntry], {} as never)
+  }
+})
+
 const textarea = () => document.querySelector('textarea') as HTMLTextAreaElement
 
 describe('AgentTranscriptPanel next-prompt suggestion card', () => {
   beforeEach(() => {
     // Give the real virtualizer a viewport in happy-dom.
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+    observers.clear()
     usePromptSuggestionStore.setState({ byTask: {}, dismissed: {} })
   })
   afterEach(() => {
     cleanup()
     document.body.innerHTML = ''
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   const push = (over: Record<string, unknown> = {}) =>
@@ -158,6 +182,32 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
     const button = document.body.appendChild(document.createElement('button'))
     fireEvent.pointerDown(button)
     expect(pressTab(button)).toBe(false)
+    expect(textarea().value).toBe('run the tests')
+  })
+
+  it('Tab does nothing while the card is scrolled out of view, and works again when it returns', () => {
+    renderPanel()
+    push()
+    setCardInView(false)
+    expect(pressTab()).toBe(true)
+    expect(textarea().value).toBe('')
+    expect(document.activeElement).not.toBe(textarea())
+    setCardInView(true)
+    expect(pressTab()).toBe(false)
+    expect(textarea().value).toBe('run the tests')
+  })
+
+  it('Tab does nothing when the card is not rendered because it is far below the visible rows', () => {
+    const messages = Array.from({ length: 50 }, (_, index) => ({
+      id: String(index), role: 'assistant' as const, content: `Reply ${index}`, timestamp: new Date()
+    }))
+    render(<AgentTranscriptPanel taskId="task-1" messages={messages} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />)
+    push()
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
+    expect(pressTab()).toBe(true)
+    expect(textarea().value).toBe('')
+    // The focused composer keeps its own Tab, as before.
+    expect(fireEvent.keyDown(textarea(), { key: 'Tab' })).toBe(false)
     expect(textarea().value).toBe('run the tests')
   })
 

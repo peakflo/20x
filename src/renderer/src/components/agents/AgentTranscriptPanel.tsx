@@ -24,6 +24,7 @@ import { InlineHtmlRender } from '@/components/artifacts/InlineHtmlRender'
 import { findMessageArtifact } from '@/components/artifacts/find-message-artifact'
 import { groupActivity, lastActivityBlockId, type ActivityBlock as ActivityBlockModel, type ActivityTranscriptItem } from '@shared/transcript-activity'
 import { useTranscriptViewport } from '@/hooks/use-transcript-viewport'
+import { useInView } from '@/hooks/use-in-view'
 import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ActivityBlock } from './ActivityBlock'
 
@@ -1127,6 +1128,7 @@ export function AgentTranscriptPanel({
   const autoScrollRafRef = useRef<number | null>(null)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const suggestionDescriptionId = useId()
+  const [suggestionCardRef, suggestionCardInView] = useInView(scrollRef)
   const suggestionText = suggestion && onSend && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
     ? suggestion.text
     : null
@@ -1312,10 +1314,11 @@ export function AgentTranscriptPanel({
     el.setSelectionRange(el.value.length, el.value.length)
   }
 
-  // Tab also works while the composer is not focused. With several panels open
-  // only the one that typing would go to takes it.
+  // Tab also works while the composer is not focused, but only while the card
+  // is on screen: nobody should insert a suggestion they cannot see. With
+  // several panels open only the one that typing would go to takes it.
   useEffect(() => {
-    if (!suggestionText) return
+    if (!suggestionText || !suggestionCardInView) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isSuggestionShortcut(e) || findComposerElement() !== inputRef.current) return
       e.preventDefault()
@@ -1641,12 +1644,14 @@ export function AgentTranscriptPanel({
                       >
                         <div className="pb-2">
                           {item.type === 'message' && item.message.partType === 'prompt-suggestion' ? (
-                            <PromptSuggestionCard
-                              text={item.message.content}
-                              onAccept={acceptSuggestion}
-                              onDismiss={dismissSuggestion}
-                              touch={isTouchDevice()}
-                            />
+                            <div ref={suggestionCardRef}>
+                              <PromptSuggestionCard
+                                text={item.message.content}
+                                onAccept={acceptSuggestion}
+                                onDismiss={dismissSuggestion}
+                                touch={isTouchDevice()}
+                              />
+                            </div>
                           ) : item.type === 'activity' ? (
                             <MemoizedActivityBlockRow
                               block={item.block}
