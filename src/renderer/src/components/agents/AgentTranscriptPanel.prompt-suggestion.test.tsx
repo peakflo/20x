@@ -52,7 +52,7 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
     expect(reply?.nextElementSibling).toBeNull()
   })
 
-  it('unmounts the suggestion with the other messages outside the virtual window', () => {
+  it.each(['Tab', 'ArrowRight', 'Escape'])('handles %s with the suggestion outside the virtual window', (key) => {
     const messages = Array.from({ length: 50 }, (_, index) => ({
       id: String(index), role: 'assistant' as const, content: `Reply ${index}`, timestamp: new Date()
     }))
@@ -69,9 +69,26 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
     expect(screen.getByText('Reply 0')).toBeInTheDocument()
     expect(screen.queryByText('Reply 49')).toBeNull()
     expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
+    const id = textarea().getAttribute('aria-describedby')
+    expect(document.getElementById(id!)?.textContent).toContain('run the tests')
+    expect(fireEvent.keyDown(textarea(), { key })).toBe(false)
+    expect(textarea().value).toBe(key === 'Escape' ? '' : 'run the tests')
     expect(textarea()).not.toHaveAttribute('aria-describedby')
-    expect(fireEvent.keyDown(textarea(), { key: 'Tab' })).toBe(true)
-    expect(textarea().value).toBe('')
+    if (key === 'Escape') expect(fireEvent.keyDown(textarea(), { key: 'Tab' })).toBe(true)
+  })
+
+  it('excludes suggestion text and type from search while keeping real matches', () => {
+    renderPanel()
+    push({ text: 'Verify the work is done' })
+    fireEvent.click(screen.getByRole('button', { name: 'Search transcript' }))
+    const search = screen.getByPlaceholderText('Search transcript...')
+    for (const value of ['verify', 'prompt']) {
+      fireEvent.change(search, { target: { value } })
+      expect(screen.getByText('0/0')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Next result' })).toBeDisabled()
+    }
+    fireEvent.change(search, { target: { value: 'done' } })
+    expect(screen.getByText('1/1')).toBeInTheDocument()
   })
 
   it('announces the suggestion and the Tab shortcut to screen readers; Shift+Tab still moves focus', () => {

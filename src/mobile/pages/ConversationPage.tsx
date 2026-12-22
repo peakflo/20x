@@ -7,7 +7,7 @@ import { useAgentStore, SessionStatus, type AgentMessage } from '../stores/agent
 import { api } from '../api/client'
 import { onEvent } from '../api/websocket'
 import { useConnectionStore } from '../stores/connection-store'
-import { PromptSuggestionCard } from '../../renderer/src/components/agents/PromptSuggestionCard'
+import { PromptSuggestionCard, PromptSuggestionDescription } from '../../renderer/src/components/agents/PromptSuggestionCard'
 import { PROMPT_SUGGESTION_CHANNEL, withPromptSuggestion, type PromptSuggestionEvent } from '@shared/prompt-suggestion'
 import { useSessionControls } from '../hooks/useSessionControls'
 import { ActivityBlockView, MessageBubble } from '../components/MessageBubble'
@@ -217,6 +217,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const searchResultIndexes = useMemo(() => {
     if (!normalizedSearchQuery) return []
     return transcriptItems.reduce<number[]>((matches, item, index) => {
+      if (item.type === 'message' && item.message.partType === 'prompt-suggestion') return matches
       if (getTranscriptItemSearchText(item).includes(normalizedSearchQuery)) {
         matches.push(index)
       }
@@ -443,7 +444,6 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   // message content.
   const virtualTotalSize = virtualizer.getTotalSize()
   const virtualRows = virtualizer.getVirtualItems()
-  const includesLastItem = virtualRows[virtualRows.length - 1]?.index === transcriptItems.length - 1
 
   useEffect(() => {
     if (activeSearchItemIndex < 0) return
@@ -812,7 +812,6 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
                           onAccept={() => chatInputRef.current?.acceptSuggestion()}
                           onDismiss={() => setSuggestion(null)}
                           touch
-                          descriptionId={suggestionDescriptionId}
                         />
                       ) : (
                         <TranscriptRow
@@ -906,6 +905,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
             </div>
           </div>
         )}
+        {suggestionText && <PromptSuggestionDescription id={suggestionDescriptionId} text={suggestionText} touch />}
         <ChatInput
           ref={chatInputRef}
           onDraftChange={setHasDraft}
@@ -915,7 +915,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
           placeholder={placeholder}
           attachments={messageAttachments}
           onRemoveAttachment={removeAttachment}
-          suggestion={includesLastItem ? suggestionText : null}
+          suggestion={suggestionText}
           onDismissSuggestion={() => setSuggestion(null)}
           onOpenAttachmentPicker={taskAttachments.length > 0 ? () => setShowAttachmentPicker((prev) => !prev) : undefined}
         />

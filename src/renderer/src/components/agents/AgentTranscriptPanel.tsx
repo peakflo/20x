@@ -8,7 +8,7 @@ import { SessionStatus } from '@/stores/agent-store'
 import { serializeTranscriptForDebug, type RawTranscriptMessage } from '@/lib/serialize-transcript-debug'
 import { agentSessionApi, artifactApi, voiceApi } from '@/lib/ipc-client'
 import { cn } from '@/lib/utils'
-import { PromptSuggestionCard } from '@/components/agents/PromptSuggestionCard'
+import { PromptSuggestionCard, PromptSuggestionDescription } from '@/components/agents/PromptSuggestionCard'
 import { usePromptSuggestionStore, selectPromptSuggestion } from '@/stores/prompt-suggestion-store'
 import { canAcceptSuggestion, withPromptSuggestion } from '@shared/prompt-suggestion'
 import { useArtifactStore } from '@/stores/artifact-store'
@@ -1149,6 +1149,7 @@ export function AgentTranscriptPanel({
   const searchResultIndexes = useMemo(() => {
     if (!normalizedSearchQuery) return []
     return transcriptItems.reduce<number[]>((matches, item, index) => {
+      if (item.type === 'message' && item.message.partType === 'prompt-suggestion') return matches
       if (getTranscriptItemSearchText(item).includes(normalizedSearchQuery)) {
         matches.push(index)
       }
@@ -1632,7 +1633,6 @@ export function AgentTranscriptPanel({
                               onAccept={acceptSuggestion}
                               onDismiss={dismissSuggestion}
                               touch={isTouchDevice()}
-                              descriptionId={suggestionDescriptionId}
                             />
                           ) : item.type === 'activity' ? (
                             <MemoizedActivityBlockRow
@@ -1741,15 +1741,18 @@ export function AgentTranscriptPanel({
                 </Button>
               )}
               <div className="glass-composer relative flex min-w-0 flex-1 items-center">
+                {suggestionText && (
+                  <PromptSuggestionDescription id={suggestionDescriptionId} text={suggestionText} touch={isTouchDevice()} />
+                )}
                 <textarea
                   ref={inputRef}
                   rows={1}
                   disabled={isStarting}
-                  aria-describedby={includesLastItem && suggestionText ? suggestionDescriptionId : undefined}
+                  aria-describedby={suggestionText ? suggestionDescriptionId : undefined}
                   placeholder={isStarting ? 'Starting agent…' : 'Write a message...'}
                   className="w-full min-h-[32px] bg-transparent px-5 py-[5px] leading-[22px] text-sm text-foreground placeholder:text-[var(--glass-placeholder)] focus:outline-none resize-none overflow-hidden max-h-32 disabled:opacity-60"
                   onKeyDown={(e) => {
-                    if (includesLastItem && suggestionText && !e.nativeEvent.isComposing) {
+                    if (suggestionText && !e.nativeEvent.isComposing) {
                       const draftEmpty = !e.currentTarget.value
                       if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
                         e.preventDefault()
