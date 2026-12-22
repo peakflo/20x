@@ -40,6 +40,19 @@ describe('Task CRUD', () => {
     expect(updated!.priority).toBe('high')
   })
 
+  it('clears the prompt reservation only when status returns to not_started', () => {
+    const task = db.createTask(makeTask({ status: 'ready_for_review' }))!
+    const key = `task-prompt-sent:${task.id}`
+    db.setSetting(key, 'saved-session')
+    db.updateTask(task.id, { status: 'not_started' })
+    expect(db.getSetting(key)).toBeUndefined()
+
+    db.setSetting(key, 'saved-session')
+    db.updateTask(task.id, { title: 'Edited' })
+    db.updateTask(task.id, { status: 'not_started' })
+    expect(db.getSetting(key)).toBe('saved-session')
+  })
+
   it('updates task resolution', () => {
     const task = db.createTask(makeTask())!
     const updated = db.updateTask(task.id, { resolution: 'Fixed by adding a regression test.' })
@@ -77,6 +90,19 @@ describe('Task CRUD', () => {
     const result = db.deleteTask(task.id)
     expect(result).toBe(true)
     expect(db.getTask(task.id)).toBeUndefined()
+  })
+
+  it('removes bounded session history and triage state only for the deleted task', () => {
+    const task = db.createTask(makeTask())!
+    db.setSetting(`session-history:${task.id}`, '[{"oldId":"old"}]')
+    db.setSetting(`triage-session:${task.id}`, 'triage-id')
+    db.setSetting(`task-prompt-sent:${task.id}`, 'old-session')
+    db.setSetting('session-history:other-task', '[]')
+    db.deleteTask(task.id)
+    expect(db.getSetting(`session-history:${task.id}`)).toBeUndefined()
+    expect(db.getSetting(`triage-session:${task.id}`)).toBeUndefined()
+    expect(db.getSetting(`task-prompt-sent:${task.id}`)).toBeUndefined()
+    expect(db.getSetting('session-history:other-task')).toBe('[]')
   })
 
   it('returns false when deleting non-existent task', () => {

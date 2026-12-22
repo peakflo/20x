@@ -1,3 +1,4 @@
+import type { FreshSessionIntent } from '../shared/session-lifecycle'
 import type { BrowserRecordingManifest } from '../shared/browser-recording'
 import type { BrowserImportRequest, BrowserImportResult, BrowserImportSource } from '../shared/browser-session-import'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -181,9 +182,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('mcp:submitManualClientId', mcpServerId, clientId)
   },
   agentSession: {
-    start: (agentId: string, taskId: string, workspaceDir?: string, skipInitialPrompt?: boolean): Promise<{ sessionId: string }> =>
-      ipcRenderer.invoke('agentSession:start', agentId, taskId, workspaceDir, skipInitialPrompt),
-    resume: (agentId: string, taskId: string, ocSessionId: string): Promise<{ sessionId: string; ended?: boolean }> =>
+    start: (agentId: string, taskId: string, workspaceDir?: string, skipInitialPrompt?: boolean, fresh?: FreshSessionIntent): Promise<{ sessionId: string }> =>
+      ipcRenderer.invoke('agentSession:start', agentId, taskId, workspaceDir, skipInitialPrompt, fresh),
+    resume: (agentId: string, taskId: string, ocSessionId: string): Promise<{ sessionId: string; ended?: boolean; reason?: string }> =>
       ipcRenderer.invoke('agentSession:resume', agentId, taskId, ocSessionId),
     abort: (sessionId: string): Promise<{ success: boolean }> =>
       ipcRenderer.invoke('agentSession:abort', sessionId),

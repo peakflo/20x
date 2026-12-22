@@ -42,6 +42,19 @@ describe('registerIpcHandlers', () => {
     vi.clearAllMocks()
   })
 
+  it('returns an ended resume reason so the renderer can offer Restart', async () => {
+    const manager = {
+      noteUserTaskActivity: vi.fn(),
+      resumeSession: vi.fn(async () => ''),
+      getSessionResumeFailure: vi.fn(() => 'The saved conversation is missing. Use Restart.')
+    }
+    registerIpcHandlers({} as never, manager as never, {} as never, {} as never, {} as never, {} as never)
+    const entry = vi.mocked(ipcMain.handle).mock.calls.find(call => call[0] === 'agentSession:resume')!
+    const result = await entry[1]({} as never, 'agent-1', 'task-1', 'saved-thread')
+    expect(result).toEqual({ sessionId: '', ended: true, reason: 'The saved conversation is missing. Use Restart.' })
+    expect(manager.resumeSession).toHaveBeenCalledWith('agent-1', 'task-1', 'saved-thread')
+  })
+
   it('registers the expected number of IPC handlers', () => {
     const db = {} as unknown as Parameters<typeof registerIpcHandlers>[0]
     const agentManager = {} as unknown as Parameters<typeof registerIpcHandlers>[1]

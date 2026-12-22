@@ -20,6 +20,27 @@ export function isSuggestNextPromptEnabled(value: string | null | undefined): bo
 }
 
 /**
+ * Add a display-only message before grouping and measuring the transcript.
+ * Keep the same row key when the suggestion changes or wraps. The session
+ * history and the messages used for sending and answering stay unchanged.
+ */
+export function withPromptSuggestion<M extends { id: string; timestamp: Date }>(
+  messages: readonly M[],
+  text: string | null
+) {
+  const last = messages[messages.length - 1]
+  if (!last || !text) return messages
+  const suggestion = {
+    id: `prompt-suggestion:${last.id}`,
+    role: 'user',
+    partType: 'prompt-suggestion',
+    content: text,
+    timestamp: last.timestamp
+  } as const
+  return [...messages, suggestion]
+}
+
+/**
  * A suggestion may only fill an empty draft. Whitespace-only counts as empty
  * so a stray space does not hide it, but any real text means the user has
  * started typing and a late accept must never prepend to it.

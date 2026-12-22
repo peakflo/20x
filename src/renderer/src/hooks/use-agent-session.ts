@@ -1,3 +1,4 @@
+import type { FreshSessionIntent } from '../../../shared/session-lifecycle'
 import { useCallback, useEffect, useMemo } from 'react'
 import { agentSessionApi } from '@/lib/ipc-client'
 import { useAgentStore, SessionStatus } from '@/stores/agent-store'
@@ -6,6 +7,10 @@ import { captureAnalyticsEvent } from '@/lib/analytics'
 import type { AgentApprovalRequest } from '@/types/electron'
 
 export type { AgentMessage } from '@/stores/agent-store'
+
+export class SessionResumeEndedError extends Error {
+  constructor(reason: string) { super(reason); this.name = 'SessionResumeEndedError' }
+}
 
 export interface AgentSessionState {
   sessionId: string | null
@@ -98,14 +103,16 @@ export function useAgentSession(taskId: string | undefined) {
   )
 
   const start = useCallback(
-    async (agentId: string, tId: string, workspaceDir?: string, skipInitialPrompt?: boolean) => {
+    async (agentId: string, tId: string, workspaceDir?: string, skipInitialPrompt?: boolean, fresh?: FreshSessionIntent) => {
       // Pre-register so events arriving during start() are captured via taskId fallback
       initSession(tId, '', agentId)
       let sessionId: string
       try {
-        ;({ sessionId } = await agentSessionApi.start(agentId, tId, workspaceDir, skipInitialPrompt))
+        ;({ sessionId } = await (fresh
+          ? agentSessionApi.start(agentId, tId, workspaceDir, skipInitialPrompt, fresh)
+          : agentSessionApi.start(agentId, tId, workspaceDir, skipInitialPrompt)))
       } catch (error) {
-        handleSessionLaunchFailure(tId, error, 'start', () => start(agentId, tId, workspaceDir, skipInitialPrompt))
+        handleSessionLaunchFailure(tId, error, 'start', () => start(agentId, tId, workspaceDir, skipInitialPrompt, fresh))
         throw error
       }
       // Update with the real sessionId (preserves any messages that arrived early)
@@ -132,7 +139,7 @@ export function useAgentSession(taskId: string | undefined) {
       // The replay batch dedups against the hydrated messages (shared part ids),
       // so nothing is lost or duplicated by leaving them in place.
       initSession(tId, '', agentId)
-      let result: { sessionId: string; ended?: boolean }
+      let result: { sessionId: string; ended?: boolean; reason?: string }
       try {
         result = await agentSessionApi.resume(agentId, tId, ocSessionId)
       } catch (error) {
@@ -147,7 +154,7 @@ export function useAgentSession(taskId: string | undefined) {
           agent_id: agentId,
           previous_session_id: ocSessionId
         })
-        return ''
+        throw new SessionResumeEndedError(result.reason || 'The saved conversation cannot resume. Use Restart to start a new session with prior context.')
       }
       initSession(tId, result.sessionId, agentId)
       captureAnalyticsEvent('agent_session_resumed', {

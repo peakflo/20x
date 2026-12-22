@@ -247,7 +247,7 @@ export class VoiceActionService {
           result.action === 'already_running'
             ? `“${task.title}” is already running.`
             : result.action === 'no_action'
-              ? `“${task.title}” could not be started.`
+              ? result.reason || `“${task.title}” could not be started.`
               : `Started “${task.title}”.`
         return { status: 'executed', turnId, intent: intent.type, message, taskId: task.id }
       }

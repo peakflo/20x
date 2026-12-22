@@ -1449,3 +1449,20 @@ describe('CodexAppServerAdapter resume writer handling', () => {
     expect(priv.sessions.get('thread-1')).not.toBe(stale)
   })
 })
+
+describe('Codex resume missing-thread classification', () => {
+  it.each([
+    ['no rollout found for thread 123', 'THREAD_NOT_FOUND'],
+    ['thread not found: 123', 'THREAD_NOT_FOUND'],
+    ['No conversation found for 123', 'THREAD_NOT_FOUND'],
+    ['already has an active writer', 'already has an active writer'],
+    ['RPC timed out: thread/resume', 'RPC timed out'],
+    ['Authentication failed', 'Authentication failed'],
+  ])('preserves the class of %s without creating a thread', async (message, expected) => {
+    const adapter = new CodexAppServerAdapter() as any
+    vi.spyOn(adapter, 'sendRpcRequest').mockRejectedValue(new Error(message))
+    const create = vi.spyOn(adapter, 'createSession')
+    await expect(adapter.resumeThread(createSession(), 'saved-thread', { workspaceDir: '/tmp' })).rejects.toThrow(expected)
+    expect(create).not.toHaveBeenCalled()
+  })
+})

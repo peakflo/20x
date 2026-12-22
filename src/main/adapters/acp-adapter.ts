@@ -1,3 +1,4 @@
+import { sessionErrorClass } from '../../shared/session-lifecycle'
 /**
  * Generic ACP (Agent Client Protocol) client for ACP-compatible coding agent
  * processes. Any agent reachable by spawning a command — a registry binary,
@@ -380,10 +381,13 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       return messages
     } catch (error: unknown) {
       const message = errMsg(error)
-      if (message.includes('not found') || message.includes('does not exist')) {
+      const lower = message.toLowerCase()
+      const missing = ['session not found', 'session does not exist', 'session has expired', 'no such session', `session ${sessionId.toLowerCase()} not found`]
+        .some(marker => lower.includes(marker))
+      if (sessionErrorClass(error) === 'unknown' && missing) {
         acpProcess.kill('SIGTERM')
         this.sessions.delete(sessionId)
-        throw new Error('INCOMPATIBLE_SESSION_ID: This session does not exist or has expired. Please start a new session.')
+        throw new Error(`INCOMPATIBLE_SESSION_ID: ${message}`)
       }
       throw error
     }
