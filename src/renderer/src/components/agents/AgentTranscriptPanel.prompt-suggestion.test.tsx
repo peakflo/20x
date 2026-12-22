@@ -30,19 +30,65 @@ describe('AgentTranscriptPanel next-prompt suggestion card', () => {
   const push = (over: Record<string, unknown> = {}) =>
     act(() => usePromptSuggestionStore.getState().apply(event(over) as never))
 
-  it('shows the suggestion after the messages, not in the composer, while the draft is empty', () => {
+  it('measures a late suggestion as the next message until the user types', () => {
     renderPanel()
     expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
     push()
-    // The virtualizer observes this row when the suggestion wraps or changes.
-    const row = screen.getByText('done').closest('[data-index]')
-    expect(row).toContainElement(screen.getByTestId('prompt-suggestion-card'))
+    const card = screen.getByTestId('prompt-suggestion-card')
+    const reply = screen.getByText('done').closest('[data-index]')
+    const row = card.closest('[data-index]')
+    expect(row).toHaveAttribute('data-index', '1')
+    expect(reply?.nextElementSibling).toBe(row)
+    expect(screen.getByTestId('transcript-virtual-window')).toContainElement(card)
+    push({ text: 'A longer suggestion that wraps onto multiple lines' })
+    expect(screen.getByTestId('prompt-suggestion-card').closest('[data-index]')).toBe(row)
+    push()
     expect(screen.getByTestId('prompt-suggestion-text')).toHaveTextContent('run the tests')
     expect(screen.getByTestId('prompt-suggestion-hint')).toHaveTextContent('Tab')
     expect(textarea().placeholder).toBe('Write a message...')
 
     fireEvent.change(textarea(), { target: { value: 'hello' } })
     expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
+    expect(reply?.nextElementSibling).toBeNull()
+  })
+
+  it.each(['Tab', 'ArrowRight', 'Escape'])('handles %s with the suggestion outside the virtual window', (key) => {
+    const messages = Array.from({ length: 50 }, (_, index) => ({
+      id: String(index), role: 'assistant' as const, content: `Reply ${index}`, timestamp: new Date()
+    }))
+    render(
+      <AgentTranscriptPanel
+        taskId="task-1"
+        messages={messages}
+        status={SessionStatus.IDLE}
+        onStop={() => undefined}
+        onSend={() => undefined}
+      />
+    )
+    push()
+    expect(screen.getByText('Reply 0')).toBeInTheDocument()
+    expect(screen.queryByText('Reply 49')).toBeNull()
+    expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()
+    const id = textarea().getAttribute('aria-describedby')
+    expect(document.getElementById(id!)?.textContent).toContain('run the tests')
+    expect(fireEvent.keyDown(textarea(), { key })).toBe(false)
+    expect(textarea().value).toBe(key === 'Escape' ? '' : 'run the tests')
+    expect(textarea()).not.toHaveAttribute('aria-describedby')
+    if (key === 'Escape') expect(fireEvent.keyDown(textarea(), { key: 'Tab' })).toBe(true)
+  })
+
+  it('excludes suggestion text and type from search while keeping real matches', () => {
+    renderPanel()
+    push({ text: 'Verify the work is done' })
+    fireEvent.click(screen.getByRole('button', { name: 'Search transcript' }))
+    const search = screen.getByPlaceholderText('Search transcript...')
+    for (const value of ['verify', 'prompt']) {
+      fireEvent.change(search, { target: { value } })
+      expect(screen.getByText('0/0')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Next result' })).toBeDisabled()
+    }
+    fireEvent.change(search, { target: { value: 'done' } })
+    expect(screen.getByText('1/1')).toBeInTheDocument()
   })
 
   it('announces the suggestion and the Tab shortcut to screen readers; Shift+Tab still moves focus', () => {
