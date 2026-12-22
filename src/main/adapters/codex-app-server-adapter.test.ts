@@ -1452,17 +1452,6 @@ describe('CodexAppServerAdapter resume writer handling', () => {
 
 describe('Codex resume missing-thread classification', () => {
   it.each([
-    '/Users/test/.pi/agent/sessions/workspace/old-session.jsonl',
-    'C:\\Users\\test\\.pi\\agent\\sessions\\workspace\\old-session.jsonl',
-  ])('classifies a legacy Pi path before starting Codex: %s', async sessionId => {
-    const adapter = new CodexAppServerAdapter()
-    const start = vi.spyOn(adapter as any, 'startAppServerProcess')
-    await expect(adapter.resumeSession(sessionId, { workspaceDir: '/tmp' } as any))
-      .rejects.toThrow('INCOMPATIBLE_SESSION_ID')
-    expect(start).not.toHaveBeenCalled()
-  })
-
-  it.each([
     ['no rollout found for thread 123', 'THREAD_NOT_FOUND'],
     ['thread not found: 123', 'THREAD_NOT_FOUND'],
     ['No conversation found for 123', 'THREAD_NOT_FOUND'],

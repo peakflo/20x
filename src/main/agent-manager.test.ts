@@ -1428,6 +1428,7 @@ describe('AgentManager implicit resume behavior', () => {
       getSecretsByIds: vi.fn(() => []),
       getSecretsWithValues: vi.fn(() => []),
       getSetting: vi.fn(() => null),
+      setSetting: vi.fn(),
     } as unknown as ConstructorParameters<typeof AgentManager>[0]
 
     const manager = new AgentManager(mockDb)
@@ -5503,15 +5504,44 @@ describe('task session continuity invariant', () => {
     expect(manager.sendToRenderer).toHaveBeenCalledWith('task:updated', { taskId: 'task-1', updates: { session_id: 'new-thread' } })
   })
 
+  const harnesses = ['pi', 'codex', 'claude-code', 'opencode', 'cursor', 'acp']
+  it.each(harnesses.flatMap(from => harnesses.filter(to => to !== from).map(to => [from, to])))
+  ('hands off %s to %s using saved session ownership', async (from, to) => {
+    const { manager, adapter, settings, task } = setup(to)
+    settings.set('session-harness:saved-thread', from)
+    await manager.continueTask('task-1', 'follow up')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledOnce())
+    expect(adapter.resumeSession).not.toHaveBeenCalled()
+    expect(adapter.createSession).toHaveBeenCalledOnce()
+    expect(task.session_id).toBe('new-thread')
+    expect(settings.get('session-harness:new-thread')).toBe(to)
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('The fault is in checkout.ts')
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('follow up')
+  })
+
+  it.each(harnesses)('resumes %s natively when session ownership matches', async harness => {
+    const { manager, adapter, settings } = setup(harness)
+    settings.set('session-harness:saved-thread', harness)
+    await manager.continueTask('task-1', 'follow up')
+    expect(adapter.resumeSession).toHaveBeenCalledOnce()
+    expect(adapter.createSession).not.toHaveBeenCalled()
+  })
+
+  it('replaces a live session after its agent changes harness', async () => {
+    const { manager, adapter, db, task } = setup('codex')
+    await manager.startSession('agent-1', 'task-1')
+    const agent = db.getAgent('agent-1')
+    db.getAgent.mockReturnValue({ ...agent, config: { ...agent.config, coding_agent: 'pi' } })
+    await manager.continueTask('task-1', 'keep working')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledOnce())
+    expect(adapter.createSession).toHaveBeenCalledOnce()
+    expect(task.session_id).toBe('new-thread')
+    expect(adapter.sendPrompt.mock.calls[0][1][0].text).toContain('The fault is in checkout.ts')
+  })
+
   it('automatically carries a legacy Pi session into Codex without a handoff marker', async () => {
     const saved = '/Users/test/.pi/agent/sessions/workspace/old-session.jsonl'
     const { manager, adapter, task, settings } = setup('codex', saved)
-    const { CodexAppServerAdapter: RealAdapter } = await vi.importActual<typeof import('./adapters/codex-app-server-adapter')>('./adapters/codex-app-server-adapter')
-    const codex = new RealAdapter()
-    adapter.resumeSession.mockImplementation(async (id, config) => {
-      await codex.resumeSession(id, config)
-      return []
-    })
 
     await manager.sendMessage(saved, 'continue from the result', 'task-1')
     await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledOnce())
@@ -5522,7 +5552,7 @@ describe('task session continuity invariant', () => {
     expect(prompt).toContain('The fault is in checkout.ts')
     expect(prompt).toContain('continue from the result')
     expect(JSON.parse(settings.get('session-history:task-1')!)).toEqual([
-      expect.objectContaining({ oldId: saved, newId: 'new-thread', decision: 'thread_incompatible' })
+      expect.objectContaining({ oldId: saved, newId: 'new-thread', decision: 'agent_changed' })
     ])
   })
 
@@ -5646,7 +5676,7 @@ describe('task session continuity invariant', () => {
 
   it('does not mask an adapter error if writing the diagnostic log fails', async () => {
     const { manager, adapter, db, task } = setup()
-    db.setSetting.mockImplementation(() => { throw new Error('log unavailable') })
+    db.setSetting.mockImplementation((key: string) => { if (key === 'session-lifecycle-log') throw new Error('log unavailable') })
     adapter.resumeSession.mockRejectedValueOnce(new Error('network timeout'))
     await expect(manager.continueTask('task-1', 'continue')).rejects.toThrow('network timeout')
     expect(task.session_id).toBe('saved-thread')

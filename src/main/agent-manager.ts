@@ -2580,6 +2580,7 @@ export class AgentManager extends EventEmitter {
             }
           })
         }
+        this.db.setSetting(`session-harness:${adapterSessionId}`, agent.config?.coding_agent || 'opencode')
         this.updateTaskFromLocalAgent(taskId, { session_id: adapterSessionId })
         this.sessions.set(adapterSessionId, newSession)
         this.sendToRenderer('task:updated', { taskId, updates: { session_id: adapterSessionId } })
@@ -3238,6 +3239,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           content: `Session ID confirmed by the adapter: ${sessionId} → ${realSessionId}. The same conversation continues.`
         } })
         this.sendToRenderer('task:updated', { taskId: config.taskId, updates: { session_id: realSessionId } })
+        const harness = this.db.getSetting(`session-harness:${sessionId}`)
+        if (harness) this.db.setSetting(`session-harness:${realSessionId}`, harness)
         // Update database with real session ID
         this.updateTaskFromLocalAgent(config.taskId, { session_id: realSessionId })
         if (this.db.getSetting(`task-prompt-sent:${config.taskId}`) === sessionId) {
@@ -4076,6 +4079,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       // (e.g. an event-driven wake-up after the runtime was released) leaves the
       // renderer bound to a stale session id and the wake turn's output renders
       // late or not at all.
+      this.db.setSetting(`session-harness:${adapterSessionId}`, agent.config?.coding_agent || 'opencode')
       this.updateTaskFromLocalAgent(taskId, { session_id: adapterSessionId })
       this.sendToRenderer('task:updated', { taskId, updates: { session_id: adapterSessionId } })
 
@@ -4333,6 +4337,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         if (isSessionGoneMessage(error instanceof Error ? error.message : error)) return ''
         throw error
       }
+    }
+    const liveHarness = live && this.db.getSetting(`session-harness:${live.sessionId}`)
+    if (!fresh && liveHarness && liveHarness !== (agent.config?.coding_agent || 'opencode')) {
+      fresh = { reason: 'agent_changed', caller: 'resolveTaskSession' }
     }
     if (!fresh && live && live.session.agentId === agentId && (!live.session.isTriageSession || this.db.getTask(taskId)?.status === TaskStatus.Triaging)) {
       this.recordSessionDecision(taskId, 'continue', live.sessionId, live.sessionId, 'reuse_live')
@@ -7300,12 +7308,24 @@ Important:
   }
 
   /**
-   * Plans a resume of the task's backend session on `agentId`. With no handoff
-   * marker the session belongs to the current agent, so it is resumed natively.
+   * Plans a resume using the saved session's harness before consulting handoff
+   * markers. Legacy sessions without provenance retain the previous behavior.
    * With a marker, the agent changed since the session last ran: the same harness
    * under a shareable instance resumes natively, anything else continues by handoff.
    */
   private planResume(taskId: string, agentId: string, sessionId: string): ContinuationPlan {
+    // Session ownership survives edits to the agent's current backend. For old
+    // installations only Pi paths identify their source unambiguously; UUIDs
+    // are shared by several harnesses and must never be guessed.
+    const source = this.db.getSetting(`session-harness:${sessionId}`)
+      || (/[\\/]\.pi[\\/]agent[\\/]sessions[\\/].*\.jsonl$/i.test(sessionId) ? 'pi' : null)
+    const target = this.db.getAgent(agentId)?.config?.coding_agent || 'opencode'
+    if (source && source !== target) {
+      this.db.setSetting(contextHandoffSettingKey(taskId), JSON.stringify({
+        fromAgentId: null, recordedAt: Date.now(), announced: false
+      }))
+      return 'handoff'
+    }
     const marker = parseContextHandoffMarker(this.db.getSetting(contextHandoffSettingKey(taskId)))
     if (!marker) return 'native-resume'
     const from = marker.fromAgentId ? this.db.getAgent(marker.fromAgentId) : undefined

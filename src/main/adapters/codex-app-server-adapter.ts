@@ -504,13 +504,6 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
   }
 
   async resumeSession(sessionId: string, config: SessionConfig): Promise<SessionMessage[]> {
-    // Legacy Pi sessions use a file path, not a Codex thread UUID. An agent's
-    // backend may have changed without a task reassignment/handoff marker.
-    // Classify this before spawning Codex so the manager carries the transcript
-    // into a new thread instead of treating the UUID parse error as unknown.
-    if (/[\\/]\.pi[\\/]agent[\\/]sessions[\\/].*\.jsonl$/i.test(sessionId)) {
-      throw new Error('INCOMPATIBLE_SESSION_ID: A Pi session must continue in Codex through context handoff')
-    }
     // Release any process that still owns this thread before taking it over.
     const stale = this.sessions.get(sessionId)
     if (stale) {
