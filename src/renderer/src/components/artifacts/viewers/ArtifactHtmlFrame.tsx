@@ -172,7 +172,9 @@ export function ArtifactHtmlFrame({
         return
       }
       if (isHtmlRenderSizeMessage(event.data)) {
-        onContentHeightRef.current?.(clampHtmlRenderHeight(event.data.height))
+        // A remounted frame can report zero before its content loads. Keep
+        // the reserved height instead of caching the minimum for this row.
+        if (event.data.height > 0) onContentHeightRef.current?.(clampHtmlRenderHeight(event.data.height))
         return
       }
       if (port || event.data?.type !== ARTIFACT_BRIDGE_HANDSHAKE || event.ports?.length !== 1) return

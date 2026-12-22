@@ -138,7 +138,7 @@ describe('ArtifactHtmlFrame auto-height (fill=false)', () => {
     expect(frame.style.height).toBe('240px')
   })
 
-  it('reports a clamped content height from the frame size message', async () => {
+  it('ignores empty frame measurements and clamps the loaded content height', async () => {
     const onContentHeight = vi.fn()
     render(
       <ArtifactHtmlFrame
@@ -159,14 +159,17 @@ describe('ArtifactHtmlFrame auto-height (fill=false)', () => {
     await waitFor(() => expect(screen.getByTitle('Chart').getAttribute('srcdoc')).toContain('<p>chart</p>'))
     const frame = screen.getByTitle('Chart') as HTMLIFrameElement
 
-    act(() => {
+    const reportHeight = (height: number) => act(() => {
       const event = new Event('message')
       Object.defineProperty(event, 'origin', { value: 'null' })
       Object.defineProperty(event, 'source', { value: frame.contentWindow })
-      Object.defineProperty(event, 'data', { value: { type: HTML_RENDER_SIZE_MESSAGE_TYPE, height: 5000 } })
+      Object.defineProperty(event, 'data', { value: { type: HTML_RENDER_SIZE_MESSAGE_TYPE, height } })
       window.dispatchEvent(event)
     })
 
+    reportHeight(0)
+    expect(onContentHeight).not.toHaveBeenCalled()
+    reportHeight(5000)
     expect(onContentHeight).toHaveBeenCalledWith(2000) // clamped to HTML_RENDER_MAX_HEIGHT
   })
 

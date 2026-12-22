@@ -1,7 +1,7 @@
 import { Sparkles, X } from 'lucide-react'
 
 /**
- * The predicted next message, shown after the last message in the transcript.
+ * The predicted next message, shown as the final transcript message.
  * Shared by desktop and mobile web. Using it only fills the composer; nothing
  * is sent until the user sends it.
  */
@@ -11,16 +11,20 @@ interface PromptSuggestionCardProps {
   onDismiss: () => void
   /** Touch devices have no Tab key, so the hint reads "Tap". */
   touch?: boolean
-  /** Id of the visually hidden description; point the textarea's aria-describedby at it. */
-  descriptionId?: string
 }
 
-export function PromptSuggestionCard({ text, onAccept, onDismiss, touch = false, descriptionId }: PromptSuggestionCardProps) {
+/** Keep the input's description available when the virtualizer unmounts the card. */
+export function PromptSuggestionDescription({ id, text, touch }: { id: string; text: string; touch?: boolean }) {
   return (
-    <div data-testid="prompt-suggestion-card" className="flex justify-end pb-2">
-      <span id={descriptionId} className="sr-only">
-        {touch ? `Suggested message: ${text}. Tap it to use it.` : `Suggested message: ${text}. Press Tab to use it, Escape to dismiss.`}
-      </span>
+    <span id={id} hidden>
+      {touch ? `Suggested message: ${text}. Tap it to use it.` : `Suggested message: ${text}. Press Tab to use it, Escape to dismiss.`}
+    </span>
+  )
+}
+
+export function PromptSuggestionCard({ text, onAccept, onDismiss, touch = false }: PromptSuggestionCardProps) {
+  return (
+    <div data-testid="prompt-suggestion-card" className="flex justify-end">
       <div className="flex max-w-[85%] items-start gap-1 rounded-lg border border-dashed border-primary/60 bg-primary/10 py-1.5 pl-3 pr-1.5">
         <button
           type="button"
