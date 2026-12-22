@@ -5422,7 +5422,7 @@ describe('task session continuity invariant', () => {
     const adapter = {
       initialize: vi.fn(async () => undefined),
       createSession: vi.fn(async () => 'new-thread'),
-      resumeSession: vi.fn(async () => []),
+      resumeSession: vi.fn<CodexAppServerAdapter['resumeSession']>(async () => []),
       sendPrompt: vi.fn<(...args: any[]) => Promise<void>>(async () => undefined),
       getStatus: vi.fn(async () => ({ type: SessionStatusType.IDLE })),
       destroySession: vi.fn(async () => undefined),
@@ -5501,6 +5501,29 @@ describe('task session continuity invariant', () => {
     expect(JSON.parse(settings.get('session-history:task-1')!)).toEqual([expect.objectContaining({ oldId: 'saved-thread', newId: 'new-thread', decision: error.startsWith('THREAD') ? 'thread_missing' : 'thread_incompatible' })])
     expect(transcript).toContainEqual(expect.objectContaining({ role: 'system', content: expect.stringContaining('Session replaced (thread_') }))
     expect(manager.sendToRenderer).toHaveBeenCalledWith('task:updated', { taskId: 'task-1', updates: { session_id: 'new-thread' } })
+  })
+
+  it('automatically carries a legacy Pi session into Codex without a handoff marker', async () => {
+    const saved = '/Users/test/.pi/agent/sessions/workspace/old-session.jsonl'
+    const { manager, adapter, task, settings } = setup('codex', saved)
+    const { CodexAppServerAdapter: RealAdapter } = await vi.importActual<typeof import('./adapters/codex-app-server-adapter')>('./adapters/codex-app-server-adapter')
+    const codex = new RealAdapter()
+    adapter.resumeSession.mockImplementation(async (id, config) => {
+      await codex.resumeSession(id, config)
+      return []
+    })
+
+    await manager.sendMessage(saved, 'continue from the result', 'task-1')
+    await vi.waitFor(() => expect(adapter.sendPrompt).toHaveBeenCalledOnce())
+    expect(adapter.createSession).toHaveBeenCalledOnce()
+    expect(task.session_id).toBe('new-thread')
+    const prompt = adapter.sendPrompt.mock.calls[0][1][0].text
+    expect(prompt).toContain('<prior_conversation>')
+    expect(prompt).toContain('The fault is in checkout.ts')
+    expect(prompt).toContain('continue from the result')
+    expect(JSON.parse(settings.get('session-history:task-1')!)).toEqual([
+      expect.objectContaining({ oldId: saved, newId: 'new-thread', decision: 'thread_incompatible' })
+    ])
   })
 
   it('refuses a low-level create without intent, before adapter.createSession', async () => {
