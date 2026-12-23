@@ -3,13 +3,22 @@ import { renderHook, act } from '@testing-library/react'
 import { useAgentAutoStart } from './use-agent-auto-start'
 import { useAgentSchedulerStore } from '@/stores/agent-scheduler-store'
 import { useAgentStore, SessionStatus } from '@/stores/agent-store'
+import type { AgentStatusEvent } from '@/types/electron.d'
 import { TaskStatus } from '@/types'
 import type { Agent, WorkfloTask } from '@/types'
 import type { Mock } from 'vitest'
 
 const mockElectronAPI = window.electronAPI
+// The store subscribes at import time, before beforeEach clears mock calls.
+const updateSession = (mockElectronAPI.onAgentStatus as unknown as Mock).mock.calls[0][0] as (event: AgentStatusEvent) => void
 
-function getLatestAgentStatusCallback(): ((event: { sessionId: string; agentId: string; taskId: string; status: SessionStatus }) => void) | undefined {
+function reportTriageCompletion(taskId: string, agentId: string, sessionId: string): void {
+  const done = { taskId, agentId, sessionId, completedTriageId: sessionId, status: SessionStatus.IDLE }
+  updateSession(done)
+  getLatestAgentStatusCallback()?.(done)
+}
+
+function getLatestAgentStatusCallback(): ((event: AgentStatusEvent) => void) | undefined {
   const calls = (mockElectronAPI.onAgentStatus as unknown as Mock).mock.calls
   const latest = calls[calls.length - 1]
   return latest?.[0]
@@ -95,7 +104,200 @@ describe('useAgentAutoStart', () => {
     vi.useRealTimers()
   })
 
-  it('sets status to triaging before starting triage session', async () => {
+  it('starts assigned work once after manual triage and retains the transcript', async () => {
+    const agent = makeAgent({ config: { max_parallel_sessions: 2 } })
+    const task = makeTask({ agent_id: agent.id })
+    const messages = [{ id: 'answer', role: 'assistant' as const, content: 'Assigned', timestamp: new Date() }]
+    useAgentStore.setState({ sessions: new Map([[task.id, {
+      taskId: task.id, agentId: 'default', sessionId: 'triage', status: SessionStatus.WORKING,
+      messages, pendingApproval: null
+    }]]) })
+    const { rerender } = renderHook(
+      (current) => useAgentAutoStart({ tasks: [current], agents: [agent], showToast: vi.fn() }),
+      { initialProps: { ...task, status: TaskStatus.Triaging, session_id: 'triage' } as WorkfloTask }
+    )
+    await act(async () => { reportTriageCompletion(task.id, 'default', 'triage') })
+    expect(useAgentStore.getState().sessions.get(task.id)?.sessionId).toBeNull()
+    rerender(task)
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(mockElectronAPI.agentSession.start).toHaveBeenCalledWith(agent.id, task.id, undefined, undefined)
+    expect(useAgentStore.getState().sessions.get(task.id)?.messages).toEqual(messages)
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(mockElectronAPI.agentSession.start).toHaveBeenCalledOnce()
+  })
+
+  it('starts a queued task with a detached triage transcript when capacity returns', async () => {
+    const agent = makeAgent()
+    const task = makeTask({ agent_id: agent.id })
+    const scheduler = useAgentSchedulerStore.getState()
+    scheduler.incrementRunningCount(agent.id)
+    useAgentStore.getState().initSession(task.id, 'triage', 'default')
+    renderHook(() => useAgentAutoStart({ tasks: [task], agents: [agent], showToast: vi.fn() }))
+    await act(async () => {
+      reportTriageCompletion(task.id, agent.id, 'triage')
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(scheduler.getRunningCount(agent.id)).toBe(1)
+    expect(scheduler.getNextQueuedTask(agent.id)).toBe(task.id)
+    await act(async () => {
+      getLatestAgentStatusCallback()?.({ taskId: 'other', agentId: agent.id, sessionId: 'other-session', status: SessionStatus.IDLE })
+      await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(mockElectronAPI.agentSession.start).toHaveBeenCalledOnce()
+    expect(scheduler.getNextQueuedTask(agent.id)).toBeUndefined()
+  })
+
+  it('does not launch twice when a task update and the scheduled scan both see detached triage', async () => {
+    const agent = makeAgent({ config: { max_parallel_sessions: 2 } })
+    const task = makeTask({ agent_id: agent.id })
+    useAgentStore.getState().initSession(task.id, 'triage', 'default')
+    useAgentStore.getState().endSession(task.id)
+    renderHook(() => useAgentAutoStart({ tasks: [task], agents: [agent], showToast: vi.fn() }))
+    const calls = (mockElectronAPI.onTaskUpdated as unknown as Mock).mock.calls
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+      calls[calls.length - 1][0]({ taskId: task.id, updates: task })
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(mockElectronAPI.agentSession.start).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { sessionId: 'live', status: SessionStatus.IDLE },
+    { sessionId: '', status: SessionStatus.IDLE },
+    { sessionId: null, status: SessionStatus.IDLE, pendingSend: true },
+    { sessionId: null, status: SessionStatus.WORKING },
+    { sessionId: null, status: SessionStatus.WAITING_APPROVAL },
+    { sessionId: null, status: SessionStatus.ERROR }
+  ])('keeps a session that blocks auto-start %j', async (session) => {
+    const agent = makeAgent()
+    const task = makeTask({ agent_id: agent.id })
+    useAgentStore.setState({ sessions: new Map([[task.id, {
+      taskId: task.id, agentId: agent.id, messages: [], pendingApproval: null, ...session
+    }]]) })
+    renderHook(() => useAgentAutoStart({ tasks: [task], agents: [agent], showToast: vi.fn() }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(mockElectronAPI.agentSession.start).not.toHaveBeenCalled()
+  })
+
+  it('caps unassigned triage at two attempts even when the scan beats the delayed result check', async () => {
+    const task = makeTask({ title: 'Needs an owner' })
+    const agent = makeAgent({ is_default: true })
+    const assigned = makeAgent({ id: 'assigned' })
+    const showToast = vi.fn()
+    const start = vi.mocked(mockElectronAPI.agentSession.start)
+    start.mockResolvedValueOnce({ sessionId: 'first' }).mockResolvedValueOnce({ sessionId: 'second' })
+    vi.mocked(mockElectronAPI.db.getTask).mockResolvedValue(task)
+    const { rerender } = renderHook(
+      (current: WorkfloTask) => useAgentAutoStart({ tasks: [current], agents: [agent, assigned], showToast }),
+      { initialProps: task }
+    )
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(start).toHaveBeenCalledOnce()
+
+    // A task update schedules a scan at 300 ms, before the 500 ms DB check.
+    act(() => reportTriageCompletion(task.id, agent.id, 'first'))
+    rerender({ ...task })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(showToast).not.toHaveBeenCalled()
+
+    act(() => reportTriageCompletion(task.id, agent.id, 'second'))
+    rerender({ ...task })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(showToast).toHaveBeenCalledExactlyOnceWith('Triage failed for "Needs an owner" — please assign an agent manually', true)
+    expect(useAgentSchedulerStore.getState().getRunningCount(agent.id)).toBe(0)
+
+    // Neither an event that calls startTriage directly nor the minute scan
+    // may bypass the limit. Manual assignment must still start normal work.
+    const created = vi.mocked(mockElectronAPI.onTaskCreated).mock.calls.at(-1)![0]
+    await act(async () => {
+      created({ task })
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(showToast).toHaveBeenCalledOnce()
+    rerender({ ...task, agent_id: assigned.id })
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(start).toHaveBeenCalledTimes(3)
+    expect(start).toHaveBeenLastCalledWith(assigned.id, task.id, undefined, undefined)
+  })
+
+  it('does not show a failure when the second triage assigns an agent', async () => {
+    const task = makeTask()
+    const agent = makeAgent({ is_default: true })
+    const assigned = makeAgent({ id: 'assigned' })
+    const showToast = vi.fn()
+    const start = vi.mocked(mockElectronAPI.agentSession.start)
+    start.mockResolvedValueOnce({ sessionId: 'first' }).mockResolvedValueOnce({ sessionId: 'second' })
+    vi.mocked(mockElectronAPI.db.getTask).mockResolvedValue({ ...task, agent_id: assigned.id })
+    vi.mocked(mockElectronAPI.db.getSubtasks).mockResolvedValue([])
+    const { rerender } = renderHook(() => useAgentAutoStart({ tasks: [task], agents: [agent, assigned], showToast }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    act(() => reportTriageCompletion(task.id, agent.id, 'first'))
+    rerender()
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(start).toHaveBeenCalledTimes(2)
+    // Both completion callbacks are pending when the agent is assigned.
+    await act(async () => {
+      reportTriageCompletion(task.id, agent.id, 'second')
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    expect(start).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(start).toHaveBeenCalledTimes(3)
+    expect(start).toHaveBeenLastCalledWith(assigned.id, task.id, undefined, undefined)
+    expect(showToast).not.toHaveBeenCalledWith(expect.stringContaining('assign an agent manually'), true)
+  })
+
+  it('releases the slot on aborted triage without starting work', async () => {
+    const task = makeTask()
+    const agent = makeAgent({ is_default: true })
+    const scheduler = useAgentSchedulerStore.getState()
+    renderHook(() => useAgentAutoStart({ tasks: [task], agents: [agent], showToast: vi.fn() }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(scheduler.getRunningCount(agent.id)).toBe(1)
+    await act(async () => {
+      getLatestAgentStatusCallback()?.({
+        taskId: task.id, agentId: agent.id, sessionId: 'test-session-id', status: SessionStatus.IDLE
+      })
+      await vi.advanceTimersByTimeAsync(600)
+    })
+    expect(scheduler.getRunningCount(agent.id)).toBe(0)
+    expect(mockElectronAPI.agentSession.start).toHaveBeenCalledOnce()
+    expect(mockElectronAPI.db.getTask).not.toHaveBeenCalled()
+  })
+
+  it.each([TaskStatus.Completed, TaskStatus.AgentWorking])('skips delayed triage handoff for %s tasks', async (status) => {
+    const task = makeTask()
+    const agent = makeAgent({ is_default: true })
+    ;(mockElectronAPI.db.getTask as unknown as Mock).mockResolvedValue({ ...task, status, agent_id: agent.id })
+    renderHook(() => useAgentAutoStart({ tasks: [task], agents: [agent], showToast: vi.fn() }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    await act(async () => {
+      reportTriageCompletion(task.id, agent.id, 'test-session-id')
+      await vi.advanceTimersByTimeAsync(600)
+    })
+    expect(mockElectronAPI.agentSession.start).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a newer session when an older scheduled triage finishes late', async () => {
+    const task = makeTask()
+    const agent = makeAgent({ is_default: true })
+    ;(mockElectronAPI.db.getTask as unknown as Mock).mockResolvedValue({ ...task, agent_id: agent.id })
+    renderHook(() => useAgentAutoStart({ tasks: [task], agents: [agent], showToast: vi.fn() }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    await act(async () => {
+      useAgentStore.getState().initSession(task.id, 'new-work', agent.id)
+      reportTriageCompletion(task.id, agent.id, 'test-session-id')
+      await vi.advanceTimersByTimeAsync(600)
+    })
+    expect(useAgentStore.getState().sessions.get(task.id)?.sessionId).toBe('new-work')
+    expect(mockElectronAPI.agentSession.start).toHaveBeenCalledOnce()
+  })
+
+  it('leaves the triage transition to the main process', async () => {
     const task = makeTask()
     const triageAgent = makeAgent({ id: 'agent-triage', is_default: true })
 
@@ -113,12 +315,8 @@ describe('useAgentAutoStart', () => {
       await Promise.resolve()
     })
 
-    expect(mockElectronAPI.db.updateTask).toHaveBeenCalledWith(task.id, { status: TaskStatus.Triaging })
+    expect(mockElectronAPI.db.updateTask).not.toHaveBeenCalledWith(task.id, { status: TaskStatus.Triaging })
     expect(mockElectronAPI.agentSession.start).toHaveBeenCalledWith(triageAgent.id, task.id, undefined, undefined)
-
-    const updateCallOrder = (mockElectronAPI.db.updateTask as unknown as Mock).mock.invocationCallOrder[0]
-    const startCallOrder = (mockElectronAPI.agentSession.start as unknown as Mock).mock.invocationCallOrder[0]
-    expect(updateCallOrder).toBeLessThan(startCallOrder)
   })
 
   it('does not triage recurring parent template tasks', async () => {
@@ -204,7 +402,7 @@ describe('useAgentAutoStart', () => {
     })
 
     // Should triage the instance normally
-    expect(mockElectronAPI.db.updateTask).toHaveBeenCalledWith(instanceTask.id, { status: TaskStatus.Triaging })
+    expect(mockElectronAPI.db.updateTask).not.toHaveBeenCalledWith(instanceTask.id, { status: TaskStatus.Triaging })
     expect(mockElectronAPI.agentSession.start).toHaveBeenCalledWith(triageAgent.id, instanceTask.id, undefined, undefined)
   })
 
@@ -237,11 +435,17 @@ describe('useAgentAutoStart', () => {
 
     await act(async () => {
       getLatestAgentStatusCallback()?.({
-        sessionId: 'triage-session',
-        agentId: triageAgent.id,
-        taskId: task.id,
-        status: SessionStatus.IDLE
+        sessionId: '', agentId: triageAgent.id, taskId: task.id,
+        status: SessionStatus.IDLE, pendingSend: false
       })
+      vi.advanceTimersByTime(600)
+      await Promise.resolve()
+    })
+    expect(mockElectronAPI.agentSession.start).toHaveBeenCalledOnce()
+    expect(useAgentSchedulerStore.getState().getRunningCount(triageAgent.id)).toBe(1)
+
+    await act(async () => {
+      reportTriageCompletion(task.id, triageAgent.id, 'test-session-id')
       vi.advanceTimersByTime(600)
       await Promise.resolve()
     })
@@ -476,12 +680,7 @@ describe('useAgentAutoStart', () => {
 
     // Complete triage → agent goes idle
     await act(async () => {
-      getLatestAgentStatusCallback()?.({
-        sessionId: 'triage-session',
-        agentId: triageAgent.id,
-        taskId: task.id,
-        status: SessionStatus.IDLE
-      })
+      reportTriageCompletion(task.id, triageAgent.id, 'test-session-id')
       vi.advanceTimersByTime(600)
       await Promise.resolve()
     })

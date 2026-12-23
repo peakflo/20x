@@ -532,6 +532,18 @@ describe('useAgentStore', () => {
   })
 
   describe('Session status via onAgentStatus (state only, not messages)', () => {
+    it('detaches completed triage even off screen and ignores late completion for older sessions', () => {
+      const store = useAgentStore.getState()
+      store.initSession('task-1', 'temporary-id', 'default')
+      const done = { taskId: 'task-1', sessionId: 'triage', agentId: 'default', status: SessionStatus.IDLE, completedTriageId: 'temporary-id' }
+      statusCallback!(done)
+      expect(useAgentStore.getState().sessions.get('task-1')?.sessionId).toBeNull()
+      store.initSession('task-1', 'work', 'assigned')
+      statusCallback!({ ...done, sessionId: 'work', status: SessionStatus.WORKING, completedTriageId: undefined })
+      statusCallback!(done)
+      expect(useAgentStore.getState().sessions.get('task-1')).toMatchObject({ sessionId: 'work', status: SessionStatus.WORKING })
+    })
+
     it('updates status and sessionId (re-key)', () => {
       useAgentStore.getState().initSession('task-1', 'temp', 'agent-1')
       statusCallback!({ sessionId: 'temp', agentId: 'agent-1', taskId: 'task-1', status: SessionStatus.WORKING })

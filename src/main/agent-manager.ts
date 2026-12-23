@@ -491,7 +491,7 @@ export class AgentManager extends EventEmitter {
 
   /** Sessions currently being re-registered for polling after late adapter data
    *  (dedupe guard so a burst of buffered messages produces a single wake-up). */
-  private wakingSessions: Set<string> = new Set()
+  private wakingSessions = new WeakMap<AgentSession, { pending: boolean }>()
 
   // ── App-suspension guard ──
   // Without this, macOS App Nap (and Windows efficiency mode) can suspend the
@@ -2497,7 +2497,9 @@ export class AgentManager extends EventEmitter {
 
     // Check before the external create as well as at the saved-ID write.
     this.assertSessionReplacement(taskId, fresh)
+    // Completed triage is history, never a resumable work session.
     const previousSessionId = this.db.getTask(taskId)?.session_id || this.findSessionByTaskId(taskId)?.sessionId
+      || (fresh?.reason === 'triage_handoff' ? this.db.getSetting(`triage-session:${taskId}`) : null)
     const previousHandoff = parseContextHandoffMarker(this.db.getSetting(contextHandoffSettingKey(taskId)))
     if (previousSessionId && (!previousHandoff || previousHandoff.fromAgentId === agentId)) {
       this.db.setSetting(contextHandoffSettingKey(taskId), JSON.stringify({
@@ -2927,44 +2929,49 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
    * is buffered in the adapter forever — `nudgePollingCoordinator()` bails out
    * when `pollingEntries` is empty, so `onDataAvailable` was a dead callback.
    *
-   * Only wakes when the adapter itself reports it is busy again, so trailing
-   * data from a genuinely-finished session doesn't ping-pong the task status.
+   * Drain late output even if the adapter is idle. Only resume polling and
+   * change task status when the adapter reports work or pending approval.
    */
   private wakeSessionOnAdapterData(sessionId: string): void {
-    if (this.pollingEntries.has(sessionId)) return
-    if (this.wakingSessions.has(sessionId)) return
+    const targetId = this.sessions.has(sessionId) ? sessionId : this.sessionIdRedirects.get(sessionId)
+    if (!targetId || this.pollingEntries.has(targetId)) return
+    const owner = this.sessions.get(targetId)
+    if (!owner?.adapter) return
 
-    let resolvedId = sessionId
-    let session = this.sessions.get(resolvedId)
-    if (!session) {
-      const redirected = this.sessionIdRedirects.get(sessionId)
-      if (redirected) {
-        resolvedId = redirected
-        session = this.sessions.get(resolvedId)
-      }
+    // The poller is removed before transitionToIdle finishes, so a session
+    // can still say "working" here. Use the adapter's current status.
+    const adapter = owner.adapter
+    const active = this.wakingSessions.get(owner)
+    if (active) {
+      active.pending = true
+      return
     }
-    if (!session || !session.adapter) return
-
-    // Do not use session.status as a guard here. The polling entry is removed
-    // before transitionToIdle() completes, so there is a short interval where
-    // the session still says "working" but no poller exists. A harness event in
-    // that interval must re-register polling or its buffered data is stranded.
-
-    const targetId = resolvedId
-    this.wakingSessions.add(targetId)
+    const wake = { pending: false }
+    this.wakingSessions.set(owner, wake)
     void (async () => {
       try {
-        if (this.pollingEntries.has(targetId)) return
         const config: SessionConfig = {
-          agentId: session!.agentId,
-          taskId: session!.taskId,
-          workspaceDir: session!.workspaceDir || this.db.getWorkspaceDir(session!.taskId)
+          agentId: owner.agentId,
+          taskId: owner.taskId,
+          workspaceDir: owner.workspaceDir || this.db.getWorkspaceDir(owner.taskId)
         }
-        const status = await session!.adapter!.getStatus(targetId, config)
+        const status = await adapter.getStatus(targetId, config)
+        if (this.sessions.get(targetId) !== owner || this.pollingEntries.has(targetId)) return
+        wake.pending = false
+        if (status.type === SessionStatusType.IDLE) {
+          // A final answer can arrive after the last poll and idle replay.
+          // Drain the same cursor without starting another completion cycle.
+          const parts = await adapter.pollMessages(
+            targetId, owner.seenMessageIds, owner.seenPartIds, owner.partContentLengths, config
+          )
+          if (this.sessions.get(targetId) !== owner) return
+          this.pruneDedup(owner.seenMessageIds, owner.seenPartIds, owner.partContentLengths)
+          this.publishPolledParts(targetId, config, owner, parts)
+          return
+        }
         if (status.type !== SessionStatusType.BUSY && status.type !== SessionStatusType.WAITING_APPROVAL) {
           return
         }
-        if (this.pollingEntries.has(targetId)) return
 
         console.log(
           `[AgentManager] Session ${targetId} produced data after going idle and is ${status.type} again ` +
@@ -2973,20 +2980,24 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
         // transitionToIdle may already have flipped the task to ready_for_review;
         // put it back to working so the UI reflects the still-running children.
-        const task = this.db.getTask(session!.taskId)
+        const task = this.db.getTask(owner.taskId)
         if (task && task.status === TaskStatus.ReadyForReview) {
-          this.updateTaskFromLocalAgent(session!.taskId, { status: TaskStatus.AgentWorking })
+          this.updateTaskFromLocalAgent(owner.taskId, { status: TaskStatus.AgentWorking })
           this.sendToRenderer('task:updated', {
-            taskId: session!.taskId,
+            taskId: owner.taskId,
             updates: { status: TaskStatus.AgentWorking }
           })
         }
 
-        this.resumeAdapterPollingAfterPrematureIdle(targetId, session!)
+        this.resumeAdapterPollingAfterPrematureIdle(targetId, owner)
       } catch (err) {
         console.error(`[AgentManager] wakeSessionOnAdapterData failed for ${targetId}:`, err)
       } finally {
-        this.wakingSessions.delete(targetId)
+        this.wakingSessions.delete(owner)
+        // A notification during pollMessages may refer to a later buffer.
+        if (wake.pending && this.sessions.get(targetId) === owner) {
+          this.wakeSessionOnAdapterData(targetId)
+        }
       }
     })()
   }
@@ -3161,6 +3172,120 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         })
       }
     }, AgentManager.NUDGE_DELAY_MS)
+  }
+
+  private publishPolledParts(
+    sessionId: string,
+    config: SessionConfig,
+    entry: Pick<PollingEntry, 'seenPartIds' | 'assistantTextKeys'>,
+    newParts: MessagePart[],
+    adapter?: CodingAgentAdapter
+  ) {
+    // Collect all parts into a batch instead of sending individually.
+    // This avoids flooding the renderer with N separate IPC messages
+    // that each trigger a Zustand state update + React re-render.
+    const batchMessages: Array<{ id: string; role: string; content: string; partType?: string; tool?: unknown; update?: boolean; taskProgress?: unknown; receivedAt?: number }> = []
+    for (const part of newParts) {
+      // Skip ALL user/human messages from polling — we already show them in the UI
+      // via sendToRenderer in startAdapterSession (initial) and doSendAdapterMessage (follow-ups).
+      // The adapter echoes them back with different IDs so seenPartIds won't catch duplicates.
+      if (part.role === 'user' || (part.role as string) === 'human') {
+        continue
+      }
+      const role = part.role || 'assistant'
+      const content = part.content || part.text || ''
+      const partType = part.type
+      const assistantKey = this.assistantTextKey(
+        role,
+        partType,
+        content,
+        part.tool,
+        part.taskProgress
+      )
+      if (assistantKey) {
+        entry.assistantTextKeys ??= new Set<string>()
+        entry.assistantTextKeys.add(assistantKey)
+      }
+      batchMessages.push({
+        id: part.id || `part-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        role,
+        content,
+        partType,
+        tool: part.tool,
+        update: part.update,
+        taskProgress: part.taskProgress,
+        receivedAt: part.receivedAt
+      })
+    }
+
+    // Check for pending approval (ACP + OpenCode adapters) — include in same batch
+    if (adapter && 'getPendingApproval' in adapter && typeof adapter.getPendingApproval === 'function') {
+      const approval = (adapter as unknown as AcpAgentAdapter).getPendingApproval(sessionId)
+      if (approval && !entry.seenPartIds.has(`approval-${approval.toolCallId}`)) {
+        entry.seenPartIds.add(`approval-${approval.toolCallId}`)
+
+        batchMessages.push({
+          id: `question-${approval.toolCallId}`,
+          role: 'assistant',
+          content: approval.question,
+          partType: 'question',
+          tool: {
+            name: 'permission',
+            status: 'running',
+            requestId: approval.requestId,
+            questions: [{
+              header: 'Permission Required',
+              question: approval.question,
+              options: approval.options.map((opt: { name: string }) => ({
+                label: opt.name
+              }))
+            }]
+          }
+        })
+      }
+    }
+
+    // Capture last assistant text (used by HeartbeatScheduler to read results)
+    // Concatenate all text parts from this batch to avoid missing tokens
+    // that appear in earlier parts
+    const currentSession = this.sessions.get(sessionId)
+    if (currentSession) {
+      const assistantTexts: string[] = []
+      for (const msg of batchMessages) {
+        if (msg.role === 'assistant' && msg.partType === 'text' && msg.content) {
+          assistantTexts.push(msg.content)
+        }
+        // Capture todo list from todowrite tool calls — used to nudge the
+        // agent when it goes idle with incomplete items.  Works for all
+        // coding agents (Claude Code, OpenCode, etc.) without adapter-specific hooks.
+        const toolObj = msg.tool as { todos?: unknown } | undefined
+        if (toolObj?.todos && Array.isArray(toolObj.todos)) {
+          currentSession.todos = (toolObj.todos as Array<Record<string, unknown>>)
+            .filter(Boolean)
+            .map((t) => ({
+              content: String(t.content || t.text || t.title || ''),
+              status: String(t.status || 'pending')
+            }))
+        }
+      }
+      if (assistantTexts.length > 0) {
+        // Replace (not append) and cap at 50 KB to prevent unbounded string growth
+        const joined = assistantTexts.join('\n')
+        currentSession.lastAssistantText = joined.length > 50_000
+          ? joined.slice(-50_000)
+          : joined
+      }
+    }
+
+    // Send all parts in a single IPC call
+    if (batchMessages.length > 0) {
+      this.sendToRenderer('agent:output-batch', {
+        sessionId,
+        taskId: config.taskId,
+        messages: batchMessages
+      })
+    }
+    return batchMessages
   }
 
   /**
@@ -3339,110 +3464,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       // stale fingerprint updates from previous turns can produce non-user parts
       // before the backend has started processing the new prompt).
 
-      // Collect all parts into a batch instead of sending individually.
-      // This avoids flooding the renderer with N separate IPC messages
-      // that each trigger a Zustand state update + React re-render.
-      const batchMessages: Array<{ id: string; role: string; content: string; partType?: string; tool?: unknown; update?: boolean; taskProgress?: unknown; receivedAt?: number }> = []
-      for (const part of newParts) {
-        // Skip ALL user/human messages from polling — we already show them in the UI
-        // via sendToRenderer in startAdapterSession (initial) and doSendAdapterMessage (follow-ups).
-        // The adapter echoes them back with different IDs so seenPartIds won't catch duplicates.
-        if (part.role === 'user' || (part.role as string) === 'human') {
-          continue
-        }
-        const role = part.role || 'assistant'
-        const content = part.content || part.text || ''
-        const partType = part.type
-        const assistantKey = this.assistantTextKey(
-          role,
-          partType,
-          content,
-          part.tool,
-          part.taskProgress
-        )
-        if (assistantKey) {
-          entry.assistantTextKeys ??= new Set<string>()
-          entry.assistantTextKeys.add(assistantKey)
-        }
-        batchMessages.push({
-          id: part.id || `part-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          role,
-          content,
-          partType,
-          tool: part.tool,
-          update: part.update,
-          taskProgress: part.taskProgress,
-          receivedAt: part.receivedAt
-        })
-      }
-
-      // Check for pending approval (ACP + OpenCode adapters) — include in same batch
-      if ('getPendingApproval' in adapter && typeof adapter.getPendingApproval === 'function') {
-        const approval = (adapter as unknown as AcpAgentAdapter).getPendingApproval(sessionId)
-        if (approval && !entry.seenPartIds.has(`approval-${approval.toolCallId}`)) {
-          entry.seenPartIds.add(`approval-${approval.toolCallId}`)
-
-          batchMessages.push({
-            id: `question-${approval.toolCallId}`,
-            role: 'assistant',
-            content: approval.question,
-            partType: 'question',
-            tool: {
-              name: 'permission',
-              status: 'running',
-              requestId: approval.requestId,
-              questions: [{
-                header: 'Permission Required',
-                question: approval.question,
-                options: approval.options.map((opt: { name: string }) => ({
-                  label: opt.name
-                }))
-              }]
-            }
-          })
-        }
-      }
-
-      // Capture last assistant text (used by HeartbeatScheduler to read results)
-      // Concatenate all text parts from this batch to avoid missing tokens
-      // that appear in earlier parts
-      const currentSession = this.sessions.get(sessionId)
-      if (currentSession) {
-        const assistantTexts: string[] = []
-        for (const msg of batchMessages) {
-          if (msg.role === 'assistant' && msg.partType === 'text' && msg.content) {
-            assistantTexts.push(msg.content)
-          }
-          // Capture todo list from todowrite tool calls — used to nudge the
-          // agent when it goes idle with incomplete items.  Works for all
-          // coding agents (Claude Code, OpenCode, etc.) without adapter-specific hooks.
-          const toolObj = msg.tool as { todos?: unknown } | undefined
-          if (toolObj?.todos && Array.isArray(toolObj.todos)) {
-            currentSession.todos = (toolObj.todos as Array<Record<string, unknown>>)
-              .filter(Boolean)
-              .map((t) => ({
-                content: String(t.content || t.text || t.title || ''),
-                status: String(t.status || 'pending')
-              }))
-          }
-        }
-        if (assistantTexts.length > 0) {
-          // Replace (not append) and cap at 50 KB to prevent unbounded string growth
-          const joined = assistantTexts.join('\n')
-          currentSession.lastAssistantText = joined.length > 50_000
-            ? joined.slice(-50_000)
-            : joined
-        }
-      }
-
-      // Send all parts in a single IPC call
-      if (batchMessages.length > 0) {
-        this.sendToRenderer('agent:output-batch', {
-          sessionId,
-          taskId: config.taskId,
-          messages: batchMessages
-        })
-      }
+      const batchMessages = this.publishPolledParts(sessionId, config, entry, newParts, adapter)
 
       // Check status
       const status = await adapter.getStatus(sessionId, config)
@@ -3878,8 +3900,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
     const agent = this.db.getAgent(agentId)!
 
-    // A session of another harness cannot be resumed here. Drop the reference
-    // and return the sentinel; the caller starts a new session, which receives the handoff.
+    // A stale client can still request the ID after the task was detached.
+    if (this.db.getSetting(`triage-session:${taskId}`) === adapterSessionId) return ''
     const resumePlan = this.planResume(taskId, agentId, adapterSessionId)
     if (resumePlan !== 'native-resume') {
       // The caller starts a new session, which receives the handoff. The old
@@ -4068,6 +4090,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         assistantTextKeys: resumedAssistantTextKeys,
         adapter,
         pollingStarted: false,
+        isTriageSession,
         secretSessionToken: secretToken,
         taskContextMode: resumeTaskContextMode,
         nativeResumeAwaitingAck: true,
@@ -4360,10 +4383,12 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     const adapter = this.getAdapter(agentId)
     if (!adapter) throw new Error(`No adapter available for agent ${agentId}`)
     const saved = this.db.getTask(taskId)?.session_id
+    const triageId = this.db.getSetting(`triage-session:${taskId}`)
+    if (!fresh && triageId && (!saved || saved === triageId)) {
+      fresh = { reason: 'triage_handoff', caller: 'resolveTaskSession' }
+    }
     if (saved && !fresh) {
-      const triageDone = this.db.getSetting(`triage-session:${taskId}`) === saved
-      if (triageDone) fresh = { reason: 'triage_handoff', caller: 'resolveTaskSession' }
-      else if (this.planResume(taskId, agentId, saved) !== 'native-resume') fresh = { reason: 'agent_changed', caller: 'resolveTaskSession' }
+      if (this.planResume(taskId, agentId, saved) !== 'native-resume') fresh = { reason: 'agent_changed', caller: 'resolveTaskSession' }
       else {
         try {
           const resumed = await this.resumeAdapterSession(adapter, agentId, taskId, saved)
@@ -5038,7 +5063,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         taskId: session.taskId,
         workspaceDir: session.workspaceDir || this.db.getWorkspaceDir(session.taskId)
       }
+      const owner = this.sessions.get(sessionId)
       const messages = await session.adapter.getAllMessages(sessionId, config)
+      if (this.sessions.get(sessionId) !== owner) return 0
       const batchMessages: Array<{ id: string; role: string; content: string; partType?: string; tool?: unknown; taskProgress?: unknown; receivedAt?: number }> = []
 
       // Dedup against the durable projection by CONTENT, not just by part id.
@@ -5050,8 +5077,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       // parts whose text is already persisted makes this safety-net re-read
       // truly additive (it only fills GENUINELY missing content).
       const normalize = (s: string): string => s.replace(/\s+/g, ' ').trim().toLowerCase()
+      const stored = this.db.getTranscriptParts(session.taskId)
+      const storedById = new Map(stored.map((p) => [p.partId, p]))
       const existingContent = new Set(
-        this.db.getTranscriptParts(session.taskId)
+        stored
           .filter((p) => p.content)
           .map((p) => normalize(p.content))
       )
@@ -5061,12 +5090,20 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
         for (const part of message.parts) {
           const partId = part.id
-          if (!partId || session.seenPartIds.has(partId)) continue
+          if (!partId) continue
           const partType = String(part.type)
           if (partType === 'step-start' || partType === 'step-finish' || partType === 'system-status') {
             continue
           }
           const content = part.content || part.text || ''
+          if (session.seenPartIds.has(partId)) {
+            // A streamed id can refer to an unfinished prefix. Only extend
+            // that exact answer, never overwrite newer text with stale history.
+            const previous = storedById.get(partId)
+            if (message.role !== MessageRole.ASSISTANT || partType !== MessagePartType.TEXT ||
+                previous?.role !== 'assistant' || !previous.content ||
+                content.length <= previous.content.length || !content.startsWith(previous.content)) continue
+          }
           const assistantKey = this.assistantTextKey(
             message.role,
             partType,
@@ -5251,27 +5288,27 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
     // In triage mode, set status back to NotStarted (now with agent_id assigned) and return early
     if (session.isTriageSession) {
+      if (this.sessions.get(sessionId) !== session) return
       session.status = 'idle'
-      console.log(`[AgentManager] Triage session completed for task ${session.taskId}, reverting to NotStarted`)
-      this.db.setSetting(`triage-session:${session.taskId}`, sessionId)
-      this.updateTaskFromLocalAgent(session.taskId, { status: TaskStatus.NotStarted })
-      await yieldEventLoop()
+      // A delayed poll must not reset a task that has already started work.
+      if (this.db.getTask(session.taskId)?.session_id === sessionId) {
+        console.log(`[AgentManager] Triage session completed for task ${session.taskId}, reverting to NotStarted`)
+        this.db.setSetting(`triage-session:${session.taskId}`, sessionId)
+        const updated = this.updateTaskFromLocalAgent(session.taskId, { status: TaskStatus.NotStarted, session_id: null })
 
-      this.sendToRenderer('task:updated', {
-        taskId: session.taskId,
-        updates: this.db.getTask(session.taskId) || { status: TaskStatus.NotStarted, session_id: null }
-      })
-
-      this.sendToRenderer('agent:status', {
-        sessionId, agentId: session.agentId, taskId: session.taskId, status: 'idle'
-      })
-
-      // Clean up backend session — triage is done, no need to keep it.
-      // Release it through the adapter first: otherwise the agent CLI process and
-      // its task-management MCP child stay alive with no handle left to stop them.
-      await this.releaseAdapterSession(sessionId, 'triage_completed')
+        this.sendToRenderer('task:updated', {
+          taskId: session.taskId,
+          updates: updated || { status: TaskStatus.NotStarted, session_id: null }
+        })
+        this.sendToRenderer('agent:status', {
+          sessionId, agentId: session.agentId, taskId: session.taskId, status: 'idle', completedTriageId: session.id
+        })
+      }
+      // Capture the adapter for cleanup and detach before yielding to a new Start.
+      const release = this.releaseAdapterSession(sessionId, 'triage_completed')
       this.sessions.delete(sessionId)
       this.schedulePowerSaveBlockerUpdate()
+      await release
       console.log(`[SessionTracker] DESTROYED session=${sessionId} task=${session.taskId} reason=triage_completed`)
       return
     }

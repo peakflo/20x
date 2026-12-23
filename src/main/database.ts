@@ -1289,6 +1289,14 @@ export class DatabaseManager {
       this.setSchemaVersion(SCHEMA_VERSION)
     }
 
+    // v0.1.2 left released triage IDs on unstarted tasks. Keep the marker
+    // for the recorded handoff and never detach a subsequently saved work ID.
+    this.db.prepare(`
+      UPDATE tasks SET session_id = NULL
+      WHERE status = ? AND session_id IS NOT NULL
+        AND session_id = (SELECT value FROM settings WHERE key = 'triage-session:' || tasks.id)
+    `).run(TaskStatus.NotStarted)
+
     this.clearHeartbeatForCompletedTasks()
 
     // These must run on EVERY startup (not just during migrations)

@@ -292,6 +292,20 @@ describe('TaskWorkspace keyboard actions', () => {
     expect(window.electronAPI.agentSession.start).toHaveBeenCalledTimes(1)
   })
 
+  it('offers Start and runs assigned work with R when the triage transcript is still visible', async () => {
+    const task = makeRendererTask()
+    useAgentStore.setState({ sessions: new Map([[task.id, {
+      taskId: task.id, sessionId: null, agentId: 'triage-agent', status: SessionStatus.IDLE,
+      messages: [{ id: 'msg', role: 'assistant', content: 'Assigned', timestamp: new Date() }],
+      pendingApproval: null
+    }]]) })
+    renderWorkspace(task, [makeAgent({ config: { coding_agent: CodingAgentType.CODEX, model: 'gpt-6' } })])
+    expect(screen.getByRole('button', { name: 'Start' })).toBeInTheDocument()
+    act(() => dispatchTaskShortcut({ action: TaskShortcutAction.RUN, taskId: task.id }))
+    await waitFor(() => expect(window.electronAPI.agentSession.start).toHaveBeenCalledWith('agent-1', task.id, undefined, undefined))
+    expect(window.electronAPI.agentSession.resume).not.toHaveBeenCalled()
+  })
+
   it('resumes an assigned task that has a persisted session through R', async () => {
     const task = makeRendererTask({ agent_id: 'agent-1', session_id: 'persisted-session' })
     renderWorkspace(task, [makeAgent({ config: { coding_agent: CodingAgentType.CODEX, model: 'gpt-6' } })])
