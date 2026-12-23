@@ -180,6 +180,77 @@ describe('useAgentAutoStart', () => {
     expect(mockElectronAPI.agentSession.start).not.toHaveBeenCalled()
   })
 
+  it('caps unassigned triage at two attempts even when the scan beats the delayed result check', async () => {
+    const task = makeTask({ title: 'Needs an owner' })
+    const agent = makeAgent({ is_default: true })
+    const assigned = makeAgent({ id: 'assigned' })
+    const showToast = vi.fn()
+    const start = vi.mocked(mockElectronAPI.agentSession.start)
+    start.mockResolvedValueOnce({ sessionId: 'first' }).mockResolvedValueOnce({ sessionId: 'second' })
+    vi.mocked(mockElectronAPI.db.getTask).mockResolvedValue(task)
+    const { rerender } = renderHook(
+      (current: WorkfloTask) => useAgentAutoStart({ tasks: [current], agents: [agent, assigned], showToast }),
+      { initialProps: task }
+    )
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(start).toHaveBeenCalledOnce()
+
+    // A task update schedules a scan at 300 ms, before the 500 ms DB check.
+    act(() => reportTriageCompletion(task.id, agent.id, 'first'))
+    rerender({ ...task })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(showToast).not.toHaveBeenCalled()
+
+    act(() => reportTriageCompletion(task.id, agent.id, 'second'))
+    rerender({ ...task })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(showToast).toHaveBeenCalledExactlyOnceWith('Triage failed for "Needs an owner" — please assign an agent manually', true)
+    expect(useAgentSchedulerStore.getState().getRunningCount(agent.id)).toBe(0)
+
+    // Neither an event that calls startTriage directly nor the minute scan
+    // may bypass the limit. Manual assignment must still start normal work.
+    const created = vi.mocked(mockElectronAPI.onTaskCreated).mock.calls.at(-1)![0]
+    await act(async () => {
+      created({ task })
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(showToast).toHaveBeenCalledOnce()
+    rerender({ ...task, agent_id: assigned.id })
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(start).toHaveBeenCalledTimes(3)
+    expect(start).toHaveBeenLastCalledWith(assigned.id, task.id, undefined, undefined)
+  })
+
+  it('does not show a failure when the second triage assigns an agent', async () => {
+    const task = makeTask()
+    const agent = makeAgent({ is_default: true })
+    const assigned = makeAgent({ id: 'assigned' })
+    const showToast = vi.fn()
+    const start = vi.mocked(mockElectronAPI.agentSession.start)
+    start.mockResolvedValueOnce({ sessionId: 'first' }).mockResolvedValueOnce({ sessionId: 'second' })
+    vi.mocked(mockElectronAPI.db.getTask).mockResolvedValue({ ...task, agent_id: assigned.id })
+    vi.mocked(mockElectronAPI.db.getSubtasks).mockResolvedValue([])
+    const { rerender } = renderHook(() => useAgentAutoStart({ tasks: [task], agents: [agent, assigned], showToast }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    act(() => reportTriageCompletion(task.id, agent.id, 'first'))
+    rerender()
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(start).toHaveBeenCalledTimes(2)
+    // Both completion callbacks are pending when the agent is assigned.
+    await act(async () => {
+      reportTriageCompletion(task.id, agent.id, 'second')
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    expect(start).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    expect(start).toHaveBeenCalledTimes(3)
+    expect(start).toHaveBeenLastCalledWith(assigned.id, task.id, undefined, undefined)
+    expect(showToast).not.toHaveBeenCalledWith(expect.stringContaining('assign an agent manually'), true)
+  })
+
   it('releases the slot on aborted triage without starting work', async () => {
     const task = makeTask()
     const agent = makeAgent({ is_default: true })
