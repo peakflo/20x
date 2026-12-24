@@ -190,4 +190,27 @@ describe('AgentForm speed mode', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(onSubmit.mock.calls[0][0].config.speed_mode).toBeUndefined()
   })
+
+  it('describes Claude fast mode for Fable 5.2, which supports it', () => {
+    render(<AgentForm onSubmit={vi.fn()} onCancel={vi.fn()} />)
+    selectCodingAgent('claude-code')
+    selectModel('Claude Fable 5.2')
+
+    expect(screen.getByText(/Uses Claude fast mode for this model/)).toBeTruthy()
+    expect((screen.getByRole('option', { name: 'Ultrafast' }) as HTMLOptionElement).disabled).toBe(false)
+  })
+
+  it('names the models that support ultrafast, matching the gate', () => {
+    render(<AgentForm onSubmit={vi.fn()} onCancel={vi.fn()} />)
+    selectCodingAgent('claude-code')
+
+    // No model selected yet, so the hint lists what can opt in. It must not
+    // advertise Opus 4.8 (fast mode removed 2026-11-30) and must include Fable 5.2.
+    const hint = screen.getByText(/Ultrafast is available for/)
+    expect(hint.textContent).toContain('Claude Fable 5.2')
+    expect(hint.textContent).toContain('Claude Opus 5.5')
+    expect(hint.textContent).toContain('GPT-6 Astra')
+    expect(hint.textContent).not.toContain('4.8')
+    expect((screen.getByRole('option', { name: 'Ultrafast' }) as HTMLOptionElement).disabled).toBe(true)
+  })
 })
