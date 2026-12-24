@@ -10,7 +10,8 @@
  * only forwarded calls to this same server, so it was pure overhead, and one
  * copy per session stayed alive for as long as the agent CLI did.
  */
-import { createServer, type Server as HttpServer } from 'http'
+import { createServer, type Server as HttpServer, type IncomingMessage } from 'http'
+import { randomBytes, timingSafeEqual } from 'crypto'
 import { mkdirSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
@@ -232,6 +233,35 @@ export function getTaskApiPort(): number | null {
 }
 
 /**
+ * Per-launch secret that every Task API / MCP request must present as
+ * `Authorization: Bearer <token>`. Without it, any local process or any web page
+ * in the user's browser (via a cross-origin POST or DNS rebinding) could create
+ * and start agent tasks, approve checkpoints and drive the browser panels.
+ * It is handed only to the agent sessions and MCP servers this app starts.
+ */
+const apiToken = randomBytes(32).toString('hex')
+
+export function getTaskApiToken(): string {
+  return apiToken
+}
+
+const MAX_REQUEST_BYTES = 25 * 1024 * 1024
+
+/** Returns an error message when the request must be refused, else null. */
+export function checkTaskApiRequest(req: IncomingMessage, listeningPort: number | null): string | null {
+  // Browsers always send Origin on cross-origin POSTs; our own clients never do.
+  if (req.headers.origin) return 'Cross-origin requests are not allowed'
+  // Blocks DNS rebinding: a rebound page still carries its own hostname here.
+  const host = String(req.headers.host || '')
+  if (host !== `127.0.0.1:${listeningPort}` && host !== `localhost:${listeningPort}`) return 'Invalid Host header'
+  const auth = req.headers.authorization
+  const given = typeof auth === 'string' && auth.startsWith('Bearer ') ? Buffer.from(auth.slice(7)) : null
+  const expected = Buffer.from(apiToken)
+  if (!given || given.length !== expected.length || !timingSafeEqual(given, expected)) return 'Unauthorized'
+  return null
+}
+
+/**
  * Waits for the task API server to finish starting.
  * Returns the port number once available.
  */
@@ -289,9 +319,28 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
 
   startupPromise = new Promise((resolve, reject) => {
     server = createServer((req, res) => {
+      const refusal = checkTaskApiRequest(req, port)
+      if (refusal) {
+        res.writeHead(refusal === 'Unauthorized' ? 401 : 403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: refusal }))
+        req.destroy()
+        return
+      }
       let body = ''
-      req.on('data', (chunk) => { body += chunk })
+      let tooLarge = false
+      req.on('data', (chunk) => {
+        body += chunk
+        if (body.length > MAX_REQUEST_BYTES && !tooLarge) {
+          tooLarge = true
+          if (!res.headersSent) {
+            res.writeHead(413, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Request body too large' }))
+          }
+          req.destroy()
+        }
+      })
       req.on('end', async () => {
+        if (tooLarge) return
         try {
           const url = new URL(req.url || '/', `http://localhost`)
           const route = url.pathname
@@ -306,7 +355,7 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
             return
           }
 
-          // CORS not needed — local only
+          // No CORS headers on purpose: browsers must never be able to call this.
           res.setHeader('Content-Type', 'application/json')
 
           // Parse body if present

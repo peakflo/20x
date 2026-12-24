@@ -82,7 +82,7 @@ vi.mock('./adapters/acp-adapter', () => ({ AcpAgentAdapter: vi.fn() }))
 vi.mock('./adapters/cursor-sdk-adapter', () => ({ CursorSdkAdapter: vi.fn() }))
 vi.mock('./adapters/codex-app-server-adapter', () => ({ CodexAppServerAdapter: vi.fn() }))
 vi.mock('./adapters/pi-adapter', () => ({ PiAdapter: vi.fn() }))
-vi.mock('./task-api-server', () => ({ getTaskApiPort: vi.fn(), waitForTaskApiServer: vi.fn() }))
+vi.mock('./task-api-server', () => ({ getTaskApiPort: vi.fn(), getTaskApiToken: vi.fn(() => 'test-task-api-token'), waitForTaskApiServer: vi.fn() }))
 vi.mock('./secret-broker', () => ({
   registerSecretSession: vi.fn(),
   unregisterSecretSession: vi.fn(),

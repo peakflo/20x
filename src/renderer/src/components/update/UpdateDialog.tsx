@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/Button'
 import { updaterApi } from '@/lib/ipc-client'
 import { useProgressToastStore } from '@/stores/progress-toast-store'
 import { Download, RotateCw, Loader2, ExternalLink, Check, RefreshCw } from 'lucide-react'
+import { sanitizeHtml } from '@/lib/sanitize-html'
 
 interface UpdateDialogProps {
   open: boolean
@@ -174,7 +175,7 @@ export function UpdateDialog({ open, onClose }: UpdateDialogProps) {
                 </h4>
                 <div
                   className="text-xs text-foreground prose prose-invert prose-xs max-w-none [&_a]:text-primary [&_a]:underline [&_ul]:list-disc [&_ul]:pl-4 [&_li]:my-0.5"
-                  dangerouslySetInnerHTML={{ __html: state.releaseNotes }}
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(state.releaseNotes) }}
                 />
               </div>
             )}
