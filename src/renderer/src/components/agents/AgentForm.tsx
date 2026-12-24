@@ -551,7 +551,7 @@ export function AgentForm({ agent, onSubmit, onCancel }: AgentFormProps) {
                   placeholder="provider/model-id"
                 />
                 <p className="text-xs text-muted-foreground">
-                  No models fetched. You can manually enter a model ID (e.g., anthropic/claude-3-5-sonnet-20241022)
+                  No models fetched. You can manually enter a model ID (e.g., anthropic/claude-opus-5-6)
                 </p>
               </div>
             )}

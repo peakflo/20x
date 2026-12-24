@@ -28,6 +28,15 @@ describe('CLAUDE_MODELS', () => {
   it('includes Claude Haiku 5.5', () => {
     expect(CLAUDE_MODELS.some((model) => model.id === ClaudeModel.HAIKU_5_5)).toBe(true)
   })
+
+  it('omits retired Claude models', () => {
+    const ids = CLAUDE_MODELS.map((model) => String(model.id))
+    // Retired on the Anthropic API: Sonnet 4.5, Sonnet 3.7 and both 3.5 Sonnets.
+    expect(ids).not.toContain('claude-sonnet-4-5')
+    expect(ids).not.toContain('claude-3-7-sonnet-20250219')
+    expect(ids).not.toContain('claude-3-5-sonnet-20241022')
+    expect(ids).not.toContain('claude-3-5-sonnet-20240620')
+  })
 })
 
 describe('CODEX_MODELS', () => {
@@ -53,12 +62,15 @@ describe('CODEX_MODELS', () => {
       { id: CodexModel.GPT_5_6_LUNA, name: 'GPT-5.6 Luna' },
       { id: CodexModel.GPT_5_5, name: 'GPT-5.5' },
       { id: CodexModel.GPT_5_4, name: 'GPT-5.4' },
-      { id: CodexModel.GPT_5_4_MINI, name: 'GPT-5.4 Mini' },
-      { id: CodexModel.GPT_5_3_CODEX_SPARK, name: 'GPT-5.3 Codex Spark' }
+      { id: CodexModel.GPT_5_4_MINI, name: 'GPT-5.4 Mini' }
     ])
   })
 
   it('does not include unsupported GPT-5.4 Codex model', () => {
     expect(CODEX_MODELS.some((model) => model.name.includes('GPT-5.4 Codex'))).toBe(false)
+  })
+
+  it('omits the retired GPT-5.3 Codex Spark model', () => {
+    expect(CODEX_MODELS.some((model) => String(model.id) === 'gpt-5.3-codex-spark')).toBe(false)
   })
 })

@@ -94,13 +94,9 @@ export enum ClaudeModel {
   OPUS_4_8 = 'claude-opus-4-8',
   OPUS_4_7 = 'claude-opus-4-7',
   SONNET_4_6 = 'claude-sonnet-4-6',
-  SONNET_4_5 = 'claude-sonnet-4-5',
   OPUS_4_6 = 'claude-opus-4-6',
   HAIKU_5_5 = 'claude-haiku-5-5',
-  HAIKU_4_5 = 'claude-haiku-4-5',
-  SONNET_3_7 = 'claude-3-7-sonnet-20250219',
-  SONNET_3_5_OCT = 'claude-3-5-sonnet-20241022',
-  SONNET_3_5_JUN = 'claude-3-5-sonnet-20240620'
+  HAIKU_4_5 = 'claude-haiku-4-5'
 }
 
 export const CLAUDE_MODELS: { id: ClaudeModel; name: string }[] = [
@@ -116,13 +112,9 @@ export const CLAUDE_MODELS: { id: ClaudeModel; name: string }[] = [
   { id: ClaudeModel.OPUS_4_8, name: 'Claude Opus 4.8' },
   { id: ClaudeModel.OPUS_4_7, name: 'Claude Opus 4.7' },
   { id: ClaudeModel.SONNET_4_6, name: 'Claude Sonnet 4.6' },
-  { id: ClaudeModel.SONNET_4_5, name: 'Claude Sonnet 4.5' },
   { id: ClaudeModel.OPUS_4_6, name: 'Claude Opus 4.6' },
   { id: ClaudeModel.HAIKU_5_5, name: 'Claude Haiku 5.5' },
-  { id: ClaudeModel.HAIKU_4_5, name: 'Claude Haiku 4.5' },
-  { id: ClaudeModel.SONNET_3_7, name: 'Claude 3.7 Sonnet' },
-  { id: ClaudeModel.SONNET_3_5_OCT, name: 'Claude 3.5 Sonnet (Oct)' },
-  { id: ClaudeModel.SONNET_3_5_JUN, name: 'Claude 3.5 Sonnet (Jun)' }
+  { id: ClaudeModel.HAIKU_4_5, name: 'Claude Haiku 4.5' }
 ]
 
 export enum CodexModel {
@@ -139,8 +131,7 @@ export enum CodexModel {
   GPT_5_6_LUNA = 'gpt-5.6-luna',
   GPT_5_5 = 'gpt-5.5',
   GPT_5_4 = 'gpt-5.4',
-  GPT_5_4_MINI = 'gpt-5.4-mini',
-  GPT_5_3_CODEX_SPARK = 'gpt-5.3-codex-spark'
+  GPT_5_4_MINI = 'gpt-5.4-mini'
 }
 
 export const CODEX_MODELS: { id: CodexModel; name: string }[] = [
@@ -157,8 +148,7 @@ export const CODEX_MODELS: { id: CodexModel; name: string }[] = [
   { id: CodexModel.GPT_5_6_LUNA, name: 'GPT-5.6 Luna' },
   { id: CodexModel.GPT_5_5, name: 'GPT-5.5' },
   { id: CodexModel.GPT_5_4, name: 'GPT-5.4' },
-  { id: CodexModel.GPT_5_4_MINI, name: 'GPT-5.4 Mini' },
-  { id: CodexModel.GPT_5_3_CODEX_SPARK, name: 'GPT-5.3 Codex Spark' }
+  { id: CodexModel.GPT_5_4_MINI, name: 'GPT-5.4 Mini' }
 ]
 
 export interface McpServerConfig {
