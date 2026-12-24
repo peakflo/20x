@@ -36,9 +36,9 @@ export const VOICE_TTS_CHANNELS_COUNT = 1
  * speech to text installs. It sounds better and it needs both the runtime and a
  * downloaded model.
  */
-export type VoiceTtsEngineId = 'system' | 'local'
+export type VoiceTtsEngineId = 'system' | 'local' | 'lfm3'
 
-export const VOICE_TTS_ENGINE_IDS: readonly VoiceTtsEngineId[] = ['system', 'local']
+export const VOICE_TTS_ENGINE_IDS: readonly VoiceTtsEngineId[] = ['system', 'local', 'lfm3']
 
 export function isVoiceTtsEngineId(value: unknown): value is VoiceTtsEngineId {
   return typeof value === 'string' && VOICE_TTS_ENGINE_IDS.includes(value as VoiceTtsEngineId)

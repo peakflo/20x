@@ -47,6 +47,8 @@ export class VoiceWorkerClient extends EventEmitter {
   private restarts = 0
   /** Absolute path of the optional runtime the user installed. */
   private modulePath: string | null = null
+  /** Python environment used by the optional Apple Silicon LFM3 model. */
+  private lfm3PythonPath: string | null = null
   /** Seconds of silence that end a sentence. */
   private endpointSilence = 1.2
 
@@ -63,6 +65,12 @@ export class VoiceWorkerClient extends EventEmitter {
     if (this.modulePath === modulePath) return
     this.modulePath = modulePath
     this.stop()
+  }
+
+  setLfm3PythonPath(pythonPath: string | null): void {
+    if (this.lfm3PythonPath === pythonPath) return
+    this.lfm3PythonPath = pythonPath
+    if (this.loadedModel?.family === 'lfm3-audio-mlx') this.stop()
   }
 
   get isRunning(): boolean {
@@ -91,6 +99,8 @@ export class VoiceWorkerClient extends EventEmitter {
     this.send({
       t: 'load',
       modelId: model.id,
+      family: model.family,
+      modelDir: model.dir,
       model: {
         encoder: model.encoder,
         decoder: model.decoder,
@@ -190,6 +200,7 @@ export class VoiceWorkerClient extends EventEmitter {
         // The runtime is installed on request into the application data
         // directory, so the worker loads it by absolute path.
         ...(this.modulePath ? { VOICE_ENGINE_MODULE: this.modulePath } : {}),
+        ...(this.lfm3PythonPath ? { VOICE_LFM3_PYTHON: this.lfm3PythonPath } : {}),
       },
       stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
       serialization: 'json',

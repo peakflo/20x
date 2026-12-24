@@ -24,6 +24,11 @@
 
 'use strict'
 
+const { execFile } = require('child_process')
+const { mkdtempSync, rmSync, writeFileSync } = require('fs')
+const { join } = require('path')
+const { tmpdir } = require('os')
+
 const SAMPLE_RATE = 16000
 /** Stop a turn that never ends, so a stuck renderer cannot grow memory. */
 const MAX_TURN_MS = 60000
@@ -40,6 +45,9 @@ let turnFrames = 0
 let turnStartedAt = 0
 let turnMode = 'dictation'
 let segmentIndex = 0
+let modelFamily = 'sherpa-onnx'
+let lfm3ModelDir = ''
+let lfm3AudioFrames = []
 
 function send(message) {
   if (process.send) process.send(message)
@@ -77,6 +85,17 @@ function createMockEngine() {
 const handlers = {
   load(message) {
     try {
+      modelFamily = message.family || 'sherpa-onnx'
+      if (modelFamily === 'lfm3-audio-mlx') {
+        lfm3ModelDir = message.modelDir || ''
+        if (!lfm3ModelDir) throw new Error('The LFM3 model directory is not configured.')
+        if (!process.env.VOICE_LFM3_PYTHON) {
+          throw new Error('The LFM3 Python runtime is not installed. Install it from Voice settings.')
+        }
+        recognizer = { lfm3: true }
+        send({ t: 'status', state: 'ready', modelId: message.modelId, engine: 'lfm3-audio-mlx' })
+        return
+      }
       const sherpa = loadEngine()
       if (sherpa.__mock) {
         recognizer = { mock: true, text: sherpa.text }
@@ -133,6 +152,7 @@ const handlers = {
     turnFrames = 0
     segmentIndex = 0
     turnStartedAt = Date.now()
+    lfm3AudioFrames = []
     if (!recognizer.mock) {
       stream = recognizer.createStream()
     }
@@ -144,6 +164,10 @@ const handlers = {
     clearTimeout(turnTimer)
     const turnId = currentTurn
     currentTurn = null
+    if (recognizer.lfm3) {
+      void transcribeWithLfm3(turnId)
+      return
+    }
     let text = ''
     if (recognizer.mock) {
       text = recognizer.text
@@ -164,6 +188,7 @@ const handlers = {
     clearTimeout(turnTimer)
     currentTurn = null
     stream = null
+    lfm3AudioFrames = []
     lastPartial = ''
   },
 
@@ -209,6 +234,10 @@ process.stdin.on('data', (chunk) => {
 function onAudioFrame(frame) {
   if (!currentTurn) return
   turnFrames += 1
+  if (recognizer && recognizer.lfm3) {
+    lfm3AudioFrames.push(Buffer.from(frame))
+    return
+  }
   if (!stream || !recognizer || recognizer.mock) return
   const samples = new Float32Array(frame.length / 2)
   for (let i = 0; i < samples.length; i++) {
@@ -252,6 +281,35 @@ function onAudioFrame(frame) {
   } catch (err) {
     fail('decode_failed', String((err && err.message) || err))
   }
+}
+
+function transcribeWithLfm3(turnId) {
+  const frames = lfm3AudioFrames
+  lfm3AudioFrames = []
+  const startedAt = turnStartedAt
+  if (!frames.length) {
+    send({ t: 'final', turnId, text: '', frames: turnFrames, elapsedMs: Date.now() - startedAt })
+    return
+  }
+  const dir = mkdtempSync(join(tmpdir(), '20x-lfm3-stt-'))
+  const pcm = Buffer.concat(frames)
+  const header = Buffer.alloc(44)
+  header.write('RIFF', 0); header.writeUInt32LE(36 + pcm.length, 4); header.write('WAVE', 8)
+  header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(1, 22); header.writeUInt32LE(SAMPLE_RATE, 24)
+  header.writeUInt32LE(SAMPLE_RATE * 2, 28); header.writeUInt16LE(2, 32)
+  header.writeUInt16LE(16, 34); header.write('data', 36); header.writeUInt32LE(pcm.length, 40)
+  const wavPath = join(dir, 'input.wav')
+  writeFileSync(wavPath, Buffer.concat([header, pcm]))
+  const args = ['-m', 'mlx_vlm.generate', '--model', lfm3ModelDir, '--system', 'Perform ASR.', '--prompt', '', '--audio', wavPath, '--temperature', '0', '--max-tokens', '1024', '--no-verbose']
+  execFile(process.env.VOICE_LFM3_PYTHON, args, { timeout: 10 * 60 * 1000, maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
+    rmSync(dir, { recursive: true, force: true })
+    if (error) {
+      send({ t: 'error', code: 'lfm3_inference', message: (stderr || error.message).trim().slice(-3000) })
+      return
+    }
+    send({ t: 'final', turnId, text: stdout.trim(), frames: turnFrames, elapsedMs: Date.now() - startedAt })
+  })
 }
 
 /** A turn that never ends must not grow memory for ever. */
