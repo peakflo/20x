@@ -51,6 +51,14 @@ describe('toSpokenText', () => {
       'Edit a file path first.'
     )
     expect(toSpokenText('Edit /Users/me/notes/todo.md first.').text).toBe('Edit a file path first.')
+    expect(toSpokenText('Open src/main/voice/voice-tts.ts.').text).toBe('Open a file path.')
+    expect(toSpokenText('Open /Users/me/notes/todo.md.').text).toBe('Open a file path.')
+  })
+
+  it('keeps slash-formatted dates and ratios intact', () => {
+    expect(toSpokenText('Paid on 09/12/2026.').text).toBe('Paid on 09/12/2026.')
+    expect(toSpokenText('Due 1/2/2026 at noon.').text).toBe('Due 1/2/2026 at noon.')
+    expect(toSpokenText('It runs 24/7/365 now.').text).toBe('It runs 24/7/365 now.')
   })
 
   it('strips heading, list, quote and emphasis marks', () => {
