@@ -437,7 +437,9 @@ describe('AgentTranscriptPanel message layout', () => {
 
     // All rows scroll within the space above the input.
     // The composer floats over the scroll area so rows scroll behind its glass.
+    // The rail is at least as tall as its overlap, so the scroll area ends at the panel edge.
     expect(composer.parentElement?.className).toContain('-mt-[64px]')
+    expect(composer.parentElement?.className).toContain('min-h-[64px]')
 
     // The scroll container renders the virtual-size wrapper, then the virtual
     // window (which now contains the indicator) — never the indicator as a

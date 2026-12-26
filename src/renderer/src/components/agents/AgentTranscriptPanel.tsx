@@ -1689,7 +1689,7 @@ export function AgentTranscriptPanel({
       </div>
 
       {/* Input + Footer */}
-      <div className={cn('glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0', onSend && '-mt-[64px]')}>
+      <div className={cn('glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0', onSend && '-mt-[64px] min-h-[64px] flex flex-col justify-end')}>
         {onSend && (
           <div
             data-testid="transcript-composer"

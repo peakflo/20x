@@ -40,7 +40,10 @@ it('measures a late suggestion as the next message until it clears', async () =>
   const row = card.closest('[data-index]')
   expect(row?.getAttribute('data-index')).toBe('1')
   expect(reply.nextElementSibling).toBe(row)
-  expect(screen.getByRole('textbox').closest<HTMLElement>('.glass-composer-rail')!.style.marginTop).toBe('')
+  const rail = screen.getByRole('textbox').closest<HTMLElement>('.glass-composer-rail')!
+  // The rail floats over the transcript and is never shorter than its overlap.
+  expect(rail.className).toContain('-mt-[80px]')
+  expect(rail.className).toContain('min-h-[80px]')
 
   await push(null)
   expect(screen.queryByTestId('prompt-suggestion-card')).toBeNull()

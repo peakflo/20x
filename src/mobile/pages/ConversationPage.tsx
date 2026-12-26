@@ -873,7 +873,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
       </div>
 
       {/* Input area — matches desktop transcript panel input */}
-      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0 -mt-[80px]">
+      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0 -mt-[80px] min-h-[80px] flex flex-col justify-end">
         {showAttachmentPicker && taskAttachments.length > 0 && (
           <div className="glass-popover pointer-events-auto mx-3 mb-2 max-h-40 overflow-y-auto rounded-2xl border px-3 py-2">
             <div className="flex items-center justify-between mb-2">
