@@ -32,6 +32,9 @@ const EMPTY_ARTIFACTS: Artifact[] = []
 // Approximate rendered height (px) of the "Agent is working..." row — a single
 // text-xs line with a small icon, plus its bottom padding.
 const WORKING_INDICATOR_HEIGHT = 28
+// The composer floats over the bottom of the scroll area so rows scroll behind
+// its glass. At the end of the list, rows still rest fully above it.
+const COMPOSER_OVERLAP = 64
 const COMPOSER_GAP = 16
 
 function formatStepMeta(meta: NonNullable<AgentMessage['stepMeta']>): string {
@@ -1172,7 +1175,8 @@ export function AgentTranscriptPanel({
     }
   }, [activeSearchResult, searchResultIndexes.length])
 
-  const paddingEnd = COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0)
+  const bottomGap = onSend ? COMPOSER_OVERLAP + COMPOSER_GAP : 16
+  const paddingEnd = bottomGap + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0)
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
@@ -1205,7 +1209,7 @@ export function AgentTranscriptPanel({
   // ResizeObserver updates its cached height. A fixed total height would
   // leave that difference as scrollable blank space below the last reply.
   const paddingTop = virtualRows[0]?.start ?? 0
-  const paddingBottom = includesLastItem ? COMPOSER_GAP : virtualTotalSize - (lastRow?.end ?? 0)
+  const paddingBottom = includesLastItem ? bottomGap : virtualTotalSize - (lastRow?.end ?? 0)
 
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return
@@ -1675,7 +1679,7 @@ export function AgentTranscriptPanel({
         {showScrollToBottom && messages.length > 0 && (
           <button
             onClick={scrollToBottom}
-            className="glass-action absolute bottom-4 right-4 z-20 !h-[28px] !w-[28px] text-muted-foreground hover:text-foreground"
+            className="glass-action absolute bottom-24 right-4 z-20 !h-[28px] !w-[28px] text-muted-foreground hover:text-foreground"
             title="Scroll to bottom"
             aria-label="Scroll to bottom"
           >
@@ -1685,7 +1689,7 @@ export function AgentTranscriptPanel({
       </div>
 
       {/* Input + Footer */}
-      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0">
+      <div className={cn('glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0', onSend && '-mt-[64px]')}>
         {onSend && (
           <div
             data-testid="transcript-composer"

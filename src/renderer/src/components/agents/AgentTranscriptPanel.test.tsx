@@ -60,9 +60,9 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
       />
     )
 
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 16, scrollPaddingEnd: 16 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 48, paddingEnd: 80, scrollPaddingEnd: 80 })
     fireEvent.click(screen.getByRole('button', { name: 'Search transcript' }))
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 16 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 96, paddingEnd: 80 })
   })
 
   it('uses the task header without duplicating the transcript title, and opens search from it', async () => {
@@ -72,13 +72,13 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
     expect(screen.queryByText('Agent transcript')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Search transcript' })).not.toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 16 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 16, paddingEnd: 80 })
 
     rerender(
       <AgentTranscriptPanel embeddedHeader searchRequest={1} messages={[]} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />
     )
     expect(await screen.findByPlaceholderText('Search transcript...')).toBeInTheDocument()
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 16 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 80, paddingEnd: 80 })
   })
 
   it('keeps the floating task header and pinned todos in the virtualized scroll clearance', () => {
@@ -103,7 +103,7 @@ describe('AgentTranscriptPanel drag and drop attachments', () => {
 
       expect(container.querySelector('.glass-todo-summary')).toHaveTextContent('Tasks')
       expect(container.querySelector('.glass-todo-summary')?.closest('.glass-bar')).toBeTruthy()
-      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 16 })
+      expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingStart: 100, paddingEnd: 80 })
     } finally {
       rect.mockRestore()
     }
@@ -398,12 +398,12 @@ describe('AgentTranscriptPanel message layout', () => {
       const { rerender } = render(<AgentTranscriptPanel {...props} />)
       const wrapper = screen.getByTestId('transcript-virtual-window').parentElement!
       // Two rows above and below. The working indicator is still offscreen.
-      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '284px' })
+      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '348px' })
       expect(screen.queryByText('Agent is working...')).toBeNull()
 
       visibleRange.mockReturnValue([2])
       rerender(<AgentTranscriptPanel {...props} />)
-      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '16px' })
+      expect(wrapper).toHaveStyle({ paddingTop: '240px', paddingBottom: '80px' })
       expect(wrapper.style.height).toBe('')
       expect(screen.getByText('Agent is working...')).toBeInTheDocument()
     } finally {
@@ -430,13 +430,14 @@ describe('AgentTranscriptPanel message layout', () => {
     // The actual rows and indicator set the height even if a report shrinks
     // before the next measurement. Only the composer gap follows them.
     expect(virtualWindow.parentElement?.style.height).toBe('')
-    expect(virtualWindow.parentElement).toHaveStyle({ paddingBottom: '16px' })
+    expect(virtualWindow.parentElement).toHaveStyle({ paddingBottom: '80px' })
     expect(composer.contains(indicator)).toBe(false)
 
-    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 16 + 28, scrollPaddingEnd: 16 + 28 })
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 64 + 16 + 28, scrollPaddingEnd: 64 + 16 + 28 })
 
     // All rows scroll within the space above the input.
-    expect(composer.parentElement?.style.marginTop).toBe('')
+    // The composer floats over the scroll area so rows scroll behind its glass.
+    expect(composer.parentElement?.className).toContain('-mt-[64px]')
 
     // The scroll container renders the virtual-size wrapper, then the virtual
     // window (which now contains the indicator) — never the indicator as a
