@@ -18,12 +18,13 @@ import { InlineScadPreview } from '@/components/artifacts/viewers/InlineScadPrev
 import { VoiceMicButton } from '@/components/voice/VoiceMicButton'
 import { SpeakMessageButton } from '@/components/voice/SpeakMessageButton'
 import { MASTERMIND_COMPOSER_KEY, registerComposer } from '@/lib/voice-dictation-target'
-import { dispatchShortcutFeedback } from '@/lib/keyboard-shortcuts'
+import { dispatchShortcutFeedback, findComposerElement, focusComposerElement, isSuggestionShortcut } from '@/lib/keyboard-shortcuts'
 import { useClipboardAttachmentPaste } from '@/hooks/use-clipboard-attachment-paste'
 import { InlineHtmlRender } from '@/components/artifacts/InlineHtmlRender'
 import { findMessageArtifact } from '@/components/artifacts/find-message-artifact'
 import { groupActivity, lastActivityBlockId, type ActivityBlock as ActivityBlockModel, type ActivityTranscriptItem } from '@shared/transcript-activity'
 import { useTranscriptViewport } from '@/hooks/use-transcript-viewport'
+import { useInView } from '@/hooks/use-in-view'
 import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ActivityBlock } from './ActivityBlock'
 
@@ -1127,6 +1128,7 @@ export function AgentTranscriptPanel({
   const autoScrollRafRef = useRef<number | null>(null)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const suggestionDescriptionId = useId()
+  const [suggestionCardRef, suggestionCardInView] = useInView(scrollRef)
   const suggestionText = suggestion && onSend && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
     ? suggestion.text
     : null
@@ -1308,9 +1310,23 @@ export function AgentTranscriptPanel({
     el.value = suggestion.text
     setInputHasValue(true)
     autoResize()
-    el.focus()
+    focusComposerElement(el)
     el.setSelectionRange(el.value.length, el.value.length)
   }
+
+  // Tab also works while the composer is not focused, but only while the card
+  // is on screen: nobody should insert a suggestion they cannot see. With
+  // several panels open only the one that typing would go to takes it.
+  useEffect(() => {
+    if (!suggestionText || !suggestionCardInView) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isSuggestionShortcut(e) || findComposerElement() !== inputRef.current) return
+      e.preventDefault()
+      acceptSuggestion()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
 
   const dismissSuggestion = () => {
     if (suggestion) usePromptSuggestionStore.getState().dismiss(suggestion.runId)
@@ -1628,12 +1644,14 @@ export function AgentTranscriptPanel({
                       >
                         <div className="pb-2">
                           {item.type === 'message' && item.message.partType === 'prompt-suggestion' ? (
-                            <PromptSuggestionCard
-                              text={item.message.content}
-                              onAccept={acceptSuggestion}
-                              onDismiss={dismissSuggestion}
-                              touch={isTouchDevice()}
-                            />
+                            <div ref={suggestionCardRef}>
+                              <PromptSuggestionCard
+                                text={item.message.content}
+                                onAccept={acceptSuggestion}
+                                onDismiss={dismissSuggestion}
+                                touch={isTouchDevice()}
+                              />
+                            </div>
                           ) : item.type === 'activity' ? (
                             <MemoizedActivityBlockRow
                               block={item.block}
