@@ -45,6 +45,9 @@ const EMPTY_ARTIFACTS: Artifact[] = []
 // Approximate rendered height (px) of the "Agent is working..." row (dots +
 // label, with its vertical padding).
 const WORKING_INDICATOR_HEIGHT = 36
+// The composer floats over the bottom of the scroll area so rows scroll behind
+// its glass. At the end of the list, rows still rest fully above it.
+const COMPOSER_OVERLAP = 80
 const COMPOSER_GAP = 16
 
 // Cache per message object: search runs over the whole transcript on every
@@ -425,7 +428,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
   const topOverlayOverlap = Math.max(0, topOverlayHeight - 68)
   const headerClearance = topOverlayHeight > 0 ? topOverlayOverlap + 12 : isSearchOpen ? (normalizedSearchQuery ? 124 : 76) : 12
   const hasLeadingContent = Boolean(session?.systemStatus || artifacts.length)
-  const paddingEnd = COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0)
+  const paddingEnd = COMPOSER_OVERLAP + COMPOSER_GAP + (isWorking ? WORKING_INDICATOR_HEIGHT : 0)
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
@@ -858,7 +861,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
         {showScrollToBottom && messages.length > 0 && (
           <button
             onClick={scrollToBottom}
-            className="glass-action absolute bottom-4 right-4 z-20 !h-[44px] !w-[44px] text-muted-foreground hover:text-foreground"
+            className="glass-action absolute bottom-32 right-4 z-20 !h-[44px] !w-[44px] text-muted-foreground hover:text-foreground"
             title="Scroll to bottom"
             aria-label="Scroll to bottom"
           >
@@ -870,7 +873,7 @@ export function ConversationPage({ taskId, onNavigate }: { taskId: string; onNav
       </div>
 
       {/* Input area — matches desktop transcript panel input */}
-      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0">
+      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0 -mt-[80px] min-h-[80px] flex flex-col justify-end">
         {showAttachmentPicker && taskAttachments.length > 0 && (
           <div className="glass-popover pointer-events-auto mx-3 mb-2 max-h-40 overflow-y-auto rounded-2xl border px-3 py-2">
             <div className="flex items-center justify-between mb-2">
