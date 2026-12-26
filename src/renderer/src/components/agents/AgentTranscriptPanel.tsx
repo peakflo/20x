@@ -23,7 +23,7 @@ import { useClipboardAttachmentPaste } from '@/hooks/use-clipboard-attachment-pa
 import { InlineHtmlRender } from '@/components/artifacts/InlineHtmlRender'
 import { findMessageArtifact } from '@/components/artifacts/find-message-artifact'
 import { groupActivity, lastActivityBlockId, type ActivityBlock as ActivityBlockModel, type ActivityTranscriptItem } from '@shared/transcript-activity'
-import { useTranscriptViewport } from '@/hooks/use-transcript-viewport'
+import { pinTranscriptToBottom, useTranscriptViewport } from '@/hooks/use-transcript-viewport'
 import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ActivityBlock } from './ActivityBlock'
 
@@ -1095,14 +1095,6 @@ export function AgentTranscriptPanel({
     })
   }, [composerKey, onSend])
 
-  /** Auto-resize the textarea to fit its content, up to a max height */
-  const autoResize = useCallback(() => {
-    const el = inputRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 128)}px` // max ~6 lines
-  }, [])
-
   // Detect if the session ended due to an error (last message is error/retry and status is idle)
   const lastErrorMessage = useMemo(() => {
     if (status !== SessionStatus.IDLE || messages.length === 0) return null
@@ -1129,6 +1121,17 @@ export function AgentTranscriptPanel({
   const scrollRafRef = useRef<number | null>(null)
   const autoScrollRafRef = useRef<number | null>(null)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+  /** Auto-resize the textarea to fit its content, up to a max height */
+  const autoResize = useCallback(() => {
+    const el = inputRef.current
+    if (!el) return
+    // The field collapses for a moment while it is measured. That shrinks the
+    // composer and clamps a pinned transcript, which looks like the user
+    // scrolled up. Pin it again once the final height is set.
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px` // max ~6 lines
+    pinTranscriptToBottom(scrollRef.current, atBottomRef, previousScrollTopRef)
+  }, [])
   const suggestionDescriptionId = useId()
   const suggestionText = suggestion && onSend && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
     ? suggestion.text
