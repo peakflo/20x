@@ -1488,6 +1488,12 @@ export function registerIpcHandlers(
   ipcMain.handle('enterprise:selectTenant', async (event, tenantId: string) => {
     if (!enterpriseAuth) throw new Error('Enterprise auth not available')
     const result = await enterpriseAuth.selectTenant(tenantId)
+    // Policy refusal (2FA / setup / password / temporary outage): do not start
+    // post-connect sync or claim the account is connected.
+    if (result.status !== 'ok') {
+      return result
+    }
+
     try {
       const session = await enterpriseAuth.getSession()
       if (session.userEmail) analytics()?.setEnterpriseEmail(session.userEmail)
@@ -1876,6 +1882,35 @@ export function registerIpcHandlers(
   ipcMain.handle('enterprise:refreshToken', async () => {
     if (!enterpriseAuth) throw new Error('Enterprise auth not available')
     return await enterpriseAuth.refreshToken()
+  })
+
+  ipcMain.handle('enterprise:verifyMfaCode', async (_, code: string, factorId?: string) => {
+    if (!enterpriseAuth) throw new Error('Enterprise auth not available')
+    return await enterpriseAuth.verifyMfaCode(code, factorId)
+  })
+
+  ipcMain.handle('enterprise:verifyRecoveryCode', async (_, code: string) => {
+    if (!enterpriseAuth) throw new Error('Enterprise auth not available')
+    return await enterpriseAuth.verifyRecoveryCode(code)
+  })
+
+  ipcMain.handle('enterprise:enrollMfa', async (_, friendlyName?: string) => {
+    if (!enterpriseAuth) throw new Error('Enterprise auth not available')
+    return await enterpriseAuth.enrollMfa(friendlyName)
+  })
+
+  ipcMain.handle('enterprise:verifyMfaEnrollment', async (_, factorId: string, code: string) => {
+    if (!enterpriseAuth) throw new Error('Enterprise auth not available')
+    return await enterpriseAuth.verifyMfaEnrollment(factorId, code)
+  })
+
+  ipcMain.handle('enterprise:changePassword', async (_, currentPassword: string, newPassword: string) => {
+    if (!enterpriseAuth) throw new Error('Enterprise auth not available')
+    return await enterpriseAuth.changePassword(currentPassword, newPassword)
+  })
+
+  ipcMain.handle('enterprise:dismissStepPrompt', () => {
+    enterpriseAuth?.dismissRefreshPrompt()
   })
 
   ipcMain.handle('enterprise:apiRequest', async (_, method: string, path: string, body?: unknown) => {

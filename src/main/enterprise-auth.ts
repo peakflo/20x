@@ -6,6 +6,22 @@ import {
   clearEnterpriseAiGatewayConfig,
   storeEnterpriseAiGatewayConfig
 } from './enterprise-ai-gateway'
+import type {
+  EnterpriseAuthStep,
+  EnterpriseEnrollResult,
+  EnterpriseEnrollVerifyResult,
+  EnterpriseMfaEnrollment,
+  EnterpriseMfaFactor,
+  EnterpriseMfaVerifyResult,
+  EnterprisePasswordChangeResult,
+  EnterprisePasswordSuccess,
+  EnterpriseRecoveryResult,
+  EnterpriseRecoverySuccess,
+  EnterpriseRefusal,
+  EnterpriseRefreshOutcome,
+  EnterpriseSecurityError,
+  EnterpriseSelectTenantOutcome
+} from '../shared/enterprise-auth'
 
 // ── Enterprise environment configs ────────────────────────────────
 // Supabase anon keys are public (designed for client-side use).
@@ -56,8 +72,19 @@ const KEYS = {
   USER_ID: 'enterprise_user_id',
   TENANT_ID: 'enterprise_tenant_id',
   TENANT_NAME: 'enterprise_tenant_name',
-  BRAND_SPACES: 'enterprise_brand_spaces'
+  BRAND_SPACES: 'enterprise_brand_spaces',
+  // Set while a fresh sign-in is waiting on organization selection or an auth
+  // step (2FA / setup / password). getSession() reports signed out until it clears.
+  PENDING_SIGN_IN: 'enterprise_pending_sign_in'
 } as const
+
+interface PendingSignInState {
+  stage: 'tenant_selection' | EnterpriseAuthStep | 'unavailable'
+  message?: string
+  reason?: string
+  factors?: EnterpriseMfaFactor[]
+  passwordExpiredAt?: string
+}
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -136,6 +163,14 @@ function decryptValue(stored: string): string {
   return buf.toString('utf8')
 }
 
+function asNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function asNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
 // ── Enterprise Auth Manager ────────────────────────────────────────
 
 export class EnterpriseAuth {
@@ -149,13 +184,23 @@ export class EnterpriseAuth {
   private cachedJwtExpiresAt: number = 0
 
   // Mutex: in-flight refresh promise to prevent concurrent refresh races
-  private refreshInFlight: Promise<{ token: string }> | null = null
+  private refreshInFlight: Promise<EnterpriseRefreshOutcome> | null = null
 
   // Dedup: only notify user once per app run when session expires involuntarily
   private notifiedSessionExpired = false
 
-  constructor(db: DatabaseManager) {
+  // True between a successful Supabase sign-in and tenant selection success.
+  // Only this fresh sign-in flow persists a pending-step marker; background
+  // refresh refusals and switch-org flows keep an established session signed in.
+  private signInInProgress = false
+
+  // Dedup refresh-step prompts: don't re-emit while the renderer prompt is open.
+  private refreshPromptActive = false
+  private onStepRequired?: (event: EnterpriseRefusal) => void
+
+  constructor(db: DatabaseManager, onStepRequired?: (event: EnterpriseRefusal) => void) {
     this.db = db
+    this.onStepRequired = onStepRequired
     const savedBrand = db.getSetting(KEYS.BRAND_SPACES)
     setSelectedCompanyBrand(savedBrand === 'true' ? true : savedBrand === 'false' ? false : null)
 
@@ -217,6 +262,11 @@ export class EnterpriseAuth {
     this.db.setSetting(KEYS.USER_EMAIL, data.user.email || '')
     this.db.setSetting(KEYS.USER_ID, data.user.id)
 
+    // Sign-in is not complete until a tenant is selected; hide it from
+    // getSession() if the app closes or restarts before then.
+    this.signInInProgress = true
+    this.markPendingSignIn({ stage: 'tenant_selection' })
+
     // Fetch user's companies from the workflow-api
     const companies = await this.fetchCompanies(data.session.access_token)
 
@@ -255,6 +305,11 @@ export class EnterpriseAuth {
     this.db.setSetting(KEYS.USER_EMAIL, data.user.email || email)
     this.db.setSetting(KEYS.USER_ID, data.user.id)
 
+    // Sign-in is not complete until a tenant is selected; hide it from
+    // getSession() if the app closes or restarts before then.
+    this.signInInProgress = true
+    this.markPendingSignIn({ stage: 'tenant_selection' })
+
     // Fetch user's companies from the workflow-api
     const companies = await this.fetchCompanies(data.session.access_token)
 
@@ -267,7 +322,7 @@ export class EnterpriseAuth {
 
   // ── Select Tenant ────────────────────────────────────────────────
 
-  async selectTenant(tenantId: string): Promise<EnterpriseSelectTenantResult> {
+  async selectTenant(tenantId: string): Promise<EnterpriseSelectTenantOutcome> {
     if (!tenantId) {
       throw new Error('Tenant ID is required')
     }
@@ -299,25 +354,46 @@ export class EnterpriseAuth {
       })
 
     let response = await doSelect(accessToken)
+    let responseBody: Record<string, unknown> | null = null
 
     // The stored access token may have expired between login and selection.
     // Refresh the Supabase session once and retry before surfacing an error.
+    // Exception: 401 MFA_REQUIRED is a sign-in-policy refusal, not an expired
+    // token — refreshing/retrying would be wrong and must never clear the session.
     if (response.status === 401) {
+      responseBody = await this.readJsonBody(response)
+      const refusal = this.parseRefusal(response.status, responseBody)
+      if (refusal) {
+        this.logAuthEvent('auth_select_tenant_step_required', this.describeRefusal(refusal))
+        this.persistPendingRefusal(refusal)
+        return refusal
+      }
+
       this.logAuthEvent('auth_select_tenant_access_token_expired')
       const refreshed = await this.tryRefreshSupabaseAccessToken()
       if (refreshed) {
         accessToken = refreshed
         response = await doSelect(accessToken)
+        responseBody = null
       }
     }
 
     if (!response.ok) {
-      const body = await response.json().catch(() => ({}))
+      responseBody ??= await this.readJsonBody(response)
       this.logAuthEvent('auth_select_tenant_failed', {
         status: response.status,
-        message: body.message ?? null
+        message: responseBody.message ?? null,
+        code: responseBody.code ?? null
       })
-      throw new Error(body.message || `Failed to select tenant (${response.status})`)
+
+      const refusal = this.parseRefusal(response.status, responseBody)
+      if (refusal) {
+        this.logAuthEvent('auth_select_tenant_step_required', this.describeRefusal(refusal))
+        this.persistPendingRefusal(refusal)
+        return refusal
+      }
+
+      throw new Error(this.bodyMessage(responseBody) || `Failed to select tenant (${response.status})`)
     }
 
     const result = await response.json()
@@ -331,6 +407,13 @@ export class EnterpriseAuth {
       tenantId: result.tenant.id,
       tenantName: result.tenant.name
     })
+
+    // Sign-in / step flow is complete. Clear the unfinished-sign-in marker and
+    // allow future background refreshes to prompt again if a new refusal occurs.
+    this.signInInProgress = false
+    this.refreshPromptActive = false
+    this.db.deleteSetting(KEYS.PENDING_SIGN_IN)
+
     const warnings: string[] = []
     try {
       this.logAuthEvent('ai_gateway_virtual_key_fetch_start')
@@ -342,6 +425,7 @@ export class EnterpriseAuth {
     }
 
     return {
+      status: 'ok',
       token: result.token,
       tenant: result.tenant,
       ...(warnings.length > 0 ? { warnings } : {})
@@ -372,6 +456,18 @@ export class EnterpriseAuth {
     const tenantId = this.db.getSetting(KEYS.TENANT_ID)
     const tenantName = this.db.getSetting(KEYS.TENANT_NAME)
     const hasAccessToken = !!this.db.getSetting(KEYS.SUPABASE_ACCESS_TOKEN)
+
+    // A fresh sign-in that has not completed organization selection or a
+    // required 2FA/setup/password step must not report as signed in — even
+    // though the partial Supabase session is kept so the step can continue.
+    if (this.db.getSetting(KEYS.PENDING_SIGN_IN)) {
+      return {
+        isAuthenticated: false,
+        userEmail: null,
+        userId: null,
+        currentTenant: null
+      }
+    }
 
     if (!userId || !userEmail || !hasAccessToken) {
       return {
@@ -408,7 +504,7 @@ export class EnterpriseAuth {
 
   // ── Refresh Token ────────────────────────────────────────────────
 
-  async refreshToken(): Promise<{ token: string }> {
+  async refreshToken(): Promise<EnterpriseRefreshOutcome> {
     // Deduplicate concurrent refresh calls: if a refresh is already
     // in-flight, all callers share the same promise instead of racing
     // and accidentally rotating the Supabase refresh token out from
@@ -424,7 +520,15 @@ export class EnterpriseAuth {
     return this.refreshInFlight
   }
 
-  private async executeRefresh(): Promise<{ token: string }> {
+  /**
+   * Renderer closed/cancelled the background-refresh step prompt. Allows a
+   * later refresh refusal to prompt again.
+   */
+  dismissRefreshPrompt(): void {
+    this.refreshPromptActive = false
+  }
+
+  private async executeRefresh(): Promise<EnterpriseRefreshOutcome> {
     // First refresh the Supabase session. This clears stored data ONLY when
     // the refresh token is definitively invalid — transient network/5xx
     // failures throw without wiping the session so the user stays signed in.
@@ -446,15 +550,389 @@ export class EnterpriseAuth {
     })
 
     if (!response.ok) {
-      const body = await response.json().catch(() => ({}))
-      throw new Error(body.message || `Failed to refresh token (${response.status})`)
+      const body = await this.readJsonBody(response)
+      const refusal = this.parseRefusal(response.status, body)
+      if (refusal) {
+        // Keep the stored session (do not clear) and surface the required step.
+        // Prompt the renderer once while its prompt is open.
+        this.logAuthEvent('auth_refresh_step_required', {
+          status: response.status,
+          ...this.describeRefusal(refusal)
+        })
+        if (!this.refreshPromptActive) {
+          this.refreshPromptActive = true
+          try {
+            this.onStepRequired?.(refusal)
+          } catch (err) {
+            this.logAuthEvent('auth_refresh_step_prompt_error', this.describeError(err))
+          }
+        }
+        return refusal
+      }
+      throw new Error(this.bodyMessage(body) || `Failed to refresh token (${response.status})`)
     }
 
     const result = await response.json()
     this.storeJwt(result.token, result.expiresIn)
     this.saveCompanyBrand(result.brandSpaces)
 
-    return { token: result.token }
+    // Refresh succeeded (e.g. after the user completed the required step).
+    this.refreshPromptActive = false
+    return { status: 'ok', token: result.token }
+  }
+
+  // ── In-window security steps (2FA / setup / password change) ─────
+  //
+  // These use the stored aal1 Supabase access token as Bearer against
+  // /api/auth/*. On success they store the upgraded Supabase session in the
+  // same encrypted storage as login and return only non-token data to the
+  // renderer. Codes, recovery codes, secrets, and passwords are never logged
+  // or persisted here.
+
+  async verifyMfaCode(code: string, factorId?: string): Promise<EnterpriseMfaVerifyResult> {
+    this.logAuthEvent('auth_mfa_verify_start', { hasFactorId: !!factorId })
+    const response = await this.postSecurity('/api/auth/mfa/verify', {
+      code,
+      ...(factorId ? { factorId } : {})
+    })
+    if (!response.ok) {
+      this.logAuthEvent('auth_mfa_verify_failed', { code: response.error.code })
+      return response.error
+    }
+
+    const session = this.asRecord(response.body.session)
+    const accessToken = asNonEmptyString(session?.accessToken)
+    const refreshToken = asNonEmptyString(session?.refreshToken)
+    if (!accessToken) {
+      this.logAuthEvent('auth_mfa_verify_missing_session')
+      return {
+        status: 'error',
+        code: null,
+        message: 'Authentication failed — no session returned'
+      }
+    }
+
+    this.storeSupabaseTokens(accessToken, refreshToken)
+    this.logAuthEvent('auth_mfa_verify_success')
+    return { status: 'ok' }
+  }
+
+  async verifyRecoveryCode(code: string): Promise<EnterpriseRecoveryResult> {
+    this.logAuthEvent('auth_mfa_recovery_start')
+    const response = await this.postSecurity('/api/auth/mfa/recovery', { code })
+    if (!response.ok) {
+      this.logAuthEvent('auth_mfa_recovery_failed', { code: response.error.code })
+      return response.error
+    }
+
+    const success: EnterpriseRecoverySuccess = {
+      recoveryCodesRemaining: asNumber(response.body.recoveryCodesRemaining) ?? 0
+    }
+    const factorsDeleted = asNumber(response.body.factorsDeleted)
+    if (factorsDeleted !== null) success.factorsDeleted = factorsDeleted
+    if (typeof response.body.grantsRevoked === 'boolean') {
+      success.grantsRevoked = response.body.grantsRevoked
+    }
+    if (typeof response.body.emailSent === 'boolean') {
+      success.emailSent = response.body.emailSent
+    }
+
+    this.logAuthEvent('auth_mfa_recovery_success', {
+      recoveryCodesRemaining: success.recoveryCodesRemaining,
+      factorsDeleted: success.factorsDeleted ?? 0,
+      grantsRevoked: success.grantsRevoked ?? false,
+      emailSent: success.emailSent ?? false
+    })
+    return { status: 'ok', ...success }
+  }
+
+  async enrollMfa(friendlyName?: string): Promise<EnterpriseEnrollResult> {
+    this.logAuthEvent('auth_mfa_enroll_start')
+    const response = await this.postSecurity(
+      '/api/auth/mfa/enroll',
+      friendlyName ? { friendlyName } : {}
+    )
+    if (!response.ok) {
+      this.logAuthEvent('auth_mfa_enroll_failed', { code: response.error.code })
+      return response.error
+    }
+
+    const factorId = asNonEmptyString(response.body.factorId)
+    const qrCode = asNonEmptyString(response.body.qrCode)
+    const secret = asNonEmptyString(response.body.secret)
+    const uri = asNonEmptyString(response.body.uri)
+    if (!factorId || !qrCode || !secret || !uri) {
+      this.logAuthEvent('auth_mfa_enroll_incomplete')
+      return {
+        status: 'error',
+        code: null,
+        message: 'Could not start authenticator setup — incomplete data returned'
+      }
+    }
+
+    const enrollment: EnterpriseMfaEnrollment = { factorId, qrCode, secret, uri }
+    this.logAuthEvent('auth_mfa_enroll_success', { factorId, hasQrCode: true })
+    return { status: 'ok', ...enrollment }
+  }
+
+  async verifyMfaEnrollment(factorId: string, code: string): Promise<EnterpriseEnrollVerifyResult> {
+    this.logAuthEvent('auth_mfa_enroll_verify_start', { factorId })
+    const response = await this.postSecurity('/api/auth/mfa/enroll/verify', { factorId, code })
+    if (!response.ok) {
+      this.logAuthEvent('auth_mfa_enroll_verify_failed', { code: response.error.code })
+      return response.error
+    }
+
+    const session = this.asRecord(response.body.session)
+    const accessToken = asNonEmptyString(session?.accessToken)
+    const refreshToken = asNonEmptyString(session?.refreshToken)
+    const rawRecoveryCodes = response.body.recoveryCodes
+    const recoveryCodes =
+      Array.isArray(rawRecoveryCodes) && rawRecoveryCodes.every((item) => typeof item === 'string')
+        ? (rawRecoveryCodes as string[])
+        : null
+
+    if (!accessToken || !recoveryCodes) {
+      this.logAuthEvent('auth_mfa_enroll_verify_incomplete')
+      return {
+        status: 'error',
+        code: 'RECOVERY_CODES_UNAVAILABLE',
+        message: 'Authenticator setup could not be completed — recovery codes were not returned. Please try again.'
+      }
+    }
+
+    this.storeSupabaseTokens(accessToken, refreshToken)
+    this.logAuthEvent('auth_mfa_enroll_verify_success', { recoveryCodeCount: recoveryCodes.length })
+    return { status: 'ok', recoveryCodes }
+  }
+
+  async changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<EnterprisePasswordChangeResult> {
+    this.logAuthEvent('auth_password_change_start')
+    const response = await this.postSecurity('/api/auth/password', {
+      currentPassword,
+      newPassword
+    })
+    if (!response.ok) {
+      this.logAuthEvent('auth_password_change_failed', { code: response.error.code })
+      return response.error
+    }
+
+    const passwordStatus =
+      response.body.status === 'unconfirmed' ? 'unconfirmed' : 'changed'
+    const success: EnterprisePasswordSuccess = { passwordStatus }
+    const message = asNonEmptyString(response.body.message)
+    if (message) success.message = message
+    if (typeof response.body.revoked === 'boolean') success.revoked = response.body.revoked
+    const passwordChangedAt = asNonEmptyString(response.body.passwordChangedAt)
+    if (passwordChangedAt) success.passwordChangedAt = passwordChangedAt
+
+    this.logAuthEvent('auth_password_change_success', { passwordStatus })
+    return { status: 'ok', ...success }
+  }
+
+  private async postSecurity(
+    path: string,
+    payload: Record<string, unknown>
+  ): Promise<
+    | { ok: true; body: Record<string, unknown> }
+    | { ok: false; error: EnterpriseSecurityError }
+  > {
+    let accessToken = this.getStoredSupabaseAccessToken()
+    if (!accessToken) {
+      accessToken = await this.tryRefreshSupabaseAccessToken()
+    }
+    if (!accessToken) {
+      return {
+        ok: false,
+        error: {
+          status: 'error',
+          code: null,
+          message: 'Not authenticated — please sign in first'
+        }
+      }
+    }
+
+    let response: Response
+    try {
+      response = await fetch(`${this.apiUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${accessToken}`
+        },
+        body: JSON.stringify(payload)
+      })
+    } catch {
+      return {
+        ok: false,
+        error: {
+          status: 'error',
+          code: null,
+          message: 'Unable to reach 20x Cloud. Check your connection and try again.'
+        }
+      }
+    }
+
+    const body = await this.readJsonBody(response)
+    if (!response.ok) {
+      return { ok: false, error: this.securityErrorFromBody(response.status, body) }
+    }
+    return { ok: true, body }
+  }
+
+  private securityErrorFromBody(
+    httpStatus: number,
+    body: Record<string, unknown>
+  ): EnterpriseSecurityError {
+    const error: EnterpriseSecurityError = {
+      status: 'error',
+      code: asNonEmptyString(body.code),
+      message: this.bodyMessage(body) || `Request failed (${httpStatus})`
+    }
+    const attemptsRemaining = asNumber(body.attemptsRemaining)
+    if (attemptsRemaining !== null) error.attemptsRemaining = attemptsRemaining
+    const lockedUntil = asNonEmptyString(body.lockedUntil)
+    if (lockedUntil) error.lockedUntil = lockedUntil
+    return error
+  }
+
+  private parseRefusal(
+    httpStatus: number,
+    body: Record<string, unknown>
+  ): EnterpriseRefusal | null {
+    const code = asNonEmptyString(body.code)
+    const reason = asNonEmptyString(body.reason) ?? undefined
+
+    if (code === 'MFA_REQUIRED') {
+      const factors: EnterpriseMfaFactor[] = []
+      if (Array.isArray(body.factors)) {
+        for (const raw of body.factors) {
+          const factor = this.asRecord(raw)
+          const id = asNonEmptyString(factor?.id)
+          if (!id) continue
+          const friendlyName = typeof factor?.friendlyName === 'string' ? factor.friendlyName : null
+          factors.push({ id, friendlyName })
+        }
+      }
+      return {
+        status: 'step_required',
+        step: 'mfa_code',
+        message: this.bodyMessage(body) || 'Enter the code from your authenticator app.',
+        ...(reason ? { reason } : {}),
+        factors
+      }
+    }
+
+    if (code === 'MFA_SETUP_REQUIRED') {
+      return {
+        status: 'step_required',
+        step: 'mfa_setup',
+        message:
+          this.bodyMessage(body) ||
+          'Set up two-factor authentication with an authenticator app to continue.',
+        ...(reason ? { reason } : {})
+      }
+    }
+
+    if (code === 'PASSWORD_CHANGE_REQUIRED') {
+      const passwordExpiredAt = asNonEmptyString(body.passwordExpiredAt) ?? undefined
+      return {
+        status: 'step_required',
+        step: 'password_change',
+        message: this.bodyMessage(body) || 'Your password has expired. Choose a new password to continue.',
+        ...(passwordExpiredAt ? { passwordExpiredAt } : {})
+      }
+    }
+
+    if (code === 'SIGN_IN_POLICY_UNAVAILABLE' || (httpStatus === 503 && code === 'SIGN_IN_POLICY_UNAVAILABLE')) {
+      return {
+        status: 'unavailable',
+        message:
+          this.bodyMessage(body) ||
+          'Sign-in checks are temporarily unavailable. Try again.'
+      }
+    }
+
+    return null
+  }
+
+  private persistPendingRefusal(refusal: EnterpriseRefusal): void {
+    // Only a fresh sign-in (or an already-pending fresh sign-in) is hidden
+    // from getSession(). Background refresh and switch-org refusals keep an
+    // established session authenticated.
+    if (!this.signInInProgress && !this.db.getSetting(KEYS.PENDING_SIGN_IN)) return
+    this.markPendingSignIn(this.pendingStateFromRefusal(refusal))
+  }
+
+  private pendingStateFromRefusal(refusal: EnterpriseRefusal): PendingSignInState {
+    if (refusal.status === 'unavailable') {
+      return { stage: 'unavailable', message: refusal.message }
+    }
+    if (refusal.step === 'mfa_code') {
+      return {
+        stage: 'mfa_code',
+        message: refusal.message,
+        ...(refusal.reason ? { reason: refusal.reason } : {}),
+        factors: refusal.factors
+      }
+    }
+    if (refusal.step === 'mfa_setup') {
+      return {
+        stage: 'mfa_setup',
+        message: refusal.message,
+        ...(refusal.reason ? { reason: refusal.reason } : {})
+      }
+    }
+    return {
+      stage: 'password_change',
+      message: refusal.message,
+      ...(refusal.passwordExpiredAt ? { passwordExpiredAt: refusal.passwordExpiredAt } : {})
+    }
+  }
+
+  private markPendingSignIn(state: PendingSignInState): void {
+    this.db.setSetting(KEYS.PENDING_SIGN_IN, JSON.stringify(state))
+  }
+
+  private describeRefusal(refusal: EnterpriseRefusal): Record<string, unknown> {
+    if (refusal.status === 'unavailable') {
+      return { status: refusal.status, message: refusal.message }
+    }
+    if (refusal.step === 'mfa_code') {
+      return {
+        status: refusal.status,
+        step: refusal.step,
+        reason: refusal.reason ?? null,
+        factorCount: refusal.factors.length
+      }
+    }
+    return {
+      status: refusal.status,
+      step: refusal.step,
+      reason: 'reason' in refusal ? refusal.reason ?? null : null
+    }
+  }
+
+  private async readJsonBody(response: Response): Promise<Record<string, unknown>> {
+    try {
+      const parsed = await response.json()
+      return this.asRecord(parsed) ?? {}
+    } catch {
+      return {}
+    }
+  }
+
+  private asRecord(value: unknown): Record<string, unknown> | null {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null
+  }
+
+  private bodyMessage(body: Record<string, unknown>): string | null {
+    return asNonEmptyString(body.message) ?? asNonEmptyString(body.error)
   }
 
   /**
@@ -620,7 +1098,12 @@ export class EnterpriseAuth {
     if (response.status === 401) {
       // Try refreshing the token once
       try {
-        await this.refreshToken()
+        const refreshOutcome = await this.refreshToken()
+        if (refreshOutcome.status !== 'ok') {
+          // Step required or temporary policy outage: keep the session and
+          // surface the refusal message without clearing credentials.
+          throw new Error(refreshOutcome.message)
+        }
         const retryJwt = await this.getValidJwt()
         headers['Authorization'] = `Bearer ${retryJwt}`
         const retryResponse = await fetch(url, { ...fetchOptions, headers })
@@ -700,7 +1183,10 @@ export class EnterpriseAuth {
 
     if (response.status === 401) {
       try {
-        await this.refreshToken()
+        const refreshOutcome = await this.refreshToken()
+        if (refreshOutcome.status !== 'ok') {
+          throw new Error(refreshOutcome.message)
+        }
         const retryJwt = await this.getValidJwt()
         headers['Authorization'] = `Bearer ${retryJwt}`
         response = await fetch(url, { method: 'GET', headers })
@@ -761,13 +1247,19 @@ export class EnterpriseAuth {
     } catch {
       // Token may be expired — try refreshing
       try {
-        await this.refreshToken()
+        const refreshOutcome = await this.refreshToken()
+        if (refreshOutcome.status !== 'ok') {
+          throw new Error(refreshOutcome.message)
+        }
         // refreshToken stores the new tokens; re-read from storage
         accessToken = this.getStoredSupabaseAccessToken()
         if (!accessToken) throw new Error('Token refresh failed')
         return await this.fetchCompanies(accessToken)
-      } catch {
-        throw new Error('Session expired — please sign in again')
+      } catch (err) {
+        if (err instanceof EnterpriseAuthInvalidError) {
+          throw new Error('Session expired — please sign in again')
+        }
+        throw err instanceof Error ? err : new Error(String(err))
       }
     }
   }
@@ -792,9 +1284,13 @@ export class EnterpriseAuth {
   }
 
   private storeSupabaseSession(session: Session): void {
-    this.db.setSetting(KEYS.SUPABASE_ACCESS_TOKEN, encryptValue(session.access_token))
-    if (session.refresh_token) {
-      this.db.setSetting(KEYS.SUPABASE_REFRESH_TOKEN, encryptValue(session.refresh_token))
+    this.storeSupabaseTokens(session.access_token, session.refresh_token)
+  }
+
+  private storeSupabaseTokens(accessToken: string, refreshToken: string | null): void {
+    this.db.setSetting(KEYS.SUPABASE_ACCESS_TOKEN, encryptValue(accessToken))
+    if (refreshToken) {
+      this.db.setSetting(KEYS.SUPABASE_REFRESH_TOKEN, encryptValue(refreshToken))
     }
   }
 
@@ -862,6 +1358,9 @@ export class EnterpriseAuth {
 
     // JWT is expired or missing — try to refresh
     const result = await this.refreshToken()
+    if (result.status !== 'ok') {
+      throw new Error(result.message)
+    }
     jwt = result.token
     if (!jwt) {
       throw new Error('Failed to obtain a valid token — please sign in again')
@@ -968,6 +1467,8 @@ export class EnterpriseAuth {
     this.logAuthEvent('auth_state_cleared')
     this.cachedJwt = null
     this.cachedJwtExpiresAt = 0
+    this.signInInProgress = false
+    this.refreshPromptActive = false
     clearEnterpriseAiGatewayConfig(this.db)
     setSelectedCompanyBrand(null)
 

@@ -1096,7 +1096,13 @@ app.whenReady().then(async () => {
 
   // Initialize enterprise auth (gracefully — missing env vars just disable the feature)
   try {
-    enterpriseAuth = new EnterpriseAuth(db)
+    enterpriseAuth = new EnterpriseAuth(db, (event) => {
+      // Background refresh hit a sign-in policy step. Tell the renderer to
+      // open the same step in the login window; session credentials stay put.
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('enterprise:stepRequired', event)
+      }
+    })
   } catch (err) {
     console.warn('[Main] Enterprise auth initialization failed:', err)
   }

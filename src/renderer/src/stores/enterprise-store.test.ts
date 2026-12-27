@@ -143,7 +143,7 @@ describe('useEnterpriseStore — selectTenant (org selection)', () => {
   })
 
   it('persists the tenant and clears the picker on success', async () => {
-    selectTenantMock.mockResolvedValue({ token: 'jwt', tenant: { id: 'tenant-2', name: 'Acme' } })
+    selectTenantMock.mockResolvedValue({ status: 'ok', token: 'jwt', tenant: { id: 'tenant-2', name: 'Acme' } })
 
     await useEnterpriseStore.getState().selectTenant('tenant-2')
 

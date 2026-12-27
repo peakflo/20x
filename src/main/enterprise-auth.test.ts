@@ -145,8 +145,8 @@ describe('EnterpriseAuth logging', () => {
     })
 
     const [r1, r2] = await Promise.all([p1, p2])
-    expect(r1.token).toBe('jwt-new')
-    expect(r2.token).toBe('jwt-new')
+    expect(r1).toEqual({ status: 'ok', token: 'jwt-new' })
+    expect(r2).toEqual({ status: 'ok', token: 'jwt-new' })
     expect(db.getSetting('enterprise_brand_spaces')).toBe('false')
     expect(brandSpacesEnabled()).toBe(false)
 
@@ -269,6 +269,7 @@ describe('EnterpriseAuth logging', () => {
     const result = await auth.selectTenant('tenant-1')
 
     expect(result).toEqual({
+      status: 'ok',
       token: 'jwt-token',
       tenant: { id: 'tenant-1', name: 'Peakflo', brandSpaces: true }
     })
@@ -336,6 +337,7 @@ describe('EnterpriseAuth logging', () => {
     const result = await auth.selectTenant('tenant-1')
 
     expect(result).toEqual({
+      status: 'ok',
       token: 'jwt-token',
       tenant: { id: 'tenant-1', name: 'Peakflo' },
       warnings: ['AI Gateway models unavailable: AI gateway unavailable']
@@ -627,7 +629,7 @@ describe('EnterpriseAuth — selectTenant session restoration', () => {
     const auth = new EnterpriseAuth(db as never)
     const result = await auth.selectTenant('tenant-1')
 
-    expect(result.tenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+    expect(result).toMatchObject({ status: 'ok', tenant: { id: 'tenant-1', name: 'Peakflo' } })
     // select-tenant must have been called with the RESTORED access token
     const selectCall = (fetchFn.mock.calls as Array<[RequestInfo | URL, RequestInit?]>).find(
       ([input]) => String(input).includes('/api/20x/auth/select-tenant')
@@ -674,7 +676,7 @@ describe('EnterpriseAuth — selectTenant session restoration', () => {
     const auth = new EnterpriseAuth(db as never)
     const result = await auth.selectTenant('tenant-1')
 
-    expect(result.tenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+    expect(result).toMatchObject({ status: 'ok', tenant: { id: 'tenant-1', name: 'Peakflo' } })
     expect(selectCalls).toBe(2)
     const secondSelect = (fetchFn.mock.calls as Array<[RequestInfo | URL, RequestInit?]>).filter(
       ([input]) => String(input).includes('/api/20x/auth/select-tenant')
@@ -692,5 +694,505 @@ describe('EnterpriseAuth — selectTenant session restoration', () => {
     expect(
       warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_select_tenant_not_authenticated'))
     ).toBe(true)
+  })
+})
+
+// ── In-window sign-in steps (2FA / setup / password) ───────────────
+describe('EnterpriseAuth — in-window sign-in steps', () => {
+  let db: MockDb
+  let warnSpy: ReturnType<typeof vi.spyOn>
+
+  const dec = (stored: string | null): string | null =>
+    stored ? Buffer.from(stored, 'base64').toString('utf8') : null
+
+  const seedPartialSession = (d: MockDb): void => {
+    d.setSetting('enterprise_supabase_access_token', enc('aal1-access'))
+    d.setSetting('enterprise_supabase_refresh_token', enc('aal1-refresh'))
+    d.setSetting('enterprise_user_id', 'user-1')
+    d.setSetting('enterprise_user_email', 'user@peakflo.co')
+  }
+
+  const seedFullSession = (d: MockDb): void => {
+    seedPartialSession(d)
+    d.setSetting('enterprise_jwt', enc('jwt-token'))
+    d.setSetting('enterprise_jwt_expires_at', String(Date.now() + 10 * 60_000))
+    d.setSetting('enterprise_tenant_id', 'tenant-1')
+    d.setSetting('enterprise_tenant_name', 'Peakflo')
+  }
+
+  const response = (status: number, body: Record<string, unknown>) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body
+  })
+
+  beforeEach(() => {
+    db = new MockDb()
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    authMock.signOut.mockResolvedValue({})
+    authMock.refreshSession.mockResolvedValue({ data: { session: null }, error: null })
+    authMock.signInWithPassword.mockResolvedValue({ data: null, error: null })
+    vi.stubGlobal('fetch', vi.fn(async () => response(200, {})))
+  })
+
+  afterEach(() => {
+    setSelectedCompanyBrand(null)
+    warnSpy.mockRestore()
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  it('MFA_REQUIRED on select-tenant does not refresh or clear; verify → select succeeds', async () => {
+    let selectCalls = 0
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/20x/auth/verify')) {
+        return response(200, { companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }] })
+      }
+      if (url.includes('/api/20x/auth/select-tenant')) {
+        selectCalls++
+        if (selectCalls === 1) {
+          return response(401, {
+            code: 'MFA_REQUIRED',
+            message: 'Enter the code from your authenticator app.',
+            factors: [
+              { id: 'factor-1', friendlyName: 'Phone' },
+              { id: 'factor-2', friendlyName: null }
+            ]
+          })
+        }
+        return response(200, {
+          token: 'jwt-token',
+          expiresIn: 3600,
+          tenant: { id: 'tenant-1', name: 'Peakflo' }
+        })
+      }
+      if (url.includes('/api/auth/mfa/verify')) {
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+        })
+      }
+      if (url.includes('/api/20x/ai-gateway/virtual-key')) {
+        throw new Error('AI gateway unavailable')
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchFn)
+
+    ;(authMock.signInWithPassword as unknown as { mockResolvedValue: (v: unknown) => void }).mockResolvedValue({
+      data: {
+        session: { access_token: 'aal1-access', refresh_token: 'aal1-refresh' },
+        user: { id: 'user-1', email: 'user@peakflo.co' }
+      },
+      error: null
+    })
+
+    const auth = new EnterpriseAuth(db as never)
+    await auth.login('user@peakflo.co', 'password')
+    expect(db.getSetting('enterprise_pending_sign_in')).not.toBeNull()
+    expect((await auth.getSession()).isAuthenticated).toBe(false)
+
+    const refusal = await auth.selectTenant('tenant-1')
+    expect(refusal).toEqual({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code from your authenticator app.',
+      factors: [
+        { id: 'factor-1', friendlyName: 'Phone' },
+        { id: 'factor-2', friendlyName: null }
+      ]
+    })
+    // 401 MFA_REQUIRED is a policy refusal — no Supabase refresh, no credential clear.
+    expect(authMock.refreshSession).not.toHaveBeenCalled()
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal1-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal1-refresh')
+    expect(
+      warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_state_cleared'))
+    ).toBe(false)
+    expect((await auth.getSession()).isAuthenticated).toBe(false)
+
+    const verified = await auth.verifyMfaCode('123456', 'factor-1')
+    expect(verified).toEqual({ status: 'ok' })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal2-refresh')
+    expect((await auth.getSession()).isAuthenticated).toBe(false)
+
+    const selected = await auth.selectTenant('tenant-1')
+    expect(selected).toMatchObject({
+      status: 'ok',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+    expect(db.getSetting('enterprise_pending_sign_in')).toBeNull()
+    const session = await auth.getSession()
+    expect(session.isAuthenticated).toBe(true)
+    expect(session.userEmail).toBe('user@peakflo.co')
+    expect(session.currentTenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+
+    // Verify request carried the aal1 bearer and the selected factor.
+    const verifyCall = (fetchFn.mock.calls as Array<[RequestInfo | URL, RequestInit?]>).find(
+      ([input]) => String(input).includes('/api/auth/mfa/verify')
+    )
+    expect((verifyCall?.[1]?.headers as Record<string, string>)?.Authorization).toBe(
+      'Bearer aal1-access'
+    )
+    expect(JSON.parse(String(verifyCall?.[1]?.body))).toEqual({
+      code: '123456',
+      factorId: 'factor-1'
+    })
+  })
+
+  it('other select-tenant 401 still refreshes and retries once', async () => {
+    db.setSetting('enterprise_supabase_access_token', enc('stale-access'))
+    db.setSetting('enterprise_supabase_refresh_token', enc('refresh-token'))
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'fresh-access', refresh_token: 'rotated-refresh' } },
+      error: null
+    })
+
+    let selectCalls = 0
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/20x/auth/select-tenant')) {
+        selectCalls++
+        if (selectCalls === 1) return response(401, { message: 'Token expired' })
+        return response(200, {
+          token: 'jwt-token',
+          expiresIn: 3600,
+          tenant: { id: 'tenant-1', name: 'Peakflo' }
+        })
+      }
+      if (url.includes('/api/20x/ai-gateway/virtual-key')) throw new Error('AI gateway unavailable')
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchFn)
+
+    const auth = new EnterpriseAuth(db as never)
+    const result = await auth.selectTenant('tenant-1')
+    expect(result).toMatchObject({ status: 'ok', tenant: { id: 'tenant-1', name: 'Peakflo' } })
+    expect(authMock.refreshSession).toHaveBeenCalledTimes(1)
+    expect(selectCalls).toBe(2)
+  })
+
+  it('wrong code returns attemptsRemaining without logging the code', async () => {
+    seedPartialSession(db)
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      response(400, {
+        code: 'INVALID_CODE',
+        message: 'That code is incorrect.',
+        attemptsRemaining: 3
+      })
+    ))
+
+    const auth = new EnterpriseAuth(db as never)
+    const result = await auth.verifyMfaCode('654321')
+
+    expect(result).toEqual({
+      status: 'error',
+      code: 'INVALID_CODE',
+      message: 'That code is incorrect.',
+      attemptsRemaining: 3
+    })
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('654321')
+  })
+
+  it('lockout returns MFA_LOCKED and lockedUntil', async () => {
+    seedPartialSession(db)
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      response(429, {
+        code: 'MFA_LOCKED',
+        message: 'Too many attempts. Try again later.',
+        lockedUntil: '2026-12-27T07:00:00.000Z'
+      })
+    ))
+
+    const auth = new EnterpriseAuth(db as never)
+    const result = await auth.verifyMfaCode('111111')
+
+    expect(result).toEqual({
+      status: 'error',
+      code: 'MFA_LOCKED',
+      message: 'Too many attempts. Try again later.',
+      lockedUntil: '2026-12-27T07:00:00.000Z'
+    })
+  })
+
+  it('recovery code → enroll → enroll/verify returns recovery codes and stores new session', async () => {
+    seedPartialSession(db)
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/auth/mfa/recovery')) {
+        return response(200, {
+          ok: true,
+          code: 'MFA_SETUP_REQUIRED',
+          message: 'Recovery code accepted. Set up your authenticator app again.',
+          reason: 'recovery_code',
+          recoveryCodesRemaining: 4,
+          factorsDeleted: 1,
+          grantsRevoked: true,
+          emailSent: true
+        })
+      }
+      if (url.includes('/api/auth/mfa/enroll/verify')) {
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 },
+          recoveryCodes: ['AAAA-1111', 'BBBB-2222']
+        })
+      }
+      if (url.includes('/api/auth/mfa/enroll')) {
+        return response(200, {
+          factorId: 'factor-new',
+          qrCode: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          secret: 'FAKE-SECRET-ABCD',
+          uri: 'otpauth://totp/Workflo:user@peakflo.co?secret=FAKE-SECRET-ABCD&issuer=Workflo'
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchFn)
+
+    const auth = new EnterpriseAuth(db as never)
+
+    const recovered = await auth.verifyRecoveryCode('RECOV-1234')
+    expect(recovered).toEqual({
+      status: 'ok',
+      recoveryCodesRemaining: 4,
+      factorsDeleted: 1,
+      grantsRevoked: true,
+      emailSent: true
+    })
+
+    const enrollment = await auth.enrollMfa('Authenticator app')
+    expect(enrollment).toMatchObject({
+      status: 'ok',
+      factorId: 'factor-new',
+      qrCode: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      secret: 'FAKE-SECRET-ABCD'
+    })
+    if (enrollment.status !== 'ok') throw new Error('expected enrollment')
+
+    const verified = await auth.verifyMfaEnrollment(enrollment.factorId, '222222')
+    expect(verified).toEqual({ status: 'ok', recoveryCodes: ['AAAA-1111', 'BBBB-2222'] })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal2-refresh')
+
+    // Secrets, codes and one-time recovery codes never reach logs.
+    const logs = JSON.stringify(warnSpy.mock.calls)
+    expect(logs).not.toContain('FAKE-SECRET-ABCD')
+    expect(logs).not.toContain('AAAA-1111')
+    expect(logs).not.toContain('RECOV-1234')
+    expect(logs).not.toContain('222222')
+  })
+
+  it('password change reports changed and unconfirmed without logging passwords', async () => {
+    seedPartialSession(db)
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++
+      if (calls === 1) {
+        return response(200, { ok: true, status: 'changed', revoked: true })
+      }
+      return response(200, {
+        ok: true,
+        status: 'unconfirmed',
+        message: 'We could not confirm the change. Sign in with your new password.'
+      })
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const changed = await auth.changePassword('old-password-fake', 'new-password-fake')
+    expect(changed).toEqual({
+      status: 'ok',
+      passwordStatus: 'changed',
+      revoked: true
+    })
+
+    const unconfirmed = await auth.changePassword('old-password-fake', 'new-password-fake')
+    expect(unconfirmed).toEqual({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change. Sign in with your new password.'
+    })
+
+    const logs = JSON.stringify(warnSpy.mock.calls)
+    expect(logs).not.toContain('old-password-fake')
+    expect(logs).not.toContain('new-password-fake')
+  })
+
+  it('503 on select-tenant keeps partial session but reports signed out until retry succeeds', async () => {
+    db.setSetting('enterprise_supabase_access_token', enc('aal1-access'))
+    db.setSetting('enterprise_supabase_refresh_token', enc('aal1-refresh'))
+    ;(authMock.signInWithPassword as unknown as { mockResolvedValue: (v: unknown) => void }).mockResolvedValue({
+      data: {
+        session: { access_token: 'aal1-access', refresh_token: 'aal1-refresh' },
+        user: { id: 'user-1', email: 'user@peakflo.co' }
+      },
+      error: null
+    })
+    let selectCalls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/20x/auth/verify')) {
+        return response(200, { companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }] })
+      }
+      if (url.includes('/api/20x/auth/select-tenant')) {
+        selectCalls++
+        if (selectCalls === 1) {
+          return response(503, {
+            error: 'Service Unavailable',
+            code: 'SIGN_IN_POLICY_UNAVAILABLE',
+            message: 'Sign-in checks are temporarily unavailable. Try again.'
+          })
+        }
+        return response(200, {
+          token: 'jwt-token',
+          expiresIn: 3600,
+          tenant: { id: 'tenant-1', name: 'Peakflo' }
+        })
+      }
+      if (url.includes('/api/20x/ai-gateway/virtual-key')) throw new Error('AI gateway unavailable')
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    await auth.login('user@peakflo.co', 'password')
+
+    const unavailable = await auth.selectTenant('tenant-1')
+    expect(unavailable).toEqual({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal1-access')
+    expect((await auth.getSession()).isAuthenticated).toBe(false)
+
+    const ok = await auth.selectTenant('tenant-1')
+    expect(ok).toMatchObject({ status: 'ok', tenant: { id: 'tenant-1', name: 'Peakflo' } })
+    expect((await auth.getSession()).isAuthenticated).toBe(true)
+  })
+
+  it('refresh refusal keeps session, prompts once, then works after step completion', async () => {
+    seedFullSession(db)
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'aal1-access-2', refresh_token: 'aal1-refresh-2' } },
+      error: null
+    })
+
+    let refreshShouldRefuse = true
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/20x/auth/refresh')) {
+        if (refreshShouldRefuse) {
+          return response(401, {
+            code: 'MFA_REQUIRED',
+            message: 'Enter the code from your authenticator app.',
+            factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+          })
+        }
+        return response(200, { token: 'jwt-new', expiresIn: 3600 })
+      }
+      if (url.includes('/api/auth/mfa/verify')) {
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchFn)
+
+    const prompts: unknown[] = []
+    const auth = new EnterpriseAuth(db as never, (event) => prompts.push(event))
+
+    const first = await auth.refreshToken()
+    expect(first).toEqual({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code from your authenticator app.',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+    })
+    expect(prompts).toHaveLength(1)
+    // Session kept and still reported signed in (established session, not fresh login).
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal1-refresh-2')
+    expect(db.getSetting('enterprise_tenant_id')).toBe('tenant-1')
+    expect(db.getSetting('enterprise_jwt')).not.toBeNull()
+    expect((await auth.getSession()).isAuthenticated).toBe(true)
+
+    // A second refresh refusal while the prompt is active does not re-prompt.
+    await auth.refreshToken()
+    expect(prompts).toHaveLength(1)
+
+    // Complete the step, then refresh works again. Supabase now refreshes the
+    // upgraded aal2 session.
+    expect(await auth.verifyMfaCode('333333')).toEqual({ status: 'ok' })
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'aal2-access', refresh_token: 'aal2-refresh' } },
+      error: null
+    })
+    refreshShouldRefuse = false
+    const refreshed = await auth.refreshToken()
+    expect(refreshed).toEqual({ status: 'ok', token: 'jwt-new' })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+  })
+
+  it('refresh 503 keeps session and prompts once; dismiss allows a new prompt', async () => {
+    seedFullSession(db)
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'aal1-access-2', refresh_token: 'aal1-refresh-2' } },
+      error: null
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/20x/auth/refresh')) {
+        return response(503, {
+          error: 'Service Unavailable',
+          code: 'SIGN_IN_POLICY_UNAVAILABLE',
+          message: 'Sign-in checks are temporarily unavailable. Try again.'
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+
+    const prompts: unknown[] = []
+    const auth = new EnterpriseAuth(db as never, (event) => prompts.push(event))
+
+    const result = await auth.refreshToken()
+    expect(result).toEqual({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+    expect(prompts).toHaveLength(1)
+    expect(db.getSetting('enterprise_supabase_refresh_token')).not.toBeNull()
+    expect(db.getSetting('enterprise_tenant_id')).toBe('tenant-1')
+    expect((await auth.getSession()).isAuthenticated).toBe(true)
+
+    await auth.refreshToken()
+    expect(prompts).toHaveLength(1)
+
+    auth.dismissRefreshPrompt()
+    await auth.refreshToken()
+    expect(prompts).toHaveLength(2)
+  })
+
+  it('existing signed-in user keeps session when tenant selection returns a step', async () => {
+    seedFullSession(db)
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/20x/auth/select-tenant')) {
+        return response(403, {
+          code: 'MFA_SETUP_REQUIRED',
+          message: 'Acme requires two-factor authentication. Set it up to continue.'
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const result = await auth.selectTenant('tenant-1')
+    expect(result).toEqual({
+      status: 'step_required',
+      step: 'mfa_setup',
+      message: 'Acme requires two-factor authentication. Set it up to continue.'
+    })
+    // Established session stays signed in and is not hidden by a pending marker.
+    expect(db.getSetting('enterprise_pending_sign_in')).toBeNull()
+    expect((await auth.getSession()).isAuthenticated).toBe(true)
+    expect(db.getSetting('enterprise_jwt')).not.toBeNull()
   })
 })

@@ -81,6 +81,10 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
         set({ isLoading: true })
         try {
           const tenantResult = await enterpriseApi.selectTenant(tenant.id)
+          if (tenantResult.status !== 'ok') {
+            set({ isLoading: false, error: tenantResult.message })
+            return
+          }
           // Show "Connected" immediately — sync runs in background
           set({
             isLoading: false,
@@ -127,6 +131,10 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
         set({ isLoading: true })
         try {
           const tenantResult = await enterpriseApi.selectTenant(tenant.id)
+          if (tenantResult.status !== 'ok') {
+            set({ isLoading: false, error: tenantResult.message })
+            return
+          }
           set({
             isLoading: false,
             isAuthenticated: true,
@@ -158,6 +166,10 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
     set({ isLoading: true, error: null })
     try {
       const result = await enterpriseApi.selectTenant(tenantId)
+      if (result.status !== 'ok') {
+        set({ isLoading: false, error: result.message })
+        return
+      }
       // Show "Connected" immediately — sync runs in background.
       // Clear availableTenants and error so the modal reflects the connected
       // state (and doesn't re-render the org picker) on success.
