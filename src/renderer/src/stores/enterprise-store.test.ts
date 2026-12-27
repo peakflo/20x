@@ -700,4 +700,59 @@ describe('useEnterpriseStore — in-window security steps', () => {
     expect(api.verifyRecoveryCode).not.toHaveBeenCalled()
     expect(api.changePassword).not.toHaveBeenCalled()
   })
+
+  it('returns to the sign-in form when the session is lost while continuing a step', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: false,
+      userEmail: 'user@peakflo.co',
+      userId: 'user-1',
+      availableTenants: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }],
+      authStep: {
+        step: 'mfa_code',
+        message: 'Enter the code.',
+        factors: [{ id: 'factor-1', friendlyName: null }],
+        tenantId: 'tenant-1',
+        source: 'login'
+      }
+    })
+    api.selectTenant.mockRejectedValueOnce(new Error('Not authenticated — please sign in first'))
+
+    await useEnterpriseStore.getState().continueAfterStep()
+
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep).toBeNull()
+    expect(state.availableTenants).toBeNull()
+    expect(state.isAuthenticated).toBe(false)
+    expect(state.error).toBe('Your sign-in expired. Sign in again.')
+  })
+
+  it('returns to the sign-in form when a step call reports the session was lost', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: false,
+      userEmail: 'user@peakflo.co',
+      userId: 'user-1',
+      availableTenants: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }],
+      authStep: {
+        step: 'mfa_code',
+        message: 'Enter the code.',
+        factors: [{ id: 'factor-1', friendlyName: null }],
+        tenantId: 'tenant-1',
+        source: 'login'
+      }
+    })
+    api.verifyMfaCode.mockResolvedValueOnce({
+      status: 'error',
+      code: null,
+      message: 'No refresh token available — please sign in again'
+    })
+
+    const result = await useEnterpriseStore.getState().verifyMfaCode('123456')
+
+    expect(result.status).toBe('error')
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep).toBeNull()
+    expect(state.availableTenants).toBeNull()
+    expect(state.isAuthenticated).toBe(false)
+    expect(state.error).toBe('Your sign-in expired. Sign in again.')
+  })
 })

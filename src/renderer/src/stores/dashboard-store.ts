@@ -468,6 +468,9 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
 
   fetchAllIfNeeded: async () => {
     if (get().hasFetchedOnce) return
+    // Never trigger cloud calls while signed out or while a sign-in step is
+    // pending (getSession reports unauthenticated during the step).
+    if (!useEnterpriseStore.getState().isAuthenticated) return
     await get().fetchAll()
   },
 

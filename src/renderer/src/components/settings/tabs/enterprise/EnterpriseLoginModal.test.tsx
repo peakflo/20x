@@ -48,6 +48,7 @@ function resetStore() {
     authStep: null,
     stepPromptOpen: false,
     recoveryCodes: null,
+    activeLoginModals: 0,
     lastSyncStats: null,
     lastSyncMs: null
   })
@@ -116,6 +117,27 @@ describe('EnterpriseLoginModal — 2FA code challenge', () => {
     await waitFor(() => expect(api.verifyMfaCode).toHaveBeenLastCalledWith('654321', 'factor-2'))
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
     expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+
+  it('returns to the sign-in form with an expired-session message when the step session is lost', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyMfaCode.mockResolvedValueOnce({
+      status: 'error',
+      code: null,
+      message: 'Not authenticated — please sign in first'
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+
+    await waitFor(() =>
+      expect(screen.getByText('Your sign-in expired. Sign in again.')).toBeInTheDocument()
+    )
+    expect(screen.getByLabelText('Email')).toBeInTheDocument()
+    expect(screen.queryByText('Two-factor authentication')).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('shows the lockout message and disables code entry until the pause ends', async () => {

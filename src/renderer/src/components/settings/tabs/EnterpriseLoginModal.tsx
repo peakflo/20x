@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -37,6 +37,13 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+
+  // Track open login modals so Dashboard does not auto-open a second one.
+  useEffect(() => {
+    if (!open) return
+    useEnterpriseStore.getState().registerLoginModal()
+    return () => useEnterpriseStore.getState().unregisterLoginModal()
+  }, [open])
 
   // After login, we may have tenants to select — show that step in the same modal.
   // A required security step (2FA / setup / expired password) takes priority.

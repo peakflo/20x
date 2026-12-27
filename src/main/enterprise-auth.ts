@@ -534,7 +534,19 @@ export class EnterpriseAuth {
 
   // ── Refresh Token ────────────────────────────────────────────────
 
+  private isSignInPending(): boolean {
+    return this.signInInProgress || !!this.db.getSetting(KEYS.PENDING_SIGN_IN)
+  }
+
   async refreshToken(): Promise<EnterpriseRefreshOutcome> {
+    // While a sign-in step (2FA / setup / password change / org selection) is
+    // pending, background callers must not rotate the partial aal1 session.
+    // Doing so can race with /auth/mfa/verify and consume the aal1 refresh
+    // token, which would otherwise wipe the newly upgraded aal2 session.
+    if (this.isSignInPending()) {
+      throw new Error('Sign-in in progress — please finish signing in first')
+    }
+
     // Deduplicate concurrent refresh calls: if a refresh is already
     // in-flight, all callers share the same promise instead of racing
     // and accidentally rotating the Supabase refresh token out from
@@ -559,6 +571,10 @@ export class EnterpriseAuth {
   }
 
   private async executeRefresh(): Promise<EnterpriseRefreshOutcome> {
+    if (this.isSignInPending()) {
+      throw new Error('Sign-in in progress — please finish signing in first')
+    }
+
     // First refresh the Supabase session. This clears stored data ONLY when
     // the refresh token is definitively invalid — transient network/5xx
     // failures throw without wiping the session so the user stays signed in.
@@ -1027,6 +1043,20 @@ export class EnterpriseAuth {
     if (error || !session) {
       const classification = this.classifyRefreshError(error)
       if (classification === 'invalid') {
+        // Only clear when the rejected token is still the stored one. If a
+        // concurrent sign-in step (e.g. MFA verify) already rotated the
+        // session, this rejection belongs to the stale token and must not
+        // wipe the newly upgraded session.
+        const storedRefreshToken = this.getStoredSupabaseRefreshToken()
+        if (storedRefreshToken !== refreshToken || this.isSignInPending()) {
+          this.logAuthEvent('auth_refresh_stale_rejection_ignored', {
+            message: error?.message || 'No session returned',
+            status: error?.status,
+            code: error?.code
+          })
+          throw new Error('Session changed while refreshing — please retry')
+        }
+
         this.logAuthEvent('auth_clear_supabase_refresh_failed', {
           message: error?.message || 'No session returned',
           status: error?.status,
@@ -1044,6 +1074,13 @@ export class EnterpriseAuth {
         code: error?.code
       })
       throw new Error('Unable to reach 20x Cloud to refresh the session — please try again')
+    }
+
+    // Do not overwrite a newer session that was stored while this refresh was
+    // in flight (e.g. verifyMfaCode storing the upgraded aal2 tokens).
+    if (this.getStoredSupabaseRefreshToken() !== refreshToken) {
+      this.logAuthEvent('auth_refresh_stale_success_ignored')
+      throw new Error('Session changed while refreshing — please retry')
     }
 
     // Store updated Supabase tokens
@@ -1402,8 +1439,20 @@ export class EnterpriseAuth {
   }
 
   private async getValidJwt(): Promise<string> {
+    // Never make background API calls or refresh while a fresh sign-in step
+    // is pending. The partial session is reserved for the sign-in flow.
+    if (this.isSignInPending()) {
+      throw new Error('Sign-in in progress — please finish signing in first')
+    }
+
     let jwt = this.getStoredJwt()
     if (jwt) return jwt
+
+    // No stored session at all (e.g. startup before the user ever signed in):
+    // background calls should fail cleanly without logging/clearing anything.
+    if (!this.getStoredSupabaseAccessToken() && !this.getStoredSupabaseRefreshToken()) {
+      throw new Error('Not authenticated — please sign in first')
+    }
 
     // JWT is expired or missing — try to refresh
     const result = await this.refreshToken()

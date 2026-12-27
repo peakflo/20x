@@ -20,6 +20,7 @@ export function DashboardWorkspace() {
     isLoading: enterpriseLoading,
     error: enterpriseError,
     availableTenants,
+    activeLoginModals,
     signupInBrowser,
     loadSession,
     clearError,
@@ -40,10 +41,15 @@ export function DashboardWorkspace() {
 
   // After browser signup returns companies that need tenant selection, open the modal
   useEffect(() => {
-    if (availableTenants && availableTenants.length > 1 && !isAuthenticated) {
+    if (
+      availableTenants &&
+      availableTenants.length > 1 &&
+      !isAuthenticated &&
+      activeLoginModals === 0
+    ) {
       setShowLoginModal(true)
     }
-  }, [availableTenants, isAuthenticated])
+  }, [availableTenants, isAuthenticated, activeLoginModals])
 
   // Listen for sync completion from main process
   useEffect(() => {

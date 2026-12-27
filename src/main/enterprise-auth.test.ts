@@ -90,6 +90,16 @@ describe('EnterpriseAuth logging', () => {
     )
   })
 
+  it('does not clear or log when an unauthenticated background API request has no session', async () => {
+    const auth = new EnterpriseAuth(db as never)
+
+    await expect(auth.apiRequest('GET', '/api/20x/ai-gateway/usage')).rejects.toThrow('Not authenticated')
+
+    expect(authMock.refreshSession).not.toHaveBeenCalled()
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_clear_missing_refresh_token'))).toBe(false)
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_state_cleared'))).toBe(false)
+  })
+
   it('logs reason when supabase refresh fails', async () => {
     db.setSetting('enterprise_supabase_refresh_token', Buffer.from('refresh-token', 'utf8').toString('base64'))
     authMock.refreshSession.mockResolvedValue({
@@ -1324,5 +1334,106 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
     expect(db.getSetting('enterprise_pending_sign_in')).toBeNull()
     expect((await auth.getSession()).isAuthenticated).toBe(true)
     expect(db.getSetting('enterprise_jwt')).not.toBeNull()
+  })
+
+  it('skips background refresh and API calls while sign-in is pending', async () => {
+    seedPartialSession(db)
+    db.setSetting('enterprise_pending_sign_in', JSON.stringify({ stage: 'tenant_selection' }))
+    const fetchFn = vi.fn(async () => response(200, {}))
+    vi.stubGlobal('fetch', fetchFn)
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'wrong-access', refresh_token: 'wrong-refresh' } },
+      error: null
+    })
+
+    const auth = new EnterpriseAuth(db as never)
+
+    await expect(auth.refreshToken()).rejects.toThrow(/Sign-in in progress/)
+    await expect(auth.apiRequest('GET', '/api/20x/ai-gateway/usage')).rejects.toThrow(/Sign-in in progress/)
+
+    expect(authMock.refreshSession).not.toHaveBeenCalled()
+    expect(fetchFn).not.toHaveBeenCalled()
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal1-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal1-refresh')
+    expect(
+      warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_state_cleared'))
+    ).toBe(false)
+  })
+
+  it('keeps the newly rotated session when an in-flight refresh is rejected with refresh_token_already_used', async () => {
+    seedPartialSession(db)
+    let releaseRefresh!: () => void
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve
+    })
+    authMock.refreshSession.mockImplementation(async () => {
+      await refreshGate
+      return {
+        data: { session: null },
+        error: {
+          message: 'Invalid Refresh Token: Already Used',
+          status: 400,
+          code: 'refresh_token_already_used'
+        }
+      }
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/auth/mfa/verify')) {
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const refreshPromise = auth.refreshToken()
+    expect(await auth.verifyMfaCode('123456')).toEqual({ status: 'ok' })
+    releaseRefresh()
+
+    await expect(refreshPromise).rejects.toThrow(/Session changed/)
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal2-refresh')
+    expect(
+      warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_state_cleared'))
+    ).toBe(false)
+    expect(
+      warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_refresh_stale_rejection_ignored'))
+    ).toBe(true)
+  })
+
+  it('does not overwrite a newly rotated session when an in-flight refresh succeeds late', async () => {
+    seedPartialSession(db)
+    let releaseRefresh!: () => void
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve
+    })
+    authMock.refreshSession.mockImplementation(async () => {
+      await refreshGate
+      return {
+        data: { session: { access_token: 'aal1-access-old', refresh_token: 'aal1-refresh-old' } },
+        error: null
+      }
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/auth/mfa/verify')) {
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const refreshPromise = auth.refreshToken()
+    expect(await auth.verifyMfaCode('123456')).toEqual({ status: 'ok' })
+    releaseRefresh()
+
+    await expect(refreshPromise).rejects.toThrow(/Session changed/)
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal2-refresh')
+    expect(
+      warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_refresh_stale_success_ignored'))
+    ).toBe(true)
   })
 })

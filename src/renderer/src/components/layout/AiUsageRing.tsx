@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useAgentStore, SessionStatus } from '@/stores/agent-store'
+import { useEnterpriseStore } from '@/stores/enterprise-store'
 import { fetchAiUsage, type AiUsage } from '@/lib/ai-usage'
 import { usageLimitLevel } from '@shared/usage'
 import { USAGE_LEVEL_BAR } from '@/components/usage/usage-level-style'
@@ -11,6 +12,7 @@ const REFRESH_MS = 5 * 60 * 1000
 /** Status-bar meter for Peakflo AI subscription usage (hover for details). Renders nothing without a subscription. */
 export function AiUsageRing({ usage: override }: { usage?: AiUsage | null }) {
   const [fetched, setFetched] = useState<AiUsage | null>(null)
+  const isAuthenticated = useEnterpriseStore((s) => s.isAuthenticated)
   const running = useAgentStore((s) => {
     let n = 0
     for (const session of s.sessions.values()) if (session.status !== SessionStatus.IDLE) n++
@@ -18,7 +20,7 @@ export function AiUsageRing({ usage: override }: { usage?: AiUsage | null }) {
   })
 
   useEffect(() => {
-    if (override !== undefined) return
+    if (override !== undefined || !isAuthenticated) return
     const request = window.electronAPI?.enterprise?.apiRequest
     if (!request) return
     let cancelled = false
@@ -31,20 +33,23 @@ export function AiUsageRing({ usage: override }: { usage?: AiUsage | null }) {
       cancelled = true
       clearInterval(id)
     }
-  }, [override])
+  }, [override, isAuthenticated])
 
   // Refresh when an agent session finishes (running count drops).
   const [prevRunning, setPrevRunning] = useState(running)
   useEffect(() => {
-    if (override !== undefined) return
+    if (override !== undefined || !isAuthenticated) {
+      setPrevRunning(running)
+      return
+    }
     if (running < prevRunning) {
       const request = window.electronAPI?.enterprise?.apiRequest
       if (request) fetchAiUsage(request).then(setFetched).catch(() => setFetched(null))
     }
     setPrevRunning(running)
-  }, [running])
+  }, [running, override, isAuthenticated])
 
-  const usage = override !== undefined ? override : fetched
+  const usage = override !== undefined ? override : isAuthenticated ? fetched : null
   if (!usage) return null
 
   const level = usageLimitLevel(usage.percent)

@@ -71,6 +71,11 @@ interface EnterpriseState {
   /** Shown once after authenticator enrollment; never persisted. */
   recoveryCodes: string[] | null
 
+  // Number of EnterpriseLoginModal instances currently open. Dashboard uses
+  // this to avoid opening a second login modal while onboarding/settings
+  // already has one open.
+  activeLoginModals: number
+
   // Sync stats
   lastSyncStats: EnterpriseSyncStats | null
   lastSyncMs: number | null
@@ -85,6 +90,8 @@ interface EnterpriseState {
   clearError: () => void
   setSyncing: (syncing: boolean) => void
   setSyncResult: (stats: EnterpriseSyncStats | null, syncMs: number | null) => void
+  registerLoginModal: () => void
+  unregisterLoginModal: () => void
 
   // Security-step actions. Results are returned to the step form so it can
   // render field-level/attempt/lockout errors; the store only advances on ok.
@@ -142,6 +149,35 @@ const STEP_RESET = {
   recoveryCodes: null
 } as const
 
+const SESSION_LOST_MESSAGE = 'Your sign-in expired. Sign in again.'
+
+function isSessionLostMessage(message: string): boolean {
+  const lower = message.toLowerCase()
+  return (
+    lower.includes('not authenticated') ||
+    lower.includes('no refresh token') ||
+    lower.includes('session expired') ||
+    lower.includes('please sign in again') ||
+    lower.includes('please sign in first')
+  )
+}
+
+function sessionLostState() {
+  return {
+    isLoading: false,
+    isAuthenticated: false,
+    isSyncing: false,
+    userEmail: null,
+    userId: null,
+    currentTenant: null,
+    availableTenants: null,
+    error: SESSION_LOST_MESSAGE,
+    lastSyncStats: null,
+    lastSyncMs: null,
+    ...STEP_RESET
+  }
+}
+
 // Closing any step also clears main's "refresh prompt active" flag. This covers
 // a background-refresh event that the renderer ignored while another step was
 // open (so it never called dismissStepPrompt for that event).
@@ -165,6 +201,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
   authStep: null,
   stepPromptOpen: false,
   recoveryCodes: null,
+  activeLoginModals: 0,
   lastSyncStats: null,
   lastSyncMs: null,
 
@@ -326,12 +363,20 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
   setSyncResult: (stats: EnterpriseSyncStats | null, syncMs: number | null) =>
     set({ lastSyncStats: stats, lastSyncMs: syncMs }),
 
+  registerLoginModal: () =>
+    set((state) => ({ activeLoginModals: state.activeLoginModals + 1 })),
+
+  unregisterLoginModal: () =>
+    set((state) => ({ activeLoginModals: Math.max(0, state.activeLoginModals - 1) })),
+
   // ── Security steps ──────────────────────────────────────────────
 
   verifyMfaCode: async (code: string, factorId?: string) => {
     const result = await enterpriseApi.verifyMfaCode(code, factorId)
     if (result.status === 'ok') {
       await get().continueAfterStep()
+    } else if (isSessionLostMessage(result.message)) {
+      set(sessionLostState())
     }
     return result
   },
@@ -354,18 +399,26 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
           recoveryCodes: null
         })
       }
+    } else if (isSessionLostMessage(result.message)) {
+      set(sessionLostState())
     }
     return result
   },
 
   startMfaEnrollment: async (friendlyName?: string) => {
-    return enterpriseApi.enrollMfa(friendlyName)
+    const result = await enterpriseApi.enrollMfa(friendlyName)
+    if (result.status === 'error' && isSessionLostMessage(result.message)) {
+      set(sessionLostState())
+    }
+    return result
   },
 
   verifyMfaEnrollment: async (factorId: string, code: string) => {
     const result = await enterpriseApi.verifyMfaEnrollment(factorId, code)
     if (result.status === 'ok') {
       set({ recoveryCodes: result.recoveryCodes })
+    } else if (isSessionLostMessage(result.message)) {
+      set(sessionLostState())
     }
     return result
   },
@@ -379,6 +432,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
     const result = await enterpriseApi.changePassword(currentPassword, newPassword)
     if (result.status === 'ok' && result.passwordStatus === 'changed') {
       await get().continueAfterStep()
+    } else if (result.status === 'error' && isSessionLostMessage(result.message)) {
+      set(sessionLostState())
     }
     return result
   },
@@ -409,7 +464,11 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
         return
       }
       if (result.status === 'unavailable') {
-        set({ isLoading: false, error: result.message })
+        if (isSessionLostMessage(result.message)) {
+          set(sessionLostState())
+        } else {
+          set({ isLoading: false, error: result.message })
+        }
         return
       }
       set({
@@ -428,10 +487,12 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
         }
       }
     } catch (err) {
-      set({
-        isLoading: false,
-        error: err instanceof Error ? err.message : 'Failed to select organization'
-      })
+      const message = err instanceof Error ? err.message : 'Failed to select organization'
+      if (isSessionLostMessage(message)) {
+        set(sessionLostState())
+      } else {
+        set({ isLoading: false, error: message })
+      }
     }
   },
 
