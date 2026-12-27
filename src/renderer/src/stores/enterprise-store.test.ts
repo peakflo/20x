@@ -11,6 +11,15 @@ vi.mock('@/lib/ipc-client', () => ({
     selectTenant: vi.fn(),
     logout: vi.fn(),
     refreshToken: vi.fn(),
+    signupInBrowser: vi.fn(),
+    listCompanies: vi.fn(),
+    verifyMfaCode: vi.fn(),
+    verifyRecoveryCode: vi.fn(),
+    enrollMfa: vi.fn(),
+    verifyMfaEnrollment: vi.fn(),
+    changePassword: vi.fn(),
+    dismissStepPrompt: vi.fn().mockResolvedValue(undefined),
+    onStepRequired: vi.fn(() => vi.fn()),
   },
   onTaskDeleted: vi.fn(() => vi.fn()),
 }))
@@ -166,5 +175,469 @@ describe('useEnterpriseStore — selectTenant (org selection)', () => {
     // Picker list preserved so the modal stays open showing the error
     expect(state.availableTenants).toHaveLength(2)
     expect(state.error).toBe('Not authenticated — please sign in first')
+  })
+})
+
+
+// ── In-window security steps ────────────────────────────────────────
+describe('useEnterpriseStore — in-window security steps', () => {
+  const api = enterpriseApi as unknown as Record<string, ReturnType<typeof vi.fn>>
+
+  const reset = () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: false,
+      isLoading: false,
+      isSyncing: false,
+      error: null,
+      userEmail: null,
+      userId: null,
+      currentTenant: null,
+      availableTenants: null,
+      authStep: null,
+      stepPromptOpen: false,
+      recoveryCodes: null,
+      lastSyncStats: null,
+      lastSyncMs: null
+    })
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    reset()
+    api.dismissStepPrompt.mockResolvedValue(undefined)
+    api.logout.mockResolvedValue(undefined)
+    api.onStepRequired.mockReturnValue(vi.fn())
+  })
+
+  function mockSingleCompanyLogin() {
+    api.login.mockResolvedValue({
+      userId: 'user-1',
+      email: 'user@peakflo.co',
+      companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }]
+    })
+  }
+
+  it('asks for a 2FA code on fresh login and stays signed out until verified', async () => {
+    mockSingleCompanyLogin()
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code from your authenticator app.',
+      factors: [{ id: 'factor-1', friendlyName: 'iPhone' }]
+    })
+
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+
+    const state = useEnterpriseStore.getState()
+    expect(state.isAuthenticated).toBe(false)
+    expect(state.error).toBeNull()
+    expect(state.authStep).toMatchObject({
+      step: 'mfa_code',
+      tenantId: 'tenant-1',
+      source: 'login',
+      factors: [{ id: 'factor-1', friendlyName: 'iPhone' }]
+    })
+  })
+
+  it('shows attempts remaining on a wrong code and completes after the right code', async () => {
+    mockSingleCompanyLogin()
+    api.selectTenant
+      .mockResolvedValueOnce({
+        status: 'step_required',
+        step: 'mfa_code',
+        message: 'Enter the code.',
+        factors: [{ id: 'factor-1', friendlyName: null }]
+      })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        token: 'jwt',
+        tenant: { id: 'tenant-1', name: 'Peakflo' }
+      })
+    api.verifyMfaCode
+      .mockResolvedValueOnce({
+        status: 'error',
+        code: 'INVALID_CODE',
+        message: 'Invalid code.',
+        attemptsRemaining: 2
+      })
+      .mockResolvedValueOnce({ status: 'ok' })
+
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+
+    const wrong = await useEnterpriseStore.getState().verifyMfaCode('000000', 'factor-1')
+    expect(wrong).toMatchObject({ status: 'error', code: 'INVALID_CODE', attemptsRemaining: 2 })
+    expect(api.selectTenant).toHaveBeenCalledTimes(1)
+    expect(useEnterpriseStore.getState().authStep?.step).toBe('mfa_code')
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+
+    const right = await useEnterpriseStore.getState().verifyMfaCode('123456', 'factor-1')
+    expect(right).toEqual({ status: 'ok' })
+    expect(api.verifyMfaCode).toHaveBeenLastCalledWith('123456', 'factor-1')
+    expect(api.selectTenant).toHaveBeenCalledTimes(2)
+    const state = useEnterpriseStore.getState()
+    expect(state.isAuthenticated).toBe(true)
+    expect(state.currentTenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+    expect(state.authStep).toBeNull()
+  })
+
+  it('keeps the step open with lockedUntil on MFA_LOCKED', async () => {
+    mockSingleCompanyLogin()
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code.',
+      factors: [{ id: 'factor-1', friendlyName: null }]
+    })
+    api.verifyMfaCode.mockResolvedValueOnce({
+      status: 'error',
+      code: 'MFA_LOCKED',
+      message: 'Too many attempts.',
+      lockedUntil: '2026-12-27T12:15:00.000Z'
+    })
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+
+    const result = await useEnterpriseStore.getState().verifyMfaCode('000000')
+    expect(result).toMatchObject({ code: 'MFA_LOCKED', lockedUntil: '2026-12-27T12:15:00.000Z' })
+    expect(useEnterpriseStore.getState().authStep?.step).toBe('mfa_code')
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+    expect(api.selectTenant).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovery code moves into mandatory setup, returns codes once, then completes', async () => {
+    mockSingleCompanyLogin()
+    api.selectTenant
+      .mockResolvedValueOnce({
+        status: 'step_required',
+        step: 'mfa_code',
+        message: 'Enter the code.',
+        factors: [{ id: 'factor-1', friendlyName: null }]
+      })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        token: 'jwt',
+        tenant: { id: 'tenant-1', name: 'Peakflo' }
+      })
+    api.verifyRecoveryCode.mockResolvedValueOnce({
+      status: 'ok',
+      recoveryCodesRemaining: 3,
+      factorsDeleted: 1,
+      grantsRevoked: true,
+      emailSent: true
+    })
+    api.enrollMfa.mockResolvedValueOnce({
+      status: 'ok',
+      factorId: 'factor-2',
+      qrCode: 'data:image/svg+xml;base64,AAAA',
+      secret: 'JBSWY3DPEHPK3PXP',
+      uri: 'otpauth://totp/20x:user?secret=JBSWY3DPEHPK3PXP'
+    })
+    api.verifyMfaEnrollment.mockResolvedValueOnce({
+      status: 'ok',
+      recoveryCodes: ['abcd-1234', 'efgh-5678']
+    })
+
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+    await useEnterpriseStore.getState().verifyRecoveryCode('abcd-1234')
+
+    let state = useEnterpriseStore.getState()
+    expect(state.authStep).toMatchObject({
+      step: 'mfa_setup',
+      reason: 'recovery_code',
+      recoveryEmailSent: true,
+      recoveryGrantsRevoked: true,
+      tenantId: 'tenant-1'
+    })
+    expect(state.isAuthenticated).toBe(false)
+
+    const enrollment = await useEnterpriseStore.getState().startMfaEnrollment('Authenticator app')
+    expect(enrollment.status).toBe('ok')
+    const verified = await useEnterpriseStore.getState().verifyMfaEnrollment('factor-2', '123456')
+    expect(verified).toEqual({ status: 'ok', recoveryCodes: ['abcd-1234', 'efgh-5678'] })
+    expect(useEnterpriseStore.getState().recoveryCodes).toEqual(['abcd-1234', 'efgh-5678'])
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+
+    await useEnterpriseStore.getState().completeMfaSetup()
+    state = useEnterpriseStore.getState()
+    expect(state.isAuthenticated).toBe(true)
+    expect(state.authStep).toBeNull()
+    expect(state.recoveryCodes).toBeNull()
+  })
+
+  it('loops from an authenticator code into expired-password change', async () => {
+    mockSingleCompanyLogin()
+    api.selectTenant
+      .mockResolvedValueOnce({
+        status: 'step_required',
+        step: 'mfa_code',
+        message: 'Enter the code.',
+        factors: [{ id: 'factor-1', friendlyName: null }]
+      })
+      .mockResolvedValueOnce({
+        status: 'step_required',
+        step: 'password_change',
+        message: 'Your password has expired.',
+        passwordExpiredAt: '2026-12-01T00:00:00.000Z'
+      })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        token: 'jwt',
+        tenant: { id: 'tenant-1', name: 'Peakflo' }
+      })
+    api.verifyMfaCode.mockResolvedValueOnce({ status: 'ok' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'changed',
+      revoked: true
+    })
+
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+    await useEnterpriseStore.getState().verifyMfaCode('123456')
+    expect(useEnterpriseStore.getState().authStep).toMatchObject({
+      step: 'password_change',
+      passwordExpiredAt: '2026-12-01T00:00:00.000Z'
+    })
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+
+    const changed = await useEnterpriseStore.getState().changePassword('old-password', 'new-password-123')
+    expect(changed).toMatchObject({ status: 'ok', passwordStatus: 'changed' })
+    expect(api.changePassword).toHaveBeenCalledWith('old-password', 'new-password-123')
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+  })
+
+  it('does not continue automatically on an unconfirmed password change', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: false,
+      userEmail: 'user@peakflo.co',
+      authStep: {
+        step: 'password_change',
+        message: 'Your password has expired.',
+        factors: [],
+        tenantId: 'tenant-1',
+        source: 'login'
+      }
+    })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change.'
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    const result = await useEnterpriseStore
+      .getState()
+      .changePassword('old-password', 'new-password-123')
+    expect(result).toMatchObject({ status: 'ok', passwordStatus: 'unconfirmed' })
+    expect(api.selectTenant).not.toHaveBeenCalled()
+    expect(useEnterpriseStore.getState().authStep?.step).toBe('password_change')
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+
+    await useEnterpriseStore.getState().completePasswordChange()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+  })
+
+  it('surfaces SIGN_IN_POLICY_UNAVAILABLE without entering a step', async () => {
+    mockSingleCompanyLogin()
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+
+    const state = useEnterpriseStore.getState()
+    expect(state.error).toBe('Sign-in checks are temporarily unavailable. Try again.')
+    expect(state.authStep).toBeNull()
+    expect(state.isAuthenticated).toBe(false)
+  })
+
+  it('keeps the step for retry when the post-step tenant check is unavailable', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: false,
+      userEmail: 'user@peakflo.co',
+      authStep: {
+        step: 'mfa_code',
+        message: 'Enter the code.',
+        factors: [{ id: 'factor-1', friendlyName: null }],
+        tenantId: 'tenant-1',
+        source: 'login'
+      }
+    })
+    api.verifyMfaCode.mockResolvedValueOnce({ status: 'ok' })
+    api.selectTenant
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        message: 'Sign-in checks are temporarily unavailable. Try again.'
+      })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        token: 'jwt',
+        tenant: { id: 'tenant-1', name: 'Peakflo' }
+      })
+
+    const result = await useEnterpriseStore.getState().verifyMfaCode('123456')
+    expect(result).toEqual({ status: 'ok' })
+    expect(useEnterpriseStore.getState().authStep?.step).toBe('mfa_code')
+    expect(useEnterpriseStore.getState().error).toBe(
+      'Sign-in checks are temporarily unavailable. Try again.'
+    )
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+
+    await useEnterpriseStore.getState().continueAfterStep()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().error).toBeNull()
+  })
+
+  it('cancelling midway through a fresh sign-in signs out and clears the step', async () => {
+    mockSingleCompanyLogin()
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code.',
+      factors: [{ id: 'factor-1', friendlyName: null }]
+    })
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+
+    await useEnterpriseStore.getState().cancelAuthStep()
+
+    expect(api.logout).toHaveBeenCalledTimes(1)
+    const state = useEnterpriseStore.getState()
+    expect(state.isAuthenticated).toBe(false)
+    expect(state.authStep).toBeNull()
+    expect(state.userEmail).toBeNull()
+    expect(state.availableTenants).toBeNull()
+  })
+
+  it('cancelling a switch-org step keeps the established session', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      userEmail: 'user@peakflo.co',
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' },
+      availableTenants: [{ id: 'tenant-2', name: 'Acme', isPrimary: false }]
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code.',
+      factors: [{ id: 'factor-1', friendlyName: null }]
+    })
+    await useEnterpriseStore.getState().selectTenant('tenant-2')
+    expect(useEnterpriseStore.getState().authStep?.step).toBe('mfa_code')
+
+    await useEnterpriseStore.getState().cancelAuthStep()
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(useEnterpriseStore.getState().currentTenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+  })
+
+  it('browser sign-in gets the same in-window steps', async () => {
+    api.signupInBrowser.mockResolvedValue({
+      userId: 'user-1',
+      email: 'user@peakflo.co',
+      companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }]
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code.',
+      factors: [{ id: 'factor-1', friendlyName: null }]
+    })
+
+    await useEnterpriseStore.getState().signupInBrowser('login')
+
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep?.step).toBe('mfa_code')
+    expect(state.isAuthenticated).toBe(false)
+  })
+
+  it('prompts once for a background refresh refusal and keeps the session on cancel', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+    const event = {
+      status: 'step_required' as const,
+      step: 'mfa_code' as const,
+      message: 'Enter the code.',
+      factors: [{ id: 'factor-1', friendlyName: null }]
+    }
+
+    useEnterpriseStore.getState().handleStepRequired(event)
+    let state = useEnterpriseStore.getState()
+    expect(state.stepPromptOpen).toBe(true)
+    expect(state.authStep).toMatchObject({ step: 'mfa_code', source: 'refresh', tenantId: 'tenant-1' })
+
+    // A duplicate refusal while the prompt is open does not replace/reset it.
+    const firstStep = state.authStep
+    useEnterpriseStore.getState().handleStepRequired(event)
+    state = useEnterpriseStore.getState()
+    expect(state.authStep).toBe(firstStep)
+
+    await useEnterpriseStore.getState().closeStepPrompt()
+    expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1)
+    state = useEnterpriseStore.getState()
+    expect(state.isAuthenticated).toBe(true)
+    expect(state.stepPromptOpen).toBe(false)
+    expect(state.authStep).toBeNull()
+    expect(api.logout).not.toHaveBeenCalled()
+
+    // After dismissal a later refusal can prompt again.
+    useEnterpriseStore.getState().handleStepRequired(event)
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+  })
+
+  it('completing a refresh-refusal step refreshes the session and closes the prompt', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+    useEnterpriseStore.getState().handleStepRequired({
+      status: 'step_required',
+      step: 'password_change',
+      message: 'Your password has expired.'
+    })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'changed',
+      revoked: true
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    await useEnterpriseStore.getState().changePassword('old-password', 'new-password-123')
+    const state = useEnterpriseStore.getState()
+    expect(api.selectTenant).toHaveBeenCalledWith('tenant-1')
+    expect(state.isAuthenticated).toBe(true)
+    expect(state.stepPromptOpen).toBe(false)
+    expect(state.authStep).toBeNull()
+  })
+
+  it('leaves a non-2FA sign-in unaffected', async () => {
+    mockSingleCompanyLogin()
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+
+    const state = useEnterpriseStore.getState()
+    expect(state.isAuthenticated).toBe(true)
+    expect(state.currentTenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+    expect(state.authStep).toBeNull()
+    expect(api.verifyMfaCode).not.toHaveBeenCalled()
+    expect(api.verifyRecoveryCode).not.toHaveBeenCalled()
+    expect(api.changePassword).not.toHaveBeenCalled()
   })
 })

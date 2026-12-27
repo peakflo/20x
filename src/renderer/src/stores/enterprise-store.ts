@@ -1,5 +1,16 @@
 import { create } from 'zustand'
 import { enterpriseApi } from '@/lib/ipc-client'
+import type {
+  EnterpriseAuthStep,
+  EnterpriseEnrollResult,
+  EnterpriseEnrollVerifyResult,
+  EnterpriseMfaFactor,
+  EnterpriseMfaVerifyResult,
+  EnterprisePasswordChangeResult,
+  EnterpriseRecoveryResult,
+  EnterpriseStepRequired
+} from '@shared/enterprise-auth'
+import { RECOVERY_CODE_ACCEPTED } from '@/components/settings/tabs/enterprise/enterprise-auth-messages'
 
 interface EnterpriseTenant {
   id: string
@@ -20,6 +31,26 @@ export interface EnterpriseSyncStats {
   errors: string[]
 }
 
+export type EnterpriseAuthStepSource = 'login' | 'refresh'
+
+/**
+ * Renderer-side description of a required sign-in step. Contains no codes,
+ * secrets, passwords, or tokens — only the public refusal metadata.
+ */
+export interface EnterpriseAuthStepState {
+  step: EnterpriseAuthStep
+  message: string
+  reason?: string
+  factors: EnterpriseMfaFactor[]
+  passwordExpiredAt?: string
+  tenantId: string | null
+  source: EnterpriseAuthStepSource
+  /** Set after a recovery code: the server accepted its security email. */
+  recoveryEmailSent?: boolean
+  /** Set after a recovery code: false when paired grants could not be revoked. */
+  recoveryGrantsRevoked?: boolean
+}
+
 interface EnterpriseState {
   // Auth state
   isAuthenticated: boolean
@@ -32,6 +63,13 @@ interface EnterpriseState {
   userId: string | null
   currentTenant: EnterpriseTenant | null
   availableTenants: EnterpriseCompany[] | null
+
+  // Required in-window security step (2FA / setup / expired password)
+  authStep: EnterpriseAuthStepState | null
+  /** True only for a background-refresh refusal that should open its own dialog. */
+  stepPromptOpen: boolean
+  /** Shown once after authenticator enrollment; never persisted. */
+  recoveryCodes: string[] | null
 
   // Sync stats
   lastSyncStats: EnterpriseSyncStats | null
@@ -47,9 +85,64 @@ interface EnterpriseState {
   clearError: () => void
   setSyncing: (syncing: boolean) => void
   setSyncResult: (stats: EnterpriseSyncStats | null, syncMs: number | null) => void
+
+  // Security-step actions. Results are returned to the step form so it can
+  // render field-level/attempt/lockout errors; the store only advances on ok.
+  verifyMfaCode: (code: string, factorId?: string) => Promise<EnterpriseMfaVerifyResult>
+  verifyRecoveryCode: (code: string) => Promise<EnterpriseRecoveryResult>
+  startMfaEnrollment: (friendlyName?: string) => Promise<EnterpriseEnrollResult>
+  verifyMfaEnrollment: (factorId: string, code: string) => Promise<EnterpriseEnrollVerifyResult>
+  completeMfaSetup: () => Promise<void>
+  changePassword: (currentPassword: string, newPassword: string) => Promise<EnterprisePasswordChangeResult>
+  completePasswordChange: () => Promise<void>
+  continueAfterStep: () => Promise<void>
+  cancelAuthStep: () => Promise<void>
+  closeStepPrompt: () => Promise<void>
+  handleStepRequired: (event: EnterpriseStepRequired | { status: 'unavailable'; message: string }) => void
 }
 
-export const useEnterpriseStore = create<EnterpriseState>((set) => ({
+function authStepFromRefusal(
+  refusal: EnterpriseStepRequired,
+  tenantId: string | null,
+  source: EnterpriseAuthStepSource
+): EnterpriseAuthStepState {
+  if (refusal.step === 'mfa_code') {
+    return {
+      step: 'mfa_code',
+      message: refusal.message,
+      ...(refusal.reason ? { reason: refusal.reason } : {}),
+      factors: refusal.factors ?? [],
+      tenantId,
+      source
+    }
+  }
+  if (refusal.step === 'mfa_setup') {
+    return {
+      step: 'mfa_setup',
+      message: refusal.message,
+      ...(refusal.reason ? { reason: refusal.reason } : {}),
+      factors: [],
+      tenantId,
+      source
+    }
+  }
+  return {
+    step: 'password_change',
+    message: refusal.message,
+    ...(refusal.passwordExpiredAt ? { passwordExpiredAt: refusal.passwordExpiredAt } : {}),
+    factors: [],
+    tenantId,
+    source
+  }
+}
+
+const STEP_RESET = {
+  authStep: null,
+  stepPromptOpen: false,
+  recoveryCodes: null
+} as const
+
+export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
   isAuthenticated: false,
   isLoading: false,
   isSyncing: false,
@@ -58,6 +151,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
   userId: null,
   currentTenant: null,
   availableTenants: null,
+  authStep: null,
+  stepPromptOpen: false,
+  recoveryCodes: null,
   lastSyncStats: null,
   lastSyncMs: null,
 
@@ -70,40 +166,13 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
         userEmail: result.email,
         userId: result.userId,
         availableTenants: result.companies,
-        // If user has exactly one company, auto-select it
-        // Otherwise show the tenant selection UI
         isAuthenticated: false
       })
 
-      // Auto-select if only one company
+      // If user has exactly one company, auto-select it
+      // Otherwise show the tenant selection UI
       if (result.companies.length === 1) {
-        const tenant = result.companies[0]
-        set({ isLoading: true })
-        try {
-          const tenantResult = await enterpriseApi.selectTenant(tenant.id)
-          if (tenantResult.status !== 'ok') {
-            set({ isLoading: false, error: tenantResult.message })
-            return
-          }
-          // Show "Connected" immediately — sync runs in background
-          set({
-            isLoading: false,
-            isAuthenticated: true,
-            isSyncing: true,
-            currentTenant: { id: tenant.id, name: tenant.name },
-            availableTenants: result.companies
-          })
-          if (tenantResult.warnings?.length) {
-            for (const w of tenantResult.warnings) {
-              console.warn('[enterprise]', w)
-            }
-          }
-        } catch (err) {
-          set({
-            isLoading: false,
-            error: err instanceof Error ? err.message : 'Failed to select organization'
-          })
-        }
+        await get().selectTenant(result.companies[0].id)
       }
     } catch (err) {
       set({
@@ -125,34 +194,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
         isAuthenticated: false
       })
 
-      // Auto-select if only one company
       if (result.companies.length === 1) {
-        const tenant = result.companies[0]
-        set({ isLoading: true })
-        try {
-          const tenantResult = await enterpriseApi.selectTenant(tenant.id)
-          if (tenantResult.status !== 'ok') {
-            set({ isLoading: false, error: tenantResult.message })
-            return
-          }
-          set({
-            isLoading: false,
-            isAuthenticated: true,
-            isSyncing: true,
-            currentTenant: { id: tenant.id, name: tenant.name },
-            availableTenants: result.companies
-          })
-          if (tenantResult.warnings?.length) {
-            for (const w of tenantResult.warnings) {
-              console.warn('[enterprise]', w)
-            }
-          }
-        } catch (err) {
-          set({
-            isLoading: false,
-            error: err instanceof Error ? err.message : 'Failed to select organization'
-          })
-        }
+        await get().selectTenant(result.companies[0].id)
       }
     } catch (err) {
       set({
@@ -166,7 +209,15 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
     set({ isLoading: true, error: null })
     try {
       const result = await enterpriseApi.selectTenant(tenantId)
-      if (result.status !== 'ok') {
+      if (result.status === 'step_required') {
+        set({
+          isLoading: false,
+          error: null,
+          authStep: authStepFromRefusal(result, tenantId, 'login')
+        })
+        return
+      }
+      if (result.status === 'unavailable') {
         set({ isLoading: false, error: result.message })
         return
       }
@@ -179,9 +230,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
         isSyncing: true,
         currentTenant: result.tenant,
         availableTenants: null,
-        error: null
+        error: null,
+        ...STEP_RESET
       })
-      // Surface non-fatal warnings (e.g. AI gateway key fetch failure)
       if (result.warnings?.length) {
         for (const w of result.warnings) {
           console.warn('[enterprise]', w)
@@ -230,7 +281,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
       availableTenants: null,
       error: null,
       lastSyncStats: null,
-      lastSyncMs: null
+      lastSyncMs: null,
+      ...STEP_RESET
     })
   },
 
@@ -261,5 +313,183 @@ export const useEnterpriseStore = create<EnterpriseState>((set) => ({
   setSyncing: (syncing: boolean) => set({ isSyncing: syncing }),
 
   setSyncResult: (stats: EnterpriseSyncStats | null, syncMs: number | null) =>
-    set({ lastSyncStats: stats, lastSyncMs: syncMs })
+    set({ lastSyncStats: stats, lastSyncMs: syncMs }),
+
+  // ── Security steps ──────────────────────────────────────────────
+
+  verifyMfaCode: async (code: string, factorId?: string) => {
+    const result = await enterpriseApi.verifyMfaCode(code, factorId)
+    if (result.status === 'ok') {
+      await get().continueAfterStep()
+    }
+    return result
+  },
+
+  verifyRecoveryCode: async (code: string) => {
+    const result = await enterpriseApi.verifyRecoveryCode(code)
+    if (result.status === 'ok') {
+      const current = get().authStep
+      if (current) {
+        set({
+          authStep: {
+            ...current,
+            step: 'mfa_setup',
+            message: RECOVERY_CODE_ACCEPTED,
+            reason: 'recovery_code',
+            factors: [],
+            recoveryEmailSent: result.emailSent === true,
+            recoveryGrantsRevoked: result.grantsRevoked
+          },
+          recoveryCodes: null
+        })
+      }
+    }
+    return result
+  },
+
+  startMfaEnrollment: async (friendlyName?: string) => {
+    return enterpriseApi.enrollMfa(friendlyName)
+  },
+
+  verifyMfaEnrollment: async (factorId: string, code: string) => {
+    const result = await enterpriseApi.verifyMfaEnrollment(factorId, code)
+    if (result.status === 'ok') {
+      set({ recoveryCodes: result.recoveryCodes })
+    }
+    return result
+  },
+
+  completeMfaSetup: async () => {
+    set({ recoveryCodes: null })
+    await get().continueAfterStep()
+  },
+
+  changePassword: async (currentPassword: string, newPassword: string) => {
+    const result = await enterpriseApi.changePassword(currentPassword, newPassword)
+    if (result.status === 'ok' && result.passwordStatus === 'changed') {
+      await get().continueAfterStep()
+    }
+    return result
+  },
+
+  completePasswordChange: async () => {
+    await get().continueAfterStep()
+  },
+
+  continueAfterStep: async () => {
+    const state = get()
+    const step = state.authStep
+    if (!step) return
+    const tenantId = step.tenantId ?? state.currentTenant?.id ?? null
+    if (!tenantId) {
+      set({ isLoading: false, error: 'No organization selected. Please try again.' })
+      return
+    }
+    set({ isLoading: true, error: null })
+    try {
+      const result = await enterpriseApi.selectTenant(tenantId)
+      if (result.status === 'step_required') {
+        set({
+          isLoading: false,
+          error: null,
+          recoveryCodes: null,
+          authStep: authStepFromRefusal(result, tenantId, step.source)
+        })
+        return
+      }
+      if (result.status === 'unavailable') {
+        set({ isLoading: false, error: result.message })
+        return
+      }
+      set({
+        isLoading: false,
+        isAuthenticated: true,
+        isSyncing: true,
+        currentTenant: result.tenant,
+        availableTenants: null,
+        error: null,
+        ...STEP_RESET
+      })
+      if (result.warnings?.length) {
+        for (const w of result.warnings) {
+          console.warn('[enterprise]', w)
+        }
+      }
+    } catch (err) {
+      set({
+        isLoading: false,
+        error: err instanceof Error ? err.message : 'Failed to select organization'
+      })
+    }
+  },
+
+  cancelAuthStep: async () => {
+    const state = get()
+    const step = state.authStep
+    if (!step) {
+      set({ stepPromptOpen: false })
+      return
+    }
+
+    // Background refresh refusal: keep the established session signed in and
+    // let a future refusal prompt again.
+    if (step.source === 'refresh') {
+      try {
+        await enterpriseApi.dismissStepPrompt()
+      } catch {
+        // Ignore — local prompt state is still cleared
+      }
+      set({ ...STEP_RESET, error: null })
+      return
+    }
+
+    // Switch-org / established-session refusal: keep the existing session.
+    if (state.isAuthenticated) {
+      set({ ...STEP_RESET, error: null })
+      return
+    }
+
+    // Fresh sign-in abandoned midway: clear the partial session in main so
+    // getSession() can never report this abandoned sign-in as authenticated.
+    try {
+      await enterpriseApi.logout()
+    } catch {
+      // Ignore — clear local state regardless
+    }
+    set({
+      isLoading: false,
+      isAuthenticated: false,
+      isSyncing: false,
+      userEmail: null,
+      userId: null,
+      currentTenant: null,
+      availableTenants: null,
+      error: null,
+      lastSyncStats: null,
+      lastSyncMs: null,
+      ...STEP_RESET
+    })
+  },
+
+  closeStepPrompt: async () => {
+    const state = get()
+    if (state.authStep?.source === 'refresh') {
+      await get().cancelAuthStep()
+      return
+    }
+    set({ stepPromptOpen: false })
+  },
+
+  handleStepRequired: (event) => {
+    if (event.status !== 'step_required') return
+    const state = get()
+    // Prompt once while a step dialog/login step is already open.
+    if (state.authStep || state.stepPromptOpen) return
+    set({
+      authStep: authStepFromRefusal(event, state.currentTenant?.id ?? null, 'refresh'),
+      stepPromptOpen: true,
+      recoveryCodes: null,
+      error: null
+    })
+  }
 }))
