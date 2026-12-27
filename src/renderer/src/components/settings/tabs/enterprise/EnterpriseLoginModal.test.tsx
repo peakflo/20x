@@ -29,7 +29,11 @@ vi.mock('@/lib/ipc-client', () => ({
 
 const api = enterpriseApi as unknown as Record<string, ReturnType<typeof vi.fn>>
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  resetStore()
+  vi.resetAllMocks()
+})
 
 function resetStore() {
   useEnterpriseStore.setState({
@@ -62,7 +66,7 @@ function setStep(step: Partial<EnterpriseAuthStepState> & Pick<EnterpriseAuthSte
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   resetStore()
   api.logout.mockResolvedValue(undefined)
   api.dismissStepPrompt.mockResolvedValue(undefined)
@@ -236,7 +240,7 @@ describe('EnterpriseLoginModal — expired password change', () => {
         status: 'step_required',
         step: 'password_change',
         message: 'Your password has expired.',
-        passwordExpiredAt: '2026-12-01T00:00:00.000Z'
+        passwordExpiredAt: '2026-12-01T12:00:00.000Z'
       })
       .mockResolvedValueOnce({
         status: 'ok',

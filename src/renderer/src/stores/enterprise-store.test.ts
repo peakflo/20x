@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useEnterpriseStore, type EnterpriseSyncStats } from './enterprise-store'
 import { enterpriseApi } from '@/lib/ipc-client'
 
@@ -23,6 +23,29 @@ vi.mock('@/lib/ipc-client', () => ({
   },
   onTaskDeleted: vi.fn(() => vi.fn()),
 }))
+
+function resetEnterpriseStore() {
+  useEnterpriseStore.setState({
+    isAuthenticated: false,
+    isLoading: false,
+    isSyncing: false,
+    error: null,
+    userEmail: null,
+    userId: null,
+    currentTenant: null,
+    availableTenants: null,
+    authStep: null,
+    stepPromptOpen: false,
+    recoveryCodes: null,
+    lastSyncStats: null,
+    lastSyncMs: null
+  })
+}
+
+afterEach(() => {
+  resetEnterpriseStore()
+  vi.resetAllMocks()
+})
 
 describe('useEnterpriseStore — sync stats', () => {
   beforeEach(() => {
@@ -376,7 +399,7 @@ describe('useEnterpriseStore — in-window security steps', () => {
         status: 'step_required',
         step: 'password_change',
         message: 'Your password has expired.',
-        passwordExpiredAt: '2026-12-01T00:00:00.000Z'
+        passwordExpiredAt: '2026-12-01T12:00:00.000Z'
       })
       .mockResolvedValueOnce({
         status: 'ok',
@@ -394,7 +417,7 @@ describe('useEnterpriseStore — in-window security steps', () => {
     await useEnterpriseStore.getState().verifyMfaCode('123456')
     expect(useEnterpriseStore.getState().authStep).toMatchObject({
       step: 'password_change',
-      passwordExpiredAt: '2026-12-01T00:00:00.000Z'
+      passwordExpiredAt: '2026-12-01T12:00:00.000Z'
     })
     expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
 
