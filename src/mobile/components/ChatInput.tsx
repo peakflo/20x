@@ -27,6 +27,8 @@ interface ChatInputProps {
   /** Id of the suggestion's description, announced with the textarea. */
   suggestionDescriptionId?: string
   onDraftChange?: (hasText: boolean) => void
+  /** Called after the field sets its final height, so a pinned transcript can follow. */
+  onDraftResize?: () => void
 }
 
 function formatFileSize(bytes: number): string {
@@ -46,7 +48,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   suggestion,
   onDismissSuggestion,
   suggestionDescriptionId,
-  onDraftChange
+  onDraftChange,
+  onDraftResize
 }, ref) {
   const [value, setValue] = useState('')
   const [voiceNote, setVoiceNote] = useState<string | null>(null)
@@ -123,6 +126,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     if (el) {
       el.style.height = 'auto'
       el.style.height = Math.min(el.scrollHeight, 128) + 'px'
+      onDraftResize?.()
     }
   }
 
