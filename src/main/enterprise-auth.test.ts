@@ -916,6 +916,85 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
     })
   })
 
+  it('refreshes the Supabase session once and retries on 401 without a security code', async () => {
+    seedPartialSession(db)
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'fresh-access', refresh_token: 'fresh-refresh' } },
+      error: null
+    })
+
+    let verifyCalls = 0
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/auth/mfa/verify')) {
+        verifyCalls++
+        if (verifyCalls === 1) return response(401, { message: 'Token expired' })
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    })
+    vi.stubGlobal('fetch', fetchFn)
+
+    const auth = new EnterpriseAuth(db as never)
+    const result = await auth.verifyMfaCode('123456')
+
+    expect(result).toEqual({ status: 'ok' })
+    expect(authMock.refreshSession).toHaveBeenCalledTimes(1)
+    expect(verifyCalls).toBe(2)
+    const verifyRequests = (fetchFn.mock.calls as Array<[RequestInfo | URL, RequestInit?]>).filter(
+      ([input]) => String(input).includes('/api/auth/mfa/verify')
+    )
+    expect((verifyRequests[1]?.[1]?.headers as Record<string, string>)?.Authorization).toBe(
+      'Bearer fresh-access'
+    )
+    expect(JSON.parse(String(verifyRequests[1]?.[1]?.body))).toEqual({ code: '123456' })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+  })
+
+  it.each(['INVALID_CODE', 'MFA_REQUIRED'])(
+    'does not refresh or resend a 401 carrying a security code (%s)',
+    async (code) => {
+      seedPartialSession(db)
+      authMock.refreshSession.mockResolvedValue({
+        data: { session: { access_token: 'fresh-access', refresh_token: 'fresh-refresh' } },
+        error: null
+      })
+      const fetchFn = vi.fn(async () =>
+        response(401, {
+          code,
+          message: 'Security step or invalid code.',
+          ...(code === 'INVALID_CODE' ? { attemptsRemaining: 4 } : { factors: [] })
+        })
+      )
+      vi.stubGlobal('fetch', fetchFn)
+
+      const auth = new EnterpriseAuth(db as never)
+      const result = await auth.verifyMfaCode('654321')
+
+      expect(result).toMatchObject({ status: 'error', code })
+      expect(fetchFn).toHaveBeenCalledTimes(1)
+      expect(authMock.refreshSession).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not refresh or retry again when the retried request still returns 401 without a security code', async () => {
+    seedPartialSession(db)
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'fresh-access', refresh_token: 'fresh-refresh' } },
+      error: null
+    })
+    const fetchFn = vi.fn(async () => response(401, { message: 'Token expired' }))
+    vi.stubGlobal('fetch', fetchFn)
+
+    const auth = new EnterpriseAuth(db as never)
+    const result = await auth.verifyMfaCode('123456')
+
+    expect(result).toMatchObject({ status: 'error', code: null, message: 'Token expired' })
+    expect(authMock.refreshSession).toHaveBeenCalledTimes(1)
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+  })
+
   it('recovery code → enroll → enroll/verify returns recovery codes and stores new session', async () => {
     seedPartialSession(db)
     const fetchFn = vi.fn(async (input: RequestInfo | URL) => {

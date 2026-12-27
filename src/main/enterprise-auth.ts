@@ -171,6 +171,34 @@ function asNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+// Security-policy errors returned by /api/auth/*. A 401 carrying one of these
+// is a policy/attempt outcome, not an expired Supabase token; never refresh or
+// resend it (wrong codes count toward the lockout).
+const SECURITY_ERROR_CODES = new Set([
+  'MFA_REQUIRED',
+  'MFA_SETUP_REQUIRED',
+  'PASSWORD_CHANGE_REQUIRED',
+  'SIGN_IN_POLICY_UNAVAILABLE',
+  'INVALID_CODE',
+  'MFA_LOCKED',
+  'PROOF_REQUIRED',
+  'MFA_NOT_ENABLED',
+  'PASSWORD_TOO_SHORT',
+  'PASSWORD_TOO_LONG',
+  'PASSWORD_REUSED',
+  'CURRENT_PASSWORD_INVALID',
+  'CURRENT_PASSWORD_REQUIRED',
+  'AUTH_PROVIDER_UNAVAILABLE',
+  'AUTH_PROVIDER_REJECTED',
+  'MFA_ALREADY_ENABLED',
+  'RECOVERY_CODES_NOT_SAVED',
+  'RECOVERY_CODES_UNAVAILABLE'
+])
+
+function isSecurityErrorCode(code: string | null): boolean {
+  return code !== null && SECURITY_ERROR_CODES.has(code.toUpperCase())
+}
+
 // ── Enterprise Auth Manager ────────────────────────────────────────
 
 export class EnterpriseAuth {
@@ -760,28 +788,44 @@ export class EnterpriseAuth {
       }
     }
 
-    let response: Response
-    try {
-      response = await fetch(`${this.apiUrl}${path}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${accessToken}`
-        },
-        body: JSON.stringify(payload)
-      })
-    } catch {
-      return {
-        ok: false,
-        error: {
-          status: 'error',
-          code: null,
-          message: 'Unable to reach 20x Cloud. Check your connection and try again.'
-        }
+    const connectionError = (): EnterpriseSecurityError => ({
+      status: 'error',
+      code: null,
+      message: 'Unable to reach 20x Cloud. Check your connection and try again.'
+    })
+
+    const send = async (token: string): Promise<Response | null> => {
+      try {
+        return await fetch(`${this.apiUrl}${path}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify(payload)
+        })
+      } catch {
+        return null
       }
     }
 
-    const body = await this.readJsonBody(response)
+    let response = await send(accessToken)
+    if (!response) return { ok: false, error: connectionError() }
+    let body = await this.readJsonBody(response)
+
+    // An expired Supabase access token returns 401 without a security-policy
+    // code. Refresh once and resend the same payload once. Never resend a 401
+    // carrying a security code: wrong codes count toward the lockout.
+    if (response.status === 401 && !isSecurityErrorCode(asNonEmptyString(body.code))) {
+      const refreshedAccessToken = await this.tryRefreshSupabaseAccessToken()
+      if (refreshedAccessToken) {
+        const retry = await send(refreshedAccessToken)
+        if (!retry) return { ok: false, error: connectionError() }
+        response = retry
+        body = await this.readJsonBody(response)
+      }
+    }
+
     if (!response.ok) {
       return { ok: false, error: this.securityErrorFromBody(response.status, body) }
     }
