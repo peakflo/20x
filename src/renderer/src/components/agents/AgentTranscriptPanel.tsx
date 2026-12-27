@@ -1134,7 +1134,7 @@ export function AgentTranscriptPanel({
     pinTranscriptToBottom(scrollRef.current, atBottomRef, previousScrollTopRef)
   }, [])
   const suggestionDescriptionId = useId()
-  const [suggestionCardRef, suggestionCardInView] = useInView(scrollRef)
+  const [suggestionCardRef, suggestionCardInView] = useInView(scrollRef, onSend ? COMPOSER_OVERLAP : 0)
   const suggestionText = suggestion && onSend && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
     ? suggestion.text
     : null
