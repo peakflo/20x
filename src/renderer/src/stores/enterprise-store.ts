@@ -142,6 +142,17 @@ const STEP_RESET = {
   recoveryCodes: null
 } as const
 
+// Closing any step also clears main's "refresh prompt active" flag. This covers
+// a background-refresh event that the renderer ignored while another step was
+// open (so it never called dismissStepPrompt for that event).
+async function resetRefreshPromptFlag(): Promise<void> {
+  try {
+    await enterpriseApi.dismissStepPrompt()
+  } catch {
+    // Ignore — local prompt state is still cleared
+  }
+}
+
 export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
   isAuthenticated: false,
   isLoading: false,
@@ -410,6 +421,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
         error: null,
         ...STEP_RESET
       })
+      await resetRefreshPromptFlag()
       if (result.warnings?.length) {
         for (const w of result.warnings) {
           console.warn('[enterprise]', w)
@@ -428,17 +440,17 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
     const step = state.authStep
     if (!step) {
       set({ stepPromptOpen: false })
+      await resetRefreshPromptFlag()
       return
     }
+
+    // A refresh prompt that was ignored while this step was open is no longer
+    // displayed; let main prompt again on a later refusal.
+    await resetRefreshPromptFlag()
 
     // Background refresh refusal: keep the established session signed in and
     // let a future refusal prompt again.
     if (step.source === 'refresh') {
-      try {
-        await enterpriseApi.dismissStepPrompt()
-      } catch {
-        // Ignore — local prompt state is still cleared
-      }
       set({ ...STEP_RESET, error: null })
       return
     }

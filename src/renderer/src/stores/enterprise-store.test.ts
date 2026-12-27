@@ -593,6 +593,43 @@ describe('useEnterpriseStore — in-window security steps', () => {
     expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
   })
 
+  it('resets main prompt flag when a refresh refusal is ignored during another step and that step is cancelled', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' },
+      authStep: {
+        step: 'password_change',
+        message: 'Your password has expired.',
+        factors: [],
+        tenantId: 'tenant-1',
+        source: 'login'
+      }
+    })
+    const event = {
+      status: 'step_required' as const,
+      step: 'mfa_code' as const,
+      message: 'Enter the code.',
+      factors: [{ id: 'factor-1', friendlyName: null }]
+    }
+
+    useEnterpriseStore.getState().handleStepRequired(event)
+    // Ignored because another step is open; no refresh prompt is shown.
+    expect(useEnterpriseStore.getState().authStep?.step).toBe('password_change')
+    expect(useEnterpriseStore.getState().authStep?.source).toBe('login')
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false)
+    expect(api.dismissStepPrompt).not.toHaveBeenCalled()
+
+    await useEnterpriseStore.getState().cancelAuthStep()
+    expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+
+    // Now a later refusal can prompt again.
+    useEnterpriseStore.getState().handleStepRequired(event)
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().authStep?.source).toBe('refresh')
+  })
+
   it('completing a refresh-refusal step refreshes the session and closes the prompt', async () => {
     useEnterpriseStore.setState({
       isAuthenticated: true,

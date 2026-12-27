@@ -1099,7 +1099,10 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
     vi.stubGlobal('fetch', fetchFn)
 
     const prompts: unknown[] = []
-    const auth = new EnterpriseAuth(db as never, (event) => prompts.push(event))
+    const auth = new EnterpriseAuth(db as never, (event) => {
+      prompts.push(event)
+      return true
+    })
 
     const first = await auth.refreshToken()
     expect(first).toEqual({
@@ -1132,7 +1135,63 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
     expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
   })
 
-  it('refresh 503 keeps session and prompts once; dismiss allows a new prompt', async () => {
+  it('refresh 503 keeps session without prompting; later MFA_REQUIRED prompts once', async () => {
+    seedFullSession(db)
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'aal1-access-2', refresh_token: 'aal1-refresh-2' } },
+      error: null
+    })
+    let refreshCalls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/20x/auth/refresh')) {
+        refreshCalls++
+        if (refreshCalls === 1) {
+          return response(503, {
+            error: 'Service Unavailable',
+            code: 'SIGN_IN_POLICY_UNAVAILABLE',
+            message: 'Sign-in checks are temporarily unavailable. Try again.'
+          })
+        }
+        return response(401, {
+          code: 'MFA_REQUIRED',
+          message: 'Enter the code from your authenticator app.',
+          factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+
+    const prompts: unknown[] = []
+    const auth = new EnterpriseAuth(db as never, (event) => {
+      prompts.push(event)
+      return true
+    })
+
+    const unavailable = await auth.refreshToken()
+    expect(unavailable).toEqual({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+    // The renderer ignores 'unavailable', so it must never set the prompt flag.
+    expect(prompts).toHaveLength(0)
+    expect(db.getSetting('enterprise_supabase_refresh_token')).not.toBeNull()
+    expect(db.getSetting('enterprise_tenant_id')).toBe('tenant-1')
+    expect((await auth.getSession()).isAuthenticated).toBe(true)
+
+    const required = await auth.refreshToken()
+    expect(required).toMatchObject({ status: 'step_required', step: 'mfa_code' })
+    expect(prompts).toHaveLength(1)
+
+    // Duplicate refusal while the prompt is open does not re-prompt.
+    await auth.refreshToken()
+    expect(prompts).toHaveLength(1)
+
+    auth.dismissRefreshPrompt()
+    await auth.refreshToken()
+    expect(prompts).toHaveLength(2)
+  })
+
+  it('does not suppress a later prompt when the event could not be delivered (no window)', async () => {
     seedFullSession(db)
     authMock.refreshSession.mockResolvedValue({
       data: { session: { access_token: 'aal1-access-2', refresh_token: 'aal1-refresh-2' } },
@@ -1140,32 +1199,24 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
     })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).includes('/api/20x/auth/refresh')) {
-        return response(503, {
-          error: 'Service Unavailable',
-          code: 'SIGN_IN_POLICY_UNAVAILABLE',
-          message: 'Sign-in checks are temporarily unavailable. Try again.'
+        return response(401, {
+          code: 'MFA_REQUIRED',
+          message: 'Enter the code from your authenticator app.',
+          factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
         })
       }
       throw new Error(`Unexpected fetch URL: ${String(input)}`)
     }))
 
     const prompts: unknown[] = []
-    const auth = new EnterpriseAuth(db as never, (event) => prompts.push(event))
-
-    const result = await auth.refreshToken()
-    expect(result).toEqual({
-      status: 'unavailable',
-      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    const auth = new EnterpriseAuth(db as never, (event) => {
+      prompts.push(event)
+      return false
     })
-    expect(prompts).toHaveLength(1)
-    expect(db.getSetting('enterprise_supabase_refresh_token')).not.toBeNull()
-    expect(db.getSetting('enterprise_tenant_id')).toBe('tenant-1')
-    expect((await auth.getSession()).isAuthenticated).toBe(true)
 
     await auth.refreshToken()
     expect(prompts).toHaveLength(1)
-
-    auth.dismissRefreshPrompt()
+    // The renderer never received the first event, so the next refusal must prompt again.
     await auth.refreshToken()
     expect(prompts).toHaveLength(2)
   })

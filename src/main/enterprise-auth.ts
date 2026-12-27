@@ -195,10 +195,12 @@ export class EnterpriseAuth {
   private signInInProgress = false
 
   // Dedup refresh-step prompts: don't re-emit while the renderer prompt is open.
+  // The callback returns false when the event could not be delivered (e.g. no
+  // window), so the flag is only held for a delivered step_required event.
   private refreshPromptActive = false
-  private onStepRequired?: (event: EnterpriseRefusal) => void
+  private onStepRequired?: (event: EnterpriseRefusal) => boolean | void
 
-  constructor(db: DatabaseManager, onStepRequired?: (event: EnterpriseRefusal) => void) {
+  constructor(db: DatabaseManager, onStepRequired?: (event: EnterpriseRefusal) => boolean | void) {
     this.db = db
     this.onStepRequired = onStepRequired
     const savedBrand = db.getSetting(KEYS.BRAND_SPACES)
@@ -559,13 +561,16 @@ export class EnterpriseAuth {
           status: response.status,
           ...this.describeRefusal(refusal)
         })
-        if (!this.refreshPromptActive) {
-          this.refreshPromptActive = true
+        // Only a real sign-in step should prompt. A temporary 503 is ignored
+        // by the renderer, so it must not leave the prompt flag stuck on.
+        if (refusal.status === 'step_required' && !this.refreshPromptActive) {
+          let delivered = false
           try {
-            this.onStepRequired?.(refusal)
+            delivered = this.onStepRequired ? this.onStepRequired(refusal) !== false : false
           } catch (err) {
             this.logAuthEvent('auth_refresh_step_prompt_error', this.describeError(err))
           }
+          this.refreshPromptActive = delivered
         }
         return refusal
       }
