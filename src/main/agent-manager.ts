@@ -3469,7 +3469,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
       // Update last activity timestamp when new parts arrive. This supports
       // the secondary grace period for models with brief idle gaps.
-      if (newParts.some(part => part.activity !== false)) {
+      if (newParts.length > 0) {
         entry.lastPartReceivedAt = Date.now()
         activeSession.lastActivityAt = Date.now()
         // Reset the polling-entry watchdog because new data means this polling
@@ -3685,7 +3685,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           //
           // Delegation tools (subagent spawns, subtask waits) are exempt: they
           // run for minutes by design, and aborting them kills the child work.
-          if (!peBusy.watchdogFired && runningTools.length > 0 && !waitingForActiveSubtasks) {
+          if (!peBusy.watchdogFired && runningTools.length > 0 && !waitingForActiveSubtasks && !pendingMcpCalls.hasRemote(credential?.sessionId)) {
             try {
               const now = Date.now()
               const monotonicNow = performance.now()

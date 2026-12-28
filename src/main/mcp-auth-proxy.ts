@@ -1,3 +1,4 @@
+import { forwardRemoteMcpResponse, noteRemoteMcpData, watchRemoteMcpCall } from './mcp-remote-response'
 import { pendingMcpCalls } from './mcp-pending-calls'
 import { fetchMcp } from './mcp-http-fetch'
 /**
@@ -328,6 +329,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   const requests = activeRequests.get(id) ?? new Set<AbortController>()
   activeRequests.set(id, requests)
   requests.add(controller)
+  let releaseDeadline = (): void => undefined
   let finishCall = (): void => undefined
   const cancel = (): void => { controller.abort(); finishCall() }
   req.once('aborted', cancel)
@@ -364,9 +366,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       chunks.push(Buffer.from(chunk))
     }
     const body = bytes ? Buffer.concat(chunks, bytes) : undefined
-    finishCall = pendingMcpCalls.begin(req.headers.authorization, owner, body?.toString())
-    if (controller.signal.aborted) finishCall()
     const command = commandRoutes.get(id)
+    finishCall = pendingMcpCalls.begin(req.headers.authorization, owner, body?.toString(), !command)
+    if (controller.signal.aborted) finishCall()
     let commandResponse: Response | undefined
     if (command) {
       if (subpath.length) { refuse(res, 400, 'invalid_proxy_path'); return }
@@ -413,7 +415,26 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!token) { signInRequired(); return }
     }
     if (!authorized() || targets.get(id) !== base || controller.signal.aborted) { refuse(res, 401, 'invalid_mcp_credential'); return }
+    const activityKey = JSON.stringify([id, sessionHeader ?? ''])
+    let rpc: { id?: unknown; method?: string; params?: { name?: string } } | undefined
+    try { rpc = JSON.parse(body?.toString() ?? '') } catch { /* non-RPC request */ }
+    const watched = !command && rpc?.id !== undefined && rpc?.id !== null
+      && !/wait_for_(sibling_)?subtasks$/.test(rpc?.params?.name ?? '')
+    if (watched) releaseDeadline = watchRemoteMcpCall(activityKey, () => {
+      const message = 'Remote MCP server sent no response data or progress for 30 minutes. Try this tool again.'
+      const result = rpc?.method === 'tools/call'
+        ? { result: { isError: true, content: [{ type: 'text', text: message }] } }
+        : { error: { code: -32000, message } }
+      const reply = JSON.stringify({ jsonrpc: '2.0', id: rpc!.id, ...result })
+      if (!res.destroyed && !res.writableEnded) {
+        if (res.headersSent) res.end(`data: ${reply}\n\n`)
+        else { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(reply) }
+      }
+      finishCall()
+      controller.abort()
+    })
     let response = commandResponse ?? await send(token)
+    if (!command) noteRemoteMcpData(activityKey)
     if (response.status === 401 && tokenProvider) {
       await response.body?.cancel()
       let refreshed: string | null | undefined
@@ -421,6 +442,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!refreshed || refreshed === token) { signInRequired(); return }
       if (!authorized() || targets.get(id) !== base || controller.signal.aborted) { refuse(res, 401, 'invalid_mcp_credential'); return }
       response = await send(refreshed)
+      noteRemoteMcpData(activityKey)
       if (response.status === 401) { await response.body?.cancel(); signInRequired(); return }
     }
     if (response.status >= 300 && response.status < 400) {
@@ -442,6 +464,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     response.headers.forEach((value, key) => {
       if (!hopHeaders.has(key) && !['content-encoding', 'content-length', 'set-cookie', 'www-authenticate', 'cache-control'].includes(key)) responseHeaders[key] = value
     })
+    if (!command) {
+      await forwardRemoteMcpResponse(response, res, activityKey, controller.signal, responseHeaders, !!watched, releaseDeadline)
+      return
+    }
     res.writeHead(response.status, responseHeaders)
     if (command && req.method === 'GET' && response.ok) res.flushHeaders()
     if (response.body) await pipeline(Readable.fromWeb(response.body as never), res, { signal: controller.signal })
@@ -452,6 +478,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     else if (!res.destroyed) refuse(res, 401, 'invalid_mcp_credential')
     if (res.headersSent && !res.writableEnded) res.destroy()
   } finally {
+    releaseDeadline()
     requests.delete(controller)
     if (!requests.size) activeRequests.delete(id)
     finishCall()

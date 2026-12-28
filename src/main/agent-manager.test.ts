@@ -3704,6 +3704,103 @@ describe('AgentManager delegation-aware watchdogs', () => {
     return { session, entry }
   }
 
+  // Main's measured result is the minimum: each of these active cases stays alive.
+  it.each([
+    ['Claude thinking tokens', 'claude', 'thinking', 8],
+    ['Claude silent Bash with tool_progress', 'claude', 'timer', 45],
+    ['ACP short commands with no output', 'acp', 'commands', 8],
+    ['ACP plan updates', 'acp', 'plan', 8],
+    ['ACP whole agent messages', 'acp', 'whole', 8],
+    ['Codex MCP progress', 'codex', 'progress', 35],
+    ['Cursor shell output', 'cursor', 'output', 35],
+    ['Pi empty tool updates', 'pi', 'empty', 8],
+    ['OpenCode thinking output', 'opencode', 'thinking', 8],
+  ])('keeps the main-compatible activity case alive: %s', async (_label, provider, kind, minutes) => {
+    const old = Date.now() - 60 * 60_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(old)
+    let adapter: any, state: any, emit: (n: number) => void
+    const baseState = { sessionId: 'session-1', id: 'session-1', status: 'busy', config: {}, messageBuffer: [], messageCursor: 0, backgroundTasks: new Map(), foregroundTools: new Map(), permanentMessages: [], pendingRequests: new Map(), currentTurnId: 1, currentUserTurnId: 1, responseCounter: 0, lastChunkTime: null, lastSessionUpdateType: null, toolCallMetadata: new Map(), streamedTextByItemId: new Map(), assistantTextKeysByTurn: new Map(), runningTools: new Map(), toolParts: new Map(), parts: [], finalizedParts: new Map(), partOrder: [], toolAccum: new Map() }
+    try {
+      state = baseState
+      if (provider === 'claude') {
+        const { ClaudeCodeAdapter } = await vi.importActual<any>('./adapters/claude-code-adapter')
+        adapter = new ClaudeCodeAdapter()
+        if (kind === 'timer') state.foregroundTools.set('silent', { partId: 'silent', toolName: 'Bash', foreground: true, startTime: old, lastActivityTime: old })
+        emit = n => state.messageBuffer.push(kind === 'timer'
+          ? { type: 'tool_progress', uuid: `tick-${n}`, tool_use_id: 'silent', tool_name: 'Bash', elapsed_time_seconds: n * 30 }
+          : { type: 'system', subtype: 'thinking_tokens', uuid: `think-${n}`, estimated_tokens: n })
+      } else if (provider === 'acp') {
+        const { AcpAgentAdapter } = await vi.importActual<any>('./adapters/acp-adapter')
+        adapter = new AcpAgentAdapter({ command: 'synthetic', args: [] })
+        emit = n => {
+          const update = kind === 'plan' ? { sessionUpdate: 'plan', entries: [{ content: `step-${n}`, status: 'in_progress' }] }
+            : kind === 'whole' ? { sessionUpdate: 'agent_message', content: { type: 'text', text: `whole-${n}` } }
+            : { sessionUpdate: 'tool_call_update', toolCallId: `cmd-${n}`, title: 'Bash', kind: 'execute', status: 'completed', rawOutput: {} }
+          adapter.handleRpcMessage(state, { method: 'session/update', params: { update } })
+        }
+      } else if (provider === 'codex') {
+        const { CodexAppServerAdapter } = await vi.importActual<any>('./adapters/codex-app-server-adapter')
+        adapter = new CodexAppServerAdapter()
+        state.runningTools.set('tool-mcp', { partId: 'tool-mcp', toolName: 'mcp_tool', startTime: old, lastActivityTime: old })
+        emit = n => state.messageBuffer.push({ method: 'item/mcpToolCall/progress', params: { itemId: 'mcp', message: `progress-${n}` } })
+      } else if (provider === 'cursor') {
+        const { CursorSdkAdapter } = await vi.importActual<any>('./adapters/cursor-sdk-adapter')
+        adapter = new CursorSdkAdapter({ db: { getSetting: () => null, setSetting: () => undefined, deleteSetting: () => undefined } })
+        state.toolAccum.set('c', { name: 'shell', output: '' })
+        state.runningTools.set('c', { toolName: 'shell', startTime: old, lastActivityTime: old })
+        emit = n => adapter.handleShellOutputDelta(state, { callId: 'c', stdout: `output-${n}` })
+      } else if (provider === 'pi') {
+        const { PiAdapter } = await vi.importActual<any>('./adapters/pi-adapter')
+        adapter = new PiAdapter({ getSetting: () => null })
+        emit = () => adapter.handleToolEvent(state, { toolCallId: 'c', toolName: 'bash', args: {} }, 'running')
+      } else {
+        const { OpencodeAdapter } = await vi.importActual<any>('./adapters/opencode-adapter')
+        adapter = new OpencodeAdapter()
+        let text = ''
+        adapter.clients.set('session-1', { session: { messages: async () => ({ data: [{ info: { id: 'message', role: 'assistant' }, parts: [{ id: 'thinking', type: 'reasoning', text }] }] }) } })
+        emit = n => { text += `thinking-${n}` }
+      }
+      if (provider !== 'opencode') adapter.sessions.set('session-1', state)
+      const poll = adapter.pollMessages.bind(adapter)
+      // Keep provider connection/status out of this local event-to-watchdog test.
+      const tools = adapter.getRunningTools?.bind(adapter)
+      const abort = vi.spyOn(adapter, 'abortPrompt').mockResolvedValue(undefined)
+      const bridge = { pollMessages: poll, getRunningTools: tools, getStatus: async () => ({ type: SessionStatusType.BUSY }), abortPrompt: abort }
+      const { mgr } = buildManager()
+      const { entry, session } = buildBusySession(mgr, bridge)
+      entry.lastPartReceivedAt = old
+      entry.createdAt = old
+      if (kind === 'timer') session.seenPartIds.add('tool-silent')
+      for (let n = 1; n <= Number(minutes) * 2; n++) {
+        clock.mockReturnValue(old + n * 30_000)
+        emit!(n)
+        await (mgr as any).pollSingleSession(entry)
+        expect(abort, `${_label} at ${n / 2} minutes; main stays alive`).not.toHaveBeenCalled()
+      }
+    } finally { clock.mockRestore() }
+  })
+
+  it('leaves an in-flight remote call to the gateway deadline and keeps the turn usable', async () => {
+    const { mgr } = buildManager()
+    const parts: any[] = []
+    const adapter = { pollMessages: async () => parts.splice(0), getStatus: async () => ({ type: SessionStatusType.BUSY }), getRunningTools: async () => [{ partId: 'remote', toolName: 'mcp_tool', startTime: Date.now() - 31 * 60_000 }], abortPrompt: vi.fn() }
+    const { entry } = buildBusySession(mgr, adapter)
+    const credential = (mgr as any).mcpCredential('agent-1', 'task-1')
+    const done = pendingMcpCalls.begin(credential.authorization, credential.sessionId, JSON.stringify({ id: 1, method: 'tools/call', params: { name: 'slow' } }), true)
+    entry.lastPartReceivedAt = Date.now() - 31 * 60_000
+    try {
+      await (mgr as any).pollSingleSession(entry)
+      expect(adapter.abortPrompt).not.toHaveBeenCalled()
+      done()
+      adapter.getRunningTools = async () => []
+      parts.push({ type: MessagePartType.TOOL, tool: { name: 'slow', status: 'error', error: 'Remote MCP server sent no response data or progress for 30 minutes.' } })
+      await (mgr as any).pollSingleSession(entry)
+      parts.push({ type: MessagePartType.TEXT, text: 'The next call succeeded.' })
+      await (mgr as any).pollSingleSession(entry)
+      expect(adapter.abortPrompt).not.toHaveBeenCalled()
+    } finally { done(); mcpSessionRegistry.revoke(credential.sessionId) }
+  })
+
   it('classifies delegation tools correctly', () => {
     const isDelegation = (AgentManager as any).isDelegationTool.bind(AgentManager)
     // Subagent spawn tools
@@ -3918,18 +4015,6 @@ describe('AgentManager delegation-aware watchdogs', () => {
     await (mgr as any).pollSingleSession(entry)
     expect(adapter.abortPrompt).toHaveBeenCalledOnce()
     done(); mcpSessionRegistry.revoke(credential.sessionId)
-  })
-
-  it.each(['Bash', 'MCP'])('aborts a silent foreground %s after 31 minutes of timer-only parts', async toolName => {
-    const { mgr } = buildManager()
-    const old = Date.now() - 31 * 60_000
-    const adapter = { pollMessages: vi.fn(async () => [{ id: 'timer', type: MessagePartType.TOOL, activity: false, tool: { name: toolName, status: 'running', title: 'Running 31m' } }]), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [{ partId: 'call', toolName, foreground: true, startTime: old, lastActivityTime: old }]), abortPrompt: vi.fn() }
-    const { entry } = buildBusySession(mgr, adapter)
-    entry.lastPartReceivedAt = old
-    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
-    await (mgr as any).pollSingleSession(entry)
-    expect(entry.lastPartReceivedAt).toBe(old)
-    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
   })
 
   it('keeps a foreground sub-agent alive on fresh output after 31 minutes', async () => {

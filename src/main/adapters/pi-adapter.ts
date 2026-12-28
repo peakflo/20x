@@ -1040,8 +1040,7 @@ export class PiAdapter implements CodingAgentAdapter {
       output: output || existing?.tool?.output,
       error: status === 'error' ? output || 'Tool failed' : undefined,
     }
-    const part: MessagePart = { id: `pi-tool-${id}`, type: MessagePartType.TOOL, tool, update: !!existing,
-      ...(existing && JSON.stringify(existing.tool) === JSON.stringify(tool) ? { activity: false as const } : {}) }
+    const part: MessagePart = { id: `pi-tool-${id}`, type: MessagePartType.TOOL, tool, update: !!existing }
     session.toolParts.set(id, part)
     session.parts.push(part)
   }

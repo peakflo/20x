@@ -760,8 +760,6 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
   private handleToolCallUpdate(session: CursorSession, callId: string, toolCall: ToolCall, phase: 'running' | 'completed'): void {
     const projected = this.projectToolCall(toolCall)
     const status = phase === 'completed' ? (projected.error ? 'error' : 'success') : 'running'
-    const previous = session.toolAccum.get(callId)
-    const changed = !previous || JSON.stringify([previous.name, previous.input, previous.output, previous.error]) !== JSON.stringify([projected.name, projected.input, projected.output, projected.error])
     session.toolAccum.set(callId, projected)
 
     if (phase === 'completed') {
@@ -772,7 +770,7 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
       session.runningTools.set(callId, {
         toolName: projected.name,
         startTime: running?.startTime ?? now,
-        lastActivityTime: changed ? now : running?.lastActivityTime ?? now,
+        lastActivityTime: now,
         input: isRecord(projected.input) ? projected.input : undefined
       })
     }
@@ -786,7 +784,6 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
     this.emitPart(session, {
       id: callId,
       type: partType,
-      ...(phase === 'running' && !changed ? { activity: false as const } : {}),
       tool: {
         name: projected.name,
         title: projected.title,

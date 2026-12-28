@@ -912,11 +912,6 @@ it('refreshes tool inactivity on approval and clears foreground calls on error a
   await adapter.respondToApproval('approval', true, 'approved')
   expect((await adapter.getRunningTools('approval'))[0].lastActivityTime).toBeGreaterThan(old)
   tools.get('call')!.lastActivityTime = old
-  internal.handleRpcMessage(session, { jsonrpc: '2.0', method: 'ping' })
-  internal.handleRpcMessage(session, { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'tool_call_update', toolCallId: 'call', status: 'in_progress' } } })
-  expect(tools.get('call')!.lastActivityTime).toBe(old)
-  const timerParts = await adapter.pollMessages('approval', new Set(), new Set(), new Map(), {} as SessionConfig)
-  expect(timerParts.every(part => part.activity === false)).toBe(true)
   internal.handleRpcMessage(session, { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Still working' } } } })
   expect(tools.get('call')!.lastActivityTime).toBeGreaterThan(old)
   internal.updateSessionStatus(session, { method: 'session/update', params: { update: { sessionUpdate: 'error' } } })

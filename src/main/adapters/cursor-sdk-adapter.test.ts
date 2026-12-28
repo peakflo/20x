@@ -887,19 +887,3 @@ it.skipIf(process.platform === 'win32')('gives the Cursor SDK named HTTP entries
     expect(relay).toHaveBeenCalledTimes(2)
   } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
 })
-
-it('does not count identical partial tool updates as tool output', () => {
-  const adapter = new CursorSdkAdapter({ db: makeMockDb() })
-  const session = { toolAccum: new Map(), runningTools: new Map(), parts: [] } as any
-  const internal = adapter as any
-  internal.projectToolCall = () => ({ name: 'shell', kind: 'shell', input: { command: 'sleep' }, output: '' })
-  internal.emitPart = (_session: unknown, part: unknown) => session.parts.push(part)
-  internal.handleToolCallUpdate(session, 'c', {}, 'running')
-  session.runningTools.get('c').lastActivityTime = 1
-  internal.handleToolCallUpdate(session, 'c', {}, 'running')
-  expect(session.runningTools.get('c').lastActivityTime).toBe(1)
-  expect(session.parts.at(-1).activity).toBe(false)
-  internal.projectToolCall = () => ({ name: 'shell', kind: 'shell', input: { command: 'sleep' }, output: 'actual output' })
-  internal.handleToolCallUpdate(session, 'c', {}, 'running')
-  expect(session.runningTools.get('c').lastActivityTime).toBeGreaterThan(1)
-})

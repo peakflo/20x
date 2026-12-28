@@ -1,5 +1,5 @@
 import { SessionSecretExports } from './session-secret-exports'
-import { claudeMessageHasActivity, updateForegroundTool, type ForegroundTool } from './foreground-tools'
+import { updateForegroundTool, type ForegroundTool } from './foreground-tools'
 /**
  * Claude Code Adapter
  *
@@ -1166,7 +1166,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
   async getRunningTools(
     sessionId: string,
     _config: SessionConfig
-  ): Promise<Array<{ partId: string; toolName: string; startTime?: number; lastActivityTime?: number; foreground?: boolean; input?: Record<string, unknown> }>> {
+  ): Promise<Array<{ partId: string; toolName: string; startTime?: number; foreground?: boolean; input?: Record<string, unknown> }>> {
     const session = this.sessions.get(sessionId)
     if (!session) return []
 
@@ -1206,7 +1206,6 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
 
       // Convert SDKMessage to MessagePart
       const parts = this.convertSDKMessageToParts(sdkMsg, seenPartIds, partContentLengths)
-      if (!claudeMessageHasActivity(sdkMsg)) for (const part of parts) part.activity = false
       newParts.push(...parts)
     }
     // Advance cursor past processed messages
@@ -1493,7 +1492,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     try {
       let messagesSinceYield = 0
       for await (const message of session.queryIterator) {
-        if (claudeMessageHasActivity(message)) session.lastToolDataAt = Date.now()
+        session.lastToolDataAt = Date.now()
         // Guard against undefined/null messages from the SDK (can happen during
         // process crashes, lock acquisition failures, or SDK bugs)
         if (!message || typeof message !== 'object') {
