@@ -297,6 +297,24 @@ describe('getHeartbeatDueTasks', () => {
     expect(db.getHeartbeatDueTasks().map(t => t.id)).not.toContain(subtask.id)
   })
 
+  it('excludes cancelled / expired tasks and subtasks of a cancelled / expired parent', () => {
+    const rawDb = (db as unknown as { db: import('better-sqlite3').Database }).db
+    const due = new Date(Date.now() - 60_000).toISOString()
+    const cancelled = db.createTask(makeTask({ title: 'Cancelled', status: 'cancelled' }))!
+    const expired = db.createTask(makeTask({ title: 'Expired', status: 'expired' }))!
+    const expiredParent = db.createTask(makeTask({ title: 'Expired parent', status: 'expired' }))!
+    const child = db.createTask(makeTask({ title: 'Child', status: 'ready_for_review', parent_task_id: expiredParent.id }))!
+    const open = db.createTask(makeTask({ title: 'Open', status: 'ready_for_review' }))!
+    rawDb.prepare('UPDATE tasks SET heartbeat_enabled = 1, heartbeat_next_check_at = ? WHERE id IN (?, ?, ?, ?)')
+      .run(due, cancelled.id, expired.id, child.id, open.id)
+
+    const ids = db.getHeartbeatDueTasks().map(t => t.id)
+    expect(ids).toContain(open.id)
+    expect(ids).not.toContain(cancelled.id)
+    expect(ids).not.toContain(expired.id)
+    expect(ids).not.toContain(child.id)
+  })
+
   it('clears a task and its child heartbeats on completion from any update route', () => {
     const parent = db.createTask(makeTask({ status: 'ready_for_review' }))!
     const child = db.createTask(makeTask({ status: 'ready_for_review', parent_task_id: parent.id }))!

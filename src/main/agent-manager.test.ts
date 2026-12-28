@@ -1850,6 +1850,33 @@ describe('AgentManager transitionToIdle — completing without review', () => {
       expect(mockDb.updateTask).not.toHaveBeenCalled()
     })
 
+    it('completes a parent whose remaining children are cancelled or expired alongside finished ones', async () => {
+      const mockDb = makeDb({ status: TaskStatus.ReadyForReview })
+      ;(mockDb.getSubtasks as any).mockReturnValue([
+        { id: 'sub-1', status: TaskStatus.Completed },
+        { id: 'sub-2', status: TaskStatus.Cancelled },
+        { id: 'sub-3', status: TaskStatus.Expired },
+      ])
+      const mgr = new AgentManager(mockDb)
+      vi.spyOn(mgr as any, 'sendToRenderer').mockImplementation(() => undefined)
+
+      await expect(mgr.completeTaskWithoutReview('task-1')).resolves.toBe(true)
+      expect(mockDb.updateTask).toHaveBeenCalledWith('task-1', { status: TaskStatus.Completed })
+    })
+
+    it('leaves a parent for review when every child was cancelled or expired', async () => {
+      const mockDb = makeDb({ status: TaskStatus.ReadyForReview })
+      ;(mockDb.getSubtasks as any).mockReturnValue([
+        { id: 'sub-1', status: TaskStatus.Cancelled },
+        { id: 'sub-2', status: TaskStatus.Expired },
+      ])
+      const mgr = new AgentManager(mockDb)
+      vi.spyOn(mgr as any, 'sendToRenderer').mockImplementation(() => undefined)
+
+      await expect(mgr.completeTaskWithoutReview('task-1')).resolves.toBe(false)
+      expect(mockDb.updateTask).not.toHaveBeenCalledWith('task-1', { status: TaskStatus.Completed })
+    })
+
     it('does nothing for a task that no longer exists', async () => {
       const mockDb = makeDb()
       ;(mockDb.getTask as any).mockReturnValue(undefined)
@@ -4039,6 +4066,83 @@ describe('AgentManager event-driven parent wake-up', () => {
     expect(message).toContain('Child B')
     expect(message).toContain('model_error')
     expect(message).toContain('terminal state')
+  })
+
+  it('treats cancelled / expired subtasks as terminal and does not list them', async () => {
+    const { mgr, wakeSpy } = buildManager({ 'parent-1': parentTask }, [
+      { id: 'sub-1', title: 'Child A', status: TaskStatus.ReadyForReview },
+      { id: 'sub-2', title: 'Child B', status: TaskStatus.Cancelled },
+      { id: 'sub-3', title: 'Child C', status: TaskStatus.Expired },
+    ])
+
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+
+    expect(wakeSpy).toHaveBeenCalledOnce()
+    const [, message] = wakeSpy.mock.calls[0]
+    expect(message).toContain('terminal state')
+    expect(message).toContain('Child A')
+    expect(message).not.toContain('Child B')
+    expect(message).not.toContain('Child C')
+  })
+
+  it.each([TaskStatus.Cancelled, TaskStatus.Expired])('does not wake a %s parent task', async (status) => {
+    const { mgr, wakeSpy } = buildManager(
+      { 'parent-1': { ...parentTask, status } },
+      [{ id: 'sub-1', title: 'Child A', status: TaskStatus.ReadyForReview }]
+    )
+
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+
+    expect(wakeSpy).not.toHaveBeenCalled()
+  })
+
+  it('names the subtask that just finished in the mixed-state header', async () => {
+    const { mgr, wakeSpy } = buildManager({ 'parent-1': parentTask }, [
+      { id: 'sub-1', title: 'Child A', status: TaskStatus.Completed },
+      { id: 'sub-2', title: 'Child B', status: TaskStatus.NotStarted },
+    ])
+
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+
+    const [, message] = wakeSpy.mock.calls[0]
+    expect(message).toContain('subtask sub-1 just reached completed')
+    expect(message).not.toContain('the last one reached ready_for_review')
+  })
+
+  it('does not re-send an identical wake-up for the same subtask state', async () => {
+    const { mgr, wakeSpy } = buildManager({ 'parent-1': parentTask }, [
+      { id: 'sub-1', title: 'Child A', status: TaskStatus.ReadyForReview, updated_at: '2026-01-01T00:00:00.000Z' },
+    ])
+
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+
+    expect(wakeSpy).toHaveBeenCalledOnce()
+  })
+
+  it('wakes again when a subtask returns to review after rework (state changed)', async () => {
+    const subtasks: Record<string, unknown>[] = [
+      { id: 'sub-1', title: 'Child A', status: TaskStatus.ReadyForReview, updated_at: '2026-01-01T00:00:00.000Z' },
+    ]
+    const { mgr, wakeSpy } = buildManager({ 'parent-1': parentTask }, subtasks)
+
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+    subtasks[0] = { ...subtasks[0], updated_at: '2026-01-01T01:00:00.000Z' }
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+
+    expect(wakeSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a wake-up whose send failed', async () => {
+    const { mgr, wakeSpy } = buildManager({ 'parent-1': parentTask }, [
+      { id: 'sub-1', title: 'Child A', status: TaskStatus.ReadyForReview },
+    ])
+    wakeSpy.mockRejectedValueOnce(new Error('send failed'))
+
+    await expect(mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')).rejects.toThrow('send failed')
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+
+    expect(wakeSpy).toHaveBeenCalledTimes(2)
   })
 
   it('does not wake a completed parent task', async () => {

@@ -489,6 +489,13 @@ export class AgentManager extends EventEmitter {
    *  several subtasks finishing at once produce a single wake-up). */
   private wakingParents: Set<string> = new Set()
 
+  /** Wake-up deliveries already sent, keyed by delivery id → timestamp. Stops the
+   *  same subtask state from being re-sent to a parent when several routes
+   *  (status update, session idle, auto-complete) report the same transition. */
+  private deliveredWakeups: Map<string, number> = new Map()
+  private static readonly WAKEUP_DEDUPE_WINDOW_MS = 30 * 60 * 1000 // 30 minutes
+  private static readonly WAKEUP_DEDUPE_MAX_ENTRIES = 500
+
   /** Sessions currently being re-registered for polling after late adapter data
    *  (dedupe guard so a burst of buffered messages produces a single wake-up). */
   private wakingSessions = new WeakMap<AgentSession, { pending: boolean }>()
@@ -4713,7 +4720,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
   async notifyParentOfSubtaskCompletion(parentTaskId: string, subtaskId: string): Promise<void> {
     const parentTask = this.db.getTask(parentTaskId)
     if (!parentTask) return
-    if (parentTask.status === TaskStatus.Completed) return
+    if (isTaskClosed(parentTask.status)) return
 
     const live = this.findSessionByTaskId(parentTaskId)
     if (live && live.session.status !== 'idle') {
@@ -4744,16 +4751,18 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     if (this.wakingParents.has(parentTaskId)) return
     this.wakingParents.add(parentTaskId)
     try {
-      // Do not ask the coordinator to review completed subtasks again.
-      const pendingSubtasks = subtasks.filter((s) => s.status !== TaskStatus.Completed)
+      // Do not ask the coordinator to review closed (completed / cancelled /
+      // expired) subtasks again.
+      const pendingSubtasks = subtasks.filter((s) => !isTaskClosed(s.status))
       const summary = pendingSubtasks
         .map((s) => `- "${s.title}" (id: ${s.id}) → ${s.status}`)
         .join('\n') || 'No subtasks remain open.'
       // A subtask stuck in model_error will never move itself to
       // ready_for_review/completed — it needs the coordinator's attention,
-      // not more waiting — so it counts as terminal here too.
+      // not more waiting — so it counts as terminal here too. Closed children
+      // (completed / cancelled / expired) are terminal as well.
       const allTerminal = subtasks.every(
-        (s) => s.status === TaskStatus.ReadyForReview || s.status === TaskStatus.Completed || s.status === TaskStatus.ModelError
+        (s) => s.status === TaskStatus.ReadyForReview || s.status === TaskStatus.ModelError || isTaskClosed(s.status)
       )
       const instructions = allTerminal
         ? `Use \`get_task\` / \`list_subtasks\` via the task-management MCP server to ` +
@@ -4762,16 +4771,32 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         : `Use \`get_task\` / \`list_subtasks\` via the task-management MCP server to review the ready subtask's outputs, ` +
           `then continue coordination: start the next not_started subtask, create follow-up subtasks if more work ` +
           `is needed, or consolidate results and complete the task.`
+      const trigger = subtasks.find((s) => s.id === subtaskId)
       const header = allTerminal
         ? 'All subtasks of this task have reached a terminal state.'
-        : 'No subtask of this task is in agent_working anymore — the last one reached ready_for_review.'
+        : `No subtask of this task is in agent_working anymore — ` +
+          `${trigger ? `subtask ${trigger.id} just reached ${trigger.status}` : 'the last working subtask finished'}; ` +
+          `other subtasks are still open.`
+      // Dedupe on the exact subtask state (status + last update per child), so the
+      // same transition reported by several routes wakes the parent once, while a
+      // child that is reworked and returns to review still produces a new wake-up.
+      const stateFingerprint = subtasks
+        .map((s) => `${s.id}:${s.status}:${s.updated_at ?? ''}`)
+        .join('|')
+      const deliveryId = computeDeliveryId(parentTaskId, `${header}\n${summary}\n${stateFingerprint}`)
+      const now = Date.now()
+      this.pruneDeliveredWakeups(now)
+      if (this.deliveredWakeups.has(deliveryId)) {
+        console.log(`[AgentManager] Wake-up ${deliveryId} for parent ${parentTaskId} already delivered — skipping duplicate`)
+        return
+      }
       // Subtask titles are agent-authored text. Fencing them and stating the authority
       // boundary keeps a wake-up from reading as a human go-ahead for privileged work.
       const message = buildSystemMessage(
         {
           origin: SystemMessageOrigin.Coordinator,
           taskId: parentTaskId,
-          deliveryId: computeDeliveryId(parentTaskId, `${header}\n${summary}`),
+          deliveryId,
           generatedAt: new Date().toISOString()
         },
         header,
@@ -4780,8 +4805,22 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       )
       console.log(`[AgentManager] Waking parent coordinator ${parentTaskId}: no subtask in agent_working (${subtasks.length} subtask(s))`)
       await this.sendByTaskId(parentTaskId, message)
+      // Recorded only after a successful send so a failed delivery is retried.
+      this.deliveredWakeups.set(deliveryId, Date.now())
     } finally {
       this.wakingParents.delete(parentTaskId)
+    }
+  }
+
+  /** Drop expired wake-up delivery ids and cap the map size (oldest first). */
+  private pruneDeliveredWakeups(now: number): void {
+    for (const [id, at] of this.deliveredWakeups) {
+      if (now - at > AgentManager.WAKEUP_DEDUPE_WINDOW_MS) this.deliveredWakeups.delete(id)
+    }
+    while (this.deliveredWakeups.size >= AgentManager.WAKEUP_DEDUPE_MAX_ENTRIES) {
+      const oldest = this.deliveredWakeups.keys().next().value
+      if (oldest === undefined) break
+      this.deliveredWakeups.delete(oldest)
     }
   }
 
@@ -5226,14 +5265,25 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     // occurrence done while none of the actual work had run. Park it in review
     // instead; the parent is woken again by notifyParentOfSubtaskCompletion
     // once every child reaches a terminal state, and completes then.
-    const pendingSubtasks = this.db.getSubtasks(taskId).filter(
-      (subtask) =>
-        subtask.status !== TaskStatus.Completed && subtask.status !== TaskStatus.ReadyForReview
+    //
+    // Closed children (completed / cancelled / expired) and children in review
+    // do not block: a cancelled or expired child will never run, so waiting on
+    // it would park the parent forever. But if EVERY child was cancelled or
+    // expired, none of the delegated work actually ran — that is not a finished
+    // coordinator, so it is left for a human to review rather than auto-closed.
+    const subtasks = this.db.getSubtasks(taskId)
+    const pendingSubtasks = subtasks.filter(
+      (subtask) => !isTaskClosed(subtask.status) && subtask.status !== TaskStatus.ReadyForReview
     )
-    if (pendingSubtasks.length > 0) {
+    const allChildrenAbandoned =
+      subtasks.length > 0 &&
+      subtasks.every((subtask) => subtask.status === TaskStatus.Cancelled || subtask.status === TaskStatus.Expired)
+    if (pendingSubtasks.length > 0 || allChildrenAbandoned) {
       console.log(
-        `[AgentManager] Task ${taskId} completes without review, but ${pendingSubtasks.length} ` +
-        `subtask(s) have not finished — leaving it for review`
+        allChildrenAbandoned
+          ? `[AgentManager] Task ${taskId} completes without review, but every subtask was cancelled or expired — leaving it for review`
+          : `[AgentManager] Task ${taskId} completes without review, but ${pendingSubtasks.length} ` +
+            `subtask(s) have not finished — leaving it for review`
       )
       if (task.status !== TaskStatus.ReadyForReview) {
         this.db.updateTask(taskId, { status: TaskStatus.ReadyForReview })

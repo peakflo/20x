@@ -6,8 +6,15 @@ import { promisify } from 'util'
 import { join } from 'path'
 import type { DatabaseManager, TaskRecord } from './database'
 import type { AgentManager } from './agent-manager'
-import { HeartbeatStatus, HEARTBEAT_OK_TOKEN, HEARTBEAT_INFO_TOKEN, HEARTBEAT_DEFAULTS, TaskStatus } from '../shared/constants'
-import { buildSystemMessage, computeDeliveryId, evaluateAuthorityGate, SystemMessageOrigin } from '../shared/system-authority'
+import { HeartbeatStatus, HEARTBEAT_OK_TOKEN, HEARTBEAT_INFO_TOKEN, HEARTBEAT_DEFAULTS, TaskStatus, isTaskClosed } from '../shared/constants'
+import {
+  buildSystemMessage,
+  computeDeliveryId,
+  evaluateAuthorityGate,
+  quoteInlineText,
+  redactSecrets,
+  SystemMessageOrigin
+} from '../shared/system-authority'
 
 const execFileAsync = promisify(execFile)
 
@@ -218,10 +225,12 @@ export class HeartbeatScheduler {
     // A task sitting in model_error already has a stopped session. Pinging it
     // would spawn a fresh mastermind/task session against a broken run —
     // effectively an automatic retry the agent manager deliberately does not
-    // do on its own. heartbeat_enabled is left untouched (unlike Completed)
-    // so checks resume by themselves once the task is working again.
-    if (!task?.heartbeat_enabled || task.status === TaskStatus.Completed || task.status === TaskStatus.ModelError) return false
-    return !task.parent_task_id || this.dbManager.getTask(task.parent_task_id)?.status !== TaskStatus.Completed
+    // do on its own. heartbeat_enabled is left untouched (unlike closed
+    // statuses) so checks resume by themselves once the task is working again.
+    if (!task?.heartbeat_enabled || isTaskClosed(task.status) || task.status === TaskStatus.ModelError) return false
+    if (!task.parent_task_id) return true
+    const parent = this.dbManager.getTask(task.parent_task_id)
+    return !parent || !isTaskClosed(parent.status)
   }
 
   /**
@@ -324,9 +333,9 @@ export class HeartbeatScheduler {
           continue
         }
 
-        // Skip completed tasks and disable their heartbeat
-        if (task.status === TaskStatus.Completed) {
-          console.log(`[HeartbeatScheduler] Task ${task.id} is completed, disabling heartbeat`)
+        // Skip closed (completed / cancelled / expired) tasks and disable their heartbeat
+        if (isTaskClosed(task.status)) {
+          console.log(`[HeartbeatScheduler] Task ${task.id} is ${task.status}, disabling heartbeat`)
           this.disableHeartbeat(task.id, 'automatic')
           continue
         }
@@ -339,8 +348,8 @@ export class HeartbeatScheduler {
         // considers done.
         if (task.parent_task_id) {
           const parentTask = this.dbManager.getTask(task.parent_task_id)
-          if (parentTask?.status === TaskStatus.Completed) {
-            console.log(`[HeartbeatScheduler] Task ${task.id}'s parent ${task.parent_task_id} is completed, disabling heartbeat`)
+          if (parentTask && isTaskClosed(parentTask.status)) {
+            console.log(`[HeartbeatScheduler] Task ${task.id}'s parent ${task.parent_task_id} is ${parentTask.status}, disabling heartbeat`)
             this.disableHeartbeat(task.id, 'automatic')
             continue
           }
@@ -419,7 +428,7 @@ export class HeartbeatScheduler {
         this.logResult(task.id, HeartbeatStatus.Ok, this.extractSummary(mastermindResult, HeartbeatStatus.Ok), mastermindSessionId)
         this.advanceNextCheck(task, true)
       } else if (classification === 'info') {
-        console.log(`[HeartbeatScheduler] Info for task "${task.title}": ${mastermindResult.substring(0, 100)}`)
+        console.log(`[HeartbeatScheduler] Info for task "${task.title}": ${redactSecrets(mastermindResult).substring(0, 100)}`)
         this.logResult(task.id, HeartbeatStatus.Info, this.extractSummary(mastermindResult, HeartbeatStatus.Info), mastermindSessionId)
         this.advanceNextCheck(task, true) // no action needed, treat like OK for interval
       } else {
@@ -523,7 +532,9 @@ export class HeartbeatScheduler {
         deliveryId,
         generatedAt: new Date().toISOString()
       },
-      `A periodic heartbeat check of task "${task.title}" produced the findings below.`,
+      // The title is user/agent/source-authored text placed outside the fence, so it is
+      // flattened to one line, defanged and quoted.
+      `A periodic heartbeat check of task ${quoteInlineText(task.title)} produced the findings below.`,
       mastermindFindings,
       `Address only what you may do without new human authorization, then end your message with "${HEARTBEAT_OK_TOKEN}". If the findings need a privileged operation, report what is needed and ask the human — do not perform it.`
     )
@@ -552,10 +563,11 @@ export class HeartbeatScheduler {
       this.logResult(task.id, HeartbeatStatus.Info, `Duplicate heartbeat finding suppressed (delivery ${deliveryId})`)
       return null
     }
-    this.deliveredFindings.set(deliveryId, now)
 
     const gate = evaluateAuthorityGate(findings)
     if (gate.requiresHumanAuthorization) {
+      // Escalation is the delivery here — record it so a repeat check does not re-notify.
+      this.deliveredFindings.set(deliveryId, now)
       console.log(`[HeartbeatScheduler] Findings for task ${task.id} need human authorization (${gate.categories.join(', ')}), escalating instead of forwarding`)
       const summary = `Human authorization required (${gate.categories.join(', ')}). Heartbeat did not act. Findings: ${findings}`
       this.logResult(task.id, HeartbeatStatus.AttentionNeeded, this.extractSummary(summary, HeartbeatStatus.AttentionNeeded))
@@ -564,7 +576,23 @@ export class HeartbeatScheduler {
     }
 
     const actionPrompt = this.buildActionPrompt(task, findings, deliveryId)
-    return await this.agentManager.startHeartbeatSession(agentId, task.id, actionPrompt)
+    // Reserve the id while the session starts so a concurrent run cannot deliver the
+    // same finding twice, but release it if delivery fails — a failed start must not
+    // suppress the retry on the next check.
+    this.deliveredFindings.set(deliveryId, now)
+    let sessionId: string | null | undefined
+    try {
+      sessionId = await this.agentManager.startHeartbeatSession(agentId, task.id, actionPrompt)
+    } catch (err) {
+      this.deliveredFindings.delete(deliveryId)
+      throw err
+    }
+    if (!sessionId) {
+      this.deliveredFindings.delete(deliveryId)
+      return null
+    }
+    this.deliveredFindings.set(deliveryId, Date.now())
+    return sessionId
   }
 
   /** Drop delivery ids older than the dedupe window so the map cannot grow forever. */
@@ -670,7 +698,7 @@ export class HeartbeatScheduler {
       this.logResult(task.id, HeartbeatStatus.Ok, this.extractSummary(result, HeartbeatStatus.Ok), sessionId)
       this.advanceNextCheck(task, true) // adaptive: may increase interval
     } else {
-      console.log(`[HeartbeatScheduler] Attention needed for task "${task.title}": ${result.substring(0, 100)}`)
+      console.log(`[HeartbeatScheduler] Attention needed for task "${task.title}": ${redactSecrets(result).substring(0, 100)}`)
       this.logResult(task.id, HeartbeatStatus.AttentionNeeded, this.extractSummary(result, HeartbeatStatus.AttentionNeeded), sessionId)
       this.notifyAttentionNeeded(task, result)
       this.advanceNextCheck(task, false) // reset to base interval
@@ -707,11 +735,14 @@ export class HeartbeatScheduler {
   /**
    * Send notification when heartbeat detects something needs attention.
    */
-  private notifyAttentionNeeded(task: TaskRecord, summary: string): void {
+  private notifyAttentionNeeded(task: TaskRecord, rawSummary: string): void {
+    // Findings often quote CI output / PR comments; strip likely credentials before
+    // they reach an OS notification or the renderer.
+    const summary = redactSecrets(rawSummary)
     // Electron notification
     try {
       const notification = new Notification({
-        title: `Heartbeat Alert: ${task.title}`,
+        title: `Heartbeat Alert: ${redactSecrets(task.title)}`,
         body: summary.substring(0, 200)
       })
       notification.show()
@@ -737,7 +768,7 @@ export class HeartbeatScheduler {
     this.dbManager.createHeartbeatLog({
       task_id: taskId,
       status,
-      summary: summary ?? null,
+      summary: summary != null ? redactSecrets(summary) : null,
       session_id: sessionId ?? null
     })
   }

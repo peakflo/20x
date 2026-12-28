@@ -7,6 +7,7 @@ import { mobileArtifactApi } from '../lib/artifact-api'
 import { cn } from '../lib/utils'
 import type { AgentMessage } from '../stores/agent-store'
 import { findChatScadArtifact } from '@shared/scad-chat'
+import { isSystemGeneratedMessage } from '@shared/system-authority'
 import { InlineScadPreview } from '@/components/artifacts/viewers/InlineScadPreview'
 import { api } from '../api/client'
 import {
@@ -738,8 +739,10 @@ export const MessageBubble = memo(function MessageBubble({ message, onAnswer, ca
   if (message.partType === 'tool' && !message.content) return null
 
   // Regular text message — matches desktop AgentTranscriptPanel exactly
-  const isUser = message.role === 'user'
-  const isSystem = message.role === 'system'
+  // Machine-authored prompts arrive with role=user but no human wrote them.
+  const isAutomated = message.role === 'user' && isSystemGeneratedMessage(message.content)
+  const isUser = message.role === 'user' && !isAutomated
+  const isSystem = message.role === 'system' || isAutomated
   const isError = message.partType === 'error'
   const scadArtifact = !isSystem && !isError && onOpenArtifact ? findChatScadArtifact(message, artifacts) : undefined
 
@@ -748,10 +751,14 @@ export const MessageBubble = memo(function MessageBubble({ message, onAnswer, ca
       <div className={cn(
         'overflow-hidden min-w-0',
         isUser && 'max-w-[90%] rounded-md px-3 py-2 bg-secondary text-foreground',
-        isSystem && !isError && 'w-full border-l border-yellow-500/40 pl-3 py-1 text-yellow-200',
+        isAutomated && !isError && 'w-full border-l border-sky-500/40 bg-sky-500/5 pl-3 py-1 text-muted-foreground',
+        isSystem && !isAutomated && !isError && 'w-full border-l border-yellow-500/40 pl-3 py-1 text-yellow-200',
         isError && 'w-full border-l border-red-500/40 pl-3 py-1 text-red-200',
         !isUser && !isSystem && !isError && 'w-full py-1 text-foreground/80'
       )}>
+        {isAutomated && (
+          <div className="text-[10px] text-sky-400 mb-1">Automated system message — not from a human</div>
+        )}
         <div className="break-words min-w-0">
           <Markdown size="sm" highlightQuery={searchQuery}>{message.content}</Markdown>
         </div>
