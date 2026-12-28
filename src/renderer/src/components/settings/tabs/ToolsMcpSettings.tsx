@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/Button'
 import { SettingsSection } from '../SettingsSection'
 import { McpServerFormDialog } from '../forms/McpServerFormDialog'
 import { useMcpStore } from '@/stores/mcp-store'
+import { mcpServerApi } from '@/lib/ipc-client'
 import { displayMcpServerName } from '@/lib/brand'
 import type { McpServer, CreateMcpServerDTO } from '@/types'
 
@@ -91,14 +92,8 @@ export function ToolsMcpSettings() {
 
   // OAuth callbacks passed to the dialog
   const handleProbeForAuth = useCallback(async (url: string): Promise<boolean> => {
-    try {
-      const { requiresAuth } = await useMcpStore.getState().servers.length
-        ? await (await import('@/lib/ipc-client')).mcpServerApi.probeForAuth(url)
-        : { requiresAuth: false }
-      return requiresAuth
-    } catch {
-      return false
-    }
+    const { requiresAuth } = await mcpServerApi.probeForAuth(url)
+    return requiresAuth
   }, [])
 
   const handleStartOAuthFlow = useCallback(async (serverId: string) => {
