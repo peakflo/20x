@@ -5,7 +5,7 @@
  * mocked between the client and the database, so these tests prove that a
  * session gets its tools without any child process.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { execSync } from 'child_process'
 import { request } from 'node:http'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -39,6 +39,23 @@ const textOf = (result: unknown): string =>
   ((result as { content: Array<{ text: string }> }).content[0]?.text) ?? ''
 
 describe('authenticated session boundary over HTTP', () => {
+  it('never falls back to app scope if a credential expires between the final checks', async () => {
+    const port = await startTaskApiServer(db)
+    const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: 'synthetic', scope: {
+      taskId: 'synthetic', parentTaskId: 'parent', artifactTaskId: 'synthetic'
+    } })
+    const resolve = mcpSessionRegistry.resolve.bind(mcpSessionRegistry)
+    let checks = 0
+    const spy = vi.spyOn(mcpSessionRegistry, 'resolve').mockImplementation((...args) => ++checks <= 2 ? resolve(...args) : null)
+    try {
+      const response = await fetch(`${buildTaskMcpUrl(port)}?session=${credential.sessionId}`, {
+        method: 'POST', headers: { Authorization: credential.authorization, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      })
+      expect(response.status).toBe(401)
+    } finally { spy.mockRestore() }
+  })
+
   it('rejects missing, wrong, other-session and revoked tokens and changed URL scope', async () => {
     const parent = db.createTask(makeTask({ title: 'Synthetic parent' }))!
     const child = db.createTask(makeTask({ title: 'Synthetic child', parent_task_id: parent.id }))!

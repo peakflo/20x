@@ -249,6 +249,12 @@ export function getTaskApiToken(): string {
 
 const MAX_REQUEST_BYTES = 25 * 1024 * 1024
 
+function hasInternalTaskApiCredential(authorization: string | undefined): boolean {
+  const given = authorization?.startsWith('Bearer ') ? Buffer.from(authorization.slice(7)) : null
+  const expected = Buffer.from(apiToken)
+  return !!given && given.length === expected.length && timingSafeEqual(given, expected)
+}
+
 /** Returns an error message when the request must be refused, else null. */
 export function checkTaskApiRequest(req: IncomingMessage, listeningPort: number | null): string | null {
   // Browsers always send Origin on cross-origin POSTs; our own clients never do.
@@ -257,9 +263,7 @@ export function checkTaskApiRequest(req: IncomingMessage, listeningPort: number 
   const host = String(req.headers.host || '')
   if (host !== `127.0.0.1:${listeningPort}` && host !== `localhost:${listeningPort}`) return 'Invalid Host header'
   const auth = req.headers.authorization
-  const given = typeof auth === 'string' && auth.startsWith('Bearer ') ? Buffer.from(auth.slice(7)) : null
-  const expected = Buffer.from(apiToken)
-  if (given && given.length === expected.length && timingSafeEqual(given, expected)) return null
+  if (hasInternalTaskApiCredential(auth)) return null
   let url: URL
   try { url = new URL(req.url || '/', 'http://localhost') } catch { return 'Unauthorized' }
   const identity = mcpSessionRegistry.resolve(auth, url.searchParams.get('session'))
@@ -367,9 +371,15 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
           // must be served before anything below assumes a plain JSON route.
           // It replaces the per-session task-management-mcp.js child process.
           if (route === TASK_MCP_PATH) {
+            const identity = mcpSessionRegistry.resolve(req.headers.authorization, url.searchParams.get('session'))
+            if (!identity && !hasInternalTaskApiCredential(req.headers.authorization)) {
+              res.writeHead(401, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: 'Unauthorized' }))
+              return
+            }
             await handleTaskMcpRequest(req, res, url, body, (mcpRoute, params) =>
               handleRoute(db, mcpRoute, params),
-              mcpSessionRegistry.resolve(req.headers.authorization, url.searchParams.get('session'))?.scope
+              identity?.scope
             )
             return
           }
