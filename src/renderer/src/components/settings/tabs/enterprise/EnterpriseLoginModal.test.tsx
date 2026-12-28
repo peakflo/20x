@@ -59,11 +59,13 @@ function resetStore() {
 }
 
 function setStep(step: Partial<EnterpriseAuthStepState> & Pick<EnterpriseAuthStepState, 'step'>) {
+  const tenantId = step.tenantId === undefined ? 'tenant-1' : step.tenantId
   useEnterpriseStore.setState({
     authStep: {
       message: '',
       factors: [],
-      tenantId: 'tenant-1',
+      tenantId,
+      origin: tenantId === null ? 'verify' : 'select_tenant',
       source: 'login',
       ...step
     }
@@ -705,6 +707,7 @@ describe('EnterpriseLoginModal — leave guards while a step is busy', () => {
         message: '',
         factors: [{ id: 'factor-1', friendlyName: null }],
         tenantId: 'tenant-1',
+        origin: 'refresh',
         source: 'refresh'
       },
       stepPromptOpen: true
@@ -744,6 +747,7 @@ describe('EnterpriseLoginModal — recovery codes leave confirmation', () => {
         message: '',
         factors: [],
         tenantId: source === 'refresh' ? 'tenant-1' : null,
+        origin: source === 'refresh' ? 'refresh' : 'verify',
         source
       },
       stepPromptOpen: source === 'refresh',

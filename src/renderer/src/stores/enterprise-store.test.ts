@@ -7,6 +7,7 @@ vi.mock('@/lib/ipc-client', () => ({
   enterpriseApi: {
     apiRequest: vi.fn().mockResolvedValue({}),
     getSession: vi.fn().mockResolvedValue({ isAuthenticated: false }),
+    getAuthTokens: vi.fn().mockResolvedValue({ accessToken: 'a', refreshToken: 'r', tenantId: null }),
     login: vi.fn(),
     selectTenant: vi.fn(),
     logout: vi.fn(),
@@ -442,6 +443,7 @@ describe('useEnterpriseStore — in-window security steps', () => {
         message: 'Your password has expired.',
         factors: [],
         tenantId: 'tenant-1',
+        origin: 'select_tenant',
         source: 'login'
       }
     })
@@ -493,6 +495,7 @@ describe('useEnterpriseStore — in-window security steps', () => {
         message: 'Enter the code.',
         factors: [{ id: 'factor-1', friendlyName: null }],
         tenantId: 'tenant-1',
+        origin: 'select_tenant',
         source: 'login'
       }
     })
@@ -630,6 +633,7 @@ describe('useEnterpriseStore — in-window security steps', () => {
         message: 'Your password has expired.',
         factors: [],
         tenantId: 'tenant-1',
+        origin: 'select_tenant',
         source: 'login'
       }
     })
@@ -717,6 +721,7 @@ describe('useEnterpriseStore — in-window security steps', () => {
         message: 'Enter the code.',
         factors: [{ id: 'factor-1', friendlyName: null }],
         tenantId: 'tenant-1',
+        origin: 'select_tenant',
         source: 'login'
       }
     })
@@ -742,6 +747,7 @@ describe('useEnterpriseStore — in-window security steps', () => {
         message: 'Enter the code.',
         factors: [{ id: 'factor-1', friendlyName: null }],
         tenantId: 'tenant-1',
+        origin: 'select_tenant',
         source: 'login'
       }
     })
@@ -1051,4 +1057,88 @@ describe('useEnterpriseStore — in-window security steps', () => {
     expect(api.selectTenant).toHaveBeenCalledTimes(2)
     expect(api.verifySignIn).not.toHaveBeenCalled()
   })
+
+  it('records where each auth step came from (verify, tenant selection, or refresh)', async () => {
+    api.login.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code.',
+      factors: [{ id: 'factor-1', friendlyName: null }]
+    })
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+    expect(useEnterpriseStore.getState().authStep).toMatchObject({
+      origin: 'verify',
+      tenantId: null,
+      source: 'login'
+    })
+
+    mockSingleCompanyLogin()
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'password_change',
+      message: 'Your password has expired.'
+    })
+    await useEnterpriseStore.getState().login('user@peakflo.co', 'password')
+    expect(useEnterpriseStore.getState().authStep).toMatchObject({
+      origin: 'select_tenant',
+      tenantId: 'tenant-1',
+      source: 'login'
+    })
+
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' },
+      authStep: null,
+      authUnavailable: null,
+      stepPromptOpen: false
+    })
+    await useEnterpriseStore.getState().handleStepRequired({
+      status: 'step_required',
+      step: 'password_change',
+      message: 'Your password has expired.'
+    })
+    expect(useEnterpriseStore.getState().authStep).toMatchObject({
+      origin: 'refresh',
+      tenantId: 'tenant-1',
+      source: 'refresh'
+    })
+  })
+
+  it('refresh step without a loaded company takes the stored tenant id from main and continues with it', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      currentTenant: null
+    })
+    api.getAuthTokens.mockResolvedValueOnce({
+      accessToken: 'a',
+      refreshToken: 'r',
+      tenantId: 'tenant-stored'
+    })
+    await useEnterpriseStore.getState().handleStepRequired({
+      status: 'step_required',
+      step: 'password_change',
+      message: 'Your password has expired.'
+    })
+    expect(useEnterpriseStore.getState().authStep).toMatchObject({
+      origin: 'refresh',
+      tenantId: 'tenant-stored',
+      source: 'refresh'
+    })
+
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'changed',
+      revoked: true
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-stored', name: 'Stored Co' }
+    })
+    await useEnterpriseStore.getState().changePassword('old-password', 'new-password-123')
+    expect(api.selectTenant).toHaveBeenCalledWith('tenant-stored')
+    expect(api.verifySignIn).not.toHaveBeenCalled()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+
 })

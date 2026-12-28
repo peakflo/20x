@@ -37,6 +37,8 @@ export interface EnterpriseSyncStats {
 }
 
 export type EnterpriseAuthStepSource = 'login' | 'refresh'
+/** Which endpoint asked for the step; decides how continuing must re-check the session. */
+export type EnterpriseAuthStepOrigin = 'verify' | 'select_tenant' | 'refresh'
 
 /**
  * Renderer-side description of a required sign-in step. Contains no codes,
@@ -49,6 +51,7 @@ export interface EnterpriseAuthStepState {
   factors: EnterpriseMfaFactor[]
   passwordExpiredAt?: string
   tenantId: string | null
+  origin: EnterpriseAuthStepOrigin
   source: EnterpriseAuthStepSource
   /** Set after a recovery code: the server accepted its security email. */
   recoveryEmailSent?: boolean
@@ -119,11 +122,12 @@ interface EnterpriseState {
   continueAfterStep: () => Promise<void>
   cancelAuthStep: () => Promise<void>
   closeStepPrompt: () => Promise<void>
-  handleStepRequired: (event: EnterpriseRefusal) => void
+  handleStepRequired: (event: EnterpriseRefusal) => Promise<void>
 }
 
 function authStepFromRefusal(
   refusal: EnterpriseStepRequired,
+  origin: EnterpriseAuthStepOrigin,
   tenantId: string | null,
   source: EnterpriseAuthStepSource
 ): EnterpriseAuthStepState {
@@ -134,6 +138,7 @@ function authStepFromRefusal(
       ...(refusal.reason ? { reason: refusal.reason } : {}),
       factors: refusal.factors ?? [],
       tenantId,
+      origin,
       source
     }
   }
@@ -144,6 +149,7 @@ function authStepFromRefusal(
       ...(refusal.reason ? { reason: refusal.reason } : {}),
       factors: [],
       tenantId,
+      origin,
       source
     }
   }
@@ -153,6 +159,7 @@ function authStepFromRefusal(
     ...(refusal.passwordExpiredAt ? { passwordExpiredAt: refusal.passwordExpiredAt } : {}),
     factors: [],
     tenantId,
+    origin,
     source
   }
 }
@@ -206,6 +213,23 @@ async function resetRefreshPromptFlag(): Promise<void> {
   }
 }
 
+// A refresh refusal can arrive before the renderer has loaded the company.
+// The tenant id still lives in the main process; ask it instead of guessing.
+async function resolveStoredTenantId(): Promise<string | null> {
+  try {
+    const tokens = await enterpriseApi.getAuthTokens()
+    if (tokens?.tenantId) return tokens.tenantId
+  } catch {
+    // Fall through to the session lookup
+  }
+  try {
+    const session = await enterpriseApi.getSession()
+    return session?.currentTenant?.id ?? null
+  } catch {
+    return null
+  }
+}
+
 export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   // Apply a /verify-sourced sign-in result: either companies (show the list or
   // auto-select a single company) or a refusal step/503 that keeps the pending
@@ -224,7 +248,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
           availableTenants: null,
           isAuthenticated: false,
           error: null,
-          authStep: authStepFromRefusal(result, null, 'login'),
+          authStep: authStepFromRefusal(result, 'verify', null, 'login'),
           authUnavailable: null,
           stepPromptOpen: false,
           recoveryCodes: null,
@@ -340,7 +364,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
         set({
           isLoading: false,
           error: null,
-          authStep: authStepFromRefusal(result, tenantId, 'login'),
+          authStep: authStepFromRefusal(result, 'select_tenant', tenantId, 'login'),
           recoveryCodes: null,
           recoveryCodesSaved: false,
           authStepSubmitting: false
@@ -533,8 +557,11 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
     const state = get()
     const step = state.authStep
     if (!step) return
-    const verifySourced = step.tenantId === null
-    const tenantId = step.tenantId ?? state.currentTenant?.id ?? null
+    const verifySourced = step.origin === 'verify'
+    let tenantId = step.tenantId ?? state.currentTenant?.id ?? null
+    if (!verifySourced && !tenantId && step.origin === 'refresh') {
+      tenantId = await resolveStoredTenantId()
+    }
     if (!verifySourced && !tenantId) {
       set({ isLoading: false, error: 'No organization selected. Please try again.' })
       return
@@ -553,7 +580,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
             recoveryCodesSaved: false,
             authStepSubmitting: false,
             authUnavailable: null,
-            authStep: authStepFromRefusal(result, verifySourced ? null : tenantId, step.source)
+            authStep: authStepFromRefusal(result, verifySourced ? 'verify' : 'select_tenant', verifySourced ? null : tenantId, step.source)
           })
           return
         }
@@ -700,13 +727,21 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
     set({ stepPromptOpen: false })
   },
 
-  handleStepRequired: (event) => {
+  handleStepRequired: async (event) => {
     if (event.status !== 'step_required') return
     const state = get()
     // Prompt once while a step dialog/login step is already open.
     if (state.authStep || state.stepPromptOpen) return
+    let tenantId = state.currentTenant?.id ?? null
+    if (!tenantId) {
+      tenantId = await resolveStoredTenantId()
+      const latest = get()
+      // The user may have signed out or opened another step while we looked
+      // the tenant up; do not resurrect a stale prompt.
+      if (latest.authStep || latest.stepPromptOpen || !latest.isAuthenticated) return
+    }
     set({
-      authStep: authStepFromRefusal(event, state.currentTenant?.id ?? null, 'refresh'),
+      authStep: authStepFromRefusal(event, 'refresh', tenantId, 'refresh'),
       stepPromptOpen: true,
       recoveryCodes: null,
       recoveryCodesSaved: false,
