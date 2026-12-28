@@ -198,6 +198,11 @@ function isSecurityErrorCode(code: string | null): boolean {
   return code !== null && SECURITY_ERROR_CODES.has(code.toUpperCase())
 }
 
+interface SessionOperation {
+  /** Session generation this operation is allowed to act on. */
+  generation: number
+}
+
 // ── Enterprise Auth Manager ────────────────────────────────────────
 
 export class EnterpriseAuth {
@@ -213,6 +218,14 @@ export class EnterpriseAuth {
   // Mutex: in-flight refresh promise to prevent concurrent refresh races
   private refreshInFlight: Promise<EnterpriseRefreshOutcome> | null = null
 
+  // One lock guards every read/replace of the Supabase session. A sign-in step
+  // and a background refresh cannot rotate tokens under each other. Logout
+  // deliberately bypasses the lock and invalidates late answers via generation.
+  private sessionGeneration = 0
+  private sessionLocked = false
+  private sessionLockWaiters: Array<{ resolve: () => void; timer: ReturnType<typeof setTimeout> }> = []
+  private sessionLockTimeoutMs = 20_000
+
   // Dedup: only notify user once per app run when session expires involuntarily
   private notifiedSessionExpired = false
 
@@ -227,9 +240,16 @@ export class EnterpriseAuth {
   private refreshPromptActive = false
   private onStepRequired?: (event: EnterpriseRefusal) => boolean | void
 
-  constructor(db: DatabaseManager, onStepRequired?: (event: EnterpriseRefusal) => boolean | void) {
+  constructor(
+    db: DatabaseManager,
+    onStepRequired?: (event: EnterpriseRefusal) => boolean | void,
+    options?: { sessionLockTimeoutMs?: number }
+  ) {
     this.db = db
     this.onStepRequired = onStepRequired
+    if (options?.sessionLockTimeoutMs !== undefined) {
+      this.sessionLockTimeoutMs = options.sessionLockTimeoutMs
+    }
     const savedBrand = db.getSetting(KEYS.BRAND_SPACES)
     setSelectedCompanyBrand(savedBrand === 'true' ? true : savedBrand === 'false' ? false : null)
 
@@ -267,46 +287,104 @@ export class EnterpriseAuth {
     return this.getValidJwt()
   }
 
+  private tryAcquireSessionLock(): (() => void) | null {
+    if (this.sessionLocked) return null
+    this.sessionLocked = true
+    return this.makeSessionLockRelease()
+  }
+
+  private makeSessionLockRelease(): () => void {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = this.sessionLockWaiters.shift()
+      if (next) {
+        next.resolve()
+      } else {
+        this.sessionLocked = false
+      }
+    }
+  }
+
+  private async acquireSessionLock(): Promise<() => void> {
+    const immediate = this.tryAcquireSessionLock()
+    if (immediate) return immediate
+    return new Promise<() => void>((resolve, reject) => {
+      const waiter = {
+        resolve: () => {
+          clearTimeout(waiter.timer)
+          resolve(this.makeSessionLockRelease())
+        },
+        timer: undefined as unknown as ReturnType<typeof setTimeout>
+      }
+      waiter.timer = setTimeout(() => {
+        const index = this.sessionLockWaiters.indexOf(waiter)
+        if (index >= 0) this.sessionLockWaiters.splice(index, 1)
+        reject(new Error('Another sign-in request is still running — please try again.'))
+      }, this.sessionLockTimeoutMs)
+      this.sessionLockWaiters.push(waiter)
+    })
+  }
+
+  private async runSessionLocked<T>(fn: (op: SessionOperation) => Promise<T>): Promise<T> {
+    const release = this.tryAcquireSessionLock() ?? await this.acquireSessionLock()
+    const op: SessionOperation = { generation: this.sessionGeneration }
+    try {
+      return await fn(op)
+    } finally {
+      release()
+    }
+  }
+
   // ── Login with raw Supabase tokens (from browser signup/login callback) ───
 
   async loginWithTokens(accessToken: string, refreshToken: string): Promise<EnterpriseLoginOutcome> {
-    // Set the session in Supabase client so it can be used for refresh later
-    const { data, error } = await this.supabase.auth.setSession({
-      access_token: accessToken,
-      refresh_token: refreshToken
+    // A new login invalidates any in-flight refresh's late answer.
+    this.sessionGeneration += 1
+    return this.runSessionLocked(async (op) => {
+      // Set the session in Supabase client so it can be used for refresh later
+      const { data, error } = await this.supabase.auth.setSession({
+        access_token: accessToken,
+        refresh_token: refreshToken
+      })
+
+      if (error) {
+        throw new Error(error.message)
+      }
+
+      if (!data.session || !data.user) {
+        throw new Error('Authentication failed — invalid tokens')
+      }
+
+      // Store Supabase tokens (encrypted)
+      this.storeSupabaseSession(data.session)
+      op.generation = this.sessionGeneration
+
+      // Store basic user info
+      this.db.setSetting(KEYS.USER_EMAIL, data.user.email || '')
+      this.db.setSetting(KEYS.USER_ID, data.user.id)
+
+      // Sign-in is not complete until a tenant is selected; hide it from
+      // getSession() if the app closes or restarts before then.
+      this.signInInProgress = true
+      this.markPendingSignIn({ stage: 'tenant_selection' })
+
+      // Verify the new session. New servers can require 2FA/setup/retry here;
+      // old servers return companies directly and ask for 2FA at select-tenant.
+      const outcome = await this.verifySignInAccessToken(
+        data.session.access_token,
+        data.user.id,
+        data.user.email || ''
+      )
+      if (op.generation !== this.sessionGeneration) {
+        throw new Error('Session expired — please sign in again')
+      }
+      if ('status' in outcome) {
+        this.markPendingSignIn(this.pendingStateFromRefusal(outcome))
+      }
+      return outcome
     })
-
-    if (error) {
-      throw new Error(error.message)
-    }
-
-    if (!data.session || !data.user) {
-      throw new Error('Authentication failed — invalid tokens')
-    }
-
-    // Store Supabase tokens (encrypted)
-    this.storeSupabaseSession(data.session)
-
-    // Store basic user info
-    this.db.setSetting(KEYS.USER_EMAIL, data.user.email || '')
-    this.db.setSetting(KEYS.USER_ID, data.user.id)
-
-    // Sign-in is not complete until a tenant is selected; hide it from
-    // getSession() if the app closes or restarts before then.
-    this.signInInProgress = true
-    this.markPendingSignIn({ stage: 'tenant_selection' })
-
-    // Verify the new session. New servers can require 2FA/setup/retry here;
-    // old servers return companies directly and ask for 2FA at select-tenant.
-    const outcome = await this.verifySignInAccessToken(
-      data.session.access_token,
-      data.user.id,
-      data.user.email || ''
-    )
-    if ('status' in outcome) {
-      this.markPendingSignIn(this.pendingStateFromRefusal(outcome))
-    }
-    return outcome
   }
 
   // ── Login (email/password via Supabase) ───────────────────────────
@@ -316,43 +394,51 @@ export class EnterpriseAuth {
       throw new Error('Email and password are required')
     }
 
-    // Sign in with Supabase
-    const { data, error } = await this.supabase.auth.signInWithPassword({
-      email,
-      password
+    // A new login invalidates any in-flight refresh's late answer.
+    this.sessionGeneration += 1
+    return this.runSessionLocked(async (op) => {
+      // Sign in with Supabase
+      const { data, error } = await this.supabase.auth.signInWithPassword({
+        email,
+        password
+      })
+
+      if (error) {
+        throw new Error(error.message)
+      }
+
+      if (!data.session || !data.user) {
+        throw new Error('Authentication failed — no session returned')
+      }
+
+      // Store Supabase tokens (encrypted)
+      this.storeSupabaseSession(data.session)
+      op.generation = this.sessionGeneration
+
+      // Store basic user info
+      this.db.setSetting(KEYS.USER_EMAIL, data.user.email || email)
+      this.db.setSetting(KEYS.USER_ID, data.user.id)
+
+      // Sign-in is not complete until a tenant is selected; hide it from
+      // getSession() if the app closes or restarts before then.
+      this.signInInProgress = true
+      this.markPendingSignIn({ stage: 'tenant_selection' })
+
+      // Verify the new session. New servers can require 2FA/setup/retry here;
+      // old servers return companies directly and ask for 2FA at select-tenant.
+      const outcome = await this.verifySignInAccessToken(
+        data.session.access_token,
+        data.user.id,
+        data.user.email || email
+      )
+      if (op.generation !== this.sessionGeneration) {
+        throw new Error('Session expired — please sign in again')
+      }
+      if ('status' in outcome) {
+        this.markPendingSignIn(this.pendingStateFromRefusal(outcome))
+      }
+      return outcome
     })
-
-    if (error) {
-      throw new Error(error.message)
-    }
-
-    if (!data.session || !data.user) {
-      throw new Error('Authentication failed — no session returned')
-    }
-
-    // Store Supabase tokens (encrypted)
-    this.storeSupabaseSession(data.session)
-
-    // Store basic user info
-    this.db.setSetting(KEYS.USER_EMAIL, data.user.email || email)
-    this.db.setSetting(KEYS.USER_ID, data.user.id)
-
-    // Sign-in is not complete until a tenant is selected; hide it from
-    // getSession() if the app closes or restarts before then.
-    this.signInInProgress = true
-    this.markPendingSignIn({ stage: 'tenant_selection' })
-
-    // Verify the new session. New servers can require 2FA/setup/retry here;
-    // old servers return companies directly and ask for 2FA at select-tenant.
-    const outcome = await this.verifySignInAccessToken(
-      data.session.access_token,
-      data.user.id,
-      data.user.email || email
-    )
-    if ('status' in outcome) {
-      this.markPendingSignIn(this.pendingStateFromRefusal(outcome))
-    }
-    return outcome
   }
 
   // ── Re-verify the sign-in session after a /verify-sourced step ────
@@ -364,22 +450,27 @@ export class EnterpriseAuth {
    * second code is not requested at tenant selection.
    */
   async verifySignInSession(): Promise<EnterpriseLoginOutcome> {
-    const accessToken = this.getStoredSupabaseAccessToken()
-    if (!accessToken) {
-      throw new Error('Not authenticated — please sign in first')
-    }
-    const userId = this.db.getSetting(KEYS.USER_ID) || ''
-    const email = this.db.getSetting(KEYS.USER_EMAIL) || ''
-    const outcome = await this.verifySignInAccessToken(accessToken, userId, email)
-    if ('status' in outcome) {
+    return this.runSessionLocked(async (op) => {
+      const accessToken = this.getStoredSupabaseAccessToken()
+      if (!accessToken) {
+        throw new Error('Not authenticated — please sign in first')
+      }
+      const userId = this.db.getSetting(KEYS.USER_ID) || ''
+      const email = this.db.getSetting(KEYS.USER_EMAIL) || ''
+      const outcome = await this.verifySignInAccessToken(accessToken, userId, email)
+      if (op.generation !== this.sessionGeneration) {
+        throw new Error('Session expired — please sign in again')
+      }
+      if ('status' in outcome) {
+        this.signInInProgress = true
+        this.markPendingSignIn(this.pendingStateFromRefusal(outcome))
+        return outcome
+      }
+      // Keep the fresh sign-in pending until an organization is selected.
       this.signInInProgress = true
-      this.markPendingSignIn(this.pendingStateFromRefusal(outcome))
+      this.markPendingSignIn({ stage: 'tenant_selection' })
       return outcome
-    }
-    // Keep the fresh sign-in pending until an organization is selected.
-    this.signInInProgress = true
-    this.markPendingSignIn({ stage: 'tenant_selection' })
-    return outcome
+    })
   }
 
   // ── Select Tenant ────────────────────────────────────────────────
@@ -391,90 +482,107 @@ export class EnterpriseAuth {
 
     this.logAuthEvent('auth_select_tenant_start', { tenantId })
 
-    // Prefer the stored Supabase access token. If it's missing (e.g. it was
-    // rotated/expired since login), attempt to restore it from the refresh
-    // token before giving up — this prevents the spurious
-    // "Not authenticated — please sign in first" error when the user actually
-    // still holds a valid refresh token.
-    let accessToken = this.getStoredSupabaseAccessToken()
-    if (!accessToken) {
-      accessToken = await this.tryRefreshSupabaseAccessToken()
-    }
-    if (!accessToken) {
-      this.logAuthEvent('auth_select_tenant_not_authenticated')
-      throw new Error('Not authenticated — please sign in first')
-    }
+    const selected = await this.runSessionLocked(async (op) => {
+      // Prefer the stored Supabase access token. If it's missing (e.g. it was
+      // rotated/expired since login), attempt to restore it from the refresh
+      // token before giving up — this prevents the spurious
+      // "Not authenticated — please sign in first" error when the user actually
+      // still holds a valid refresh token.
+      let accessToken = this.getStoredSupabaseAccessToken()
+      if (!accessToken) {
+        accessToken = await this.tryRefreshSupabaseAccessToken(op)
+      }
+      if (!accessToken) {
+        this.logAuthEvent('auth_select_tenant_not_authenticated')
+        throw new Error('Not authenticated — please sign in first')
+      }
 
-    const doSelect = (token: string): Promise<Response> =>
-      fetch(`${this.apiUrl}/api/20x/auth/select-tenant`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ tenantId })
+      const doSelect = (token: string): Promise<Response> =>
+        fetch(`${this.apiUrl}/api/20x/auth/select-tenant`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({ tenantId })
+        })
+
+      let response = await doSelect(accessToken)
+      let responseBody: Record<string, unknown> | null = null
+
+      // The stored access token may have expired between login and selection.
+      // Refresh the Supabase session once and retry before surfacing an error.
+      // Exception: 401 MFA_REQUIRED is a sign-in-policy refusal, not an expired
+      // token — refreshing/retrying would be wrong and must never clear the session.
+      if (response.status === 401) {
+        responseBody = await this.readJsonBody(response)
+        const refusal = this.parseRefusal(response.status, responseBody, response.headers)
+        if (refusal) {
+          if (op.generation !== this.sessionGeneration) {
+            throw new Error('Session expired — please sign in again')
+          }
+          this.logAuthEvent('auth_select_tenant_step_required', this.describeRefusal(refusal))
+          this.persistPendingRefusal(refusal)
+          return refusal
+        }
+
+        this.logAuthEvent('auth_select_tenant_access_token_expired')
+        const refreshed = await this.tryRefreshSupabaseAccessToken(op)
+        if (refreshed) {
+          accessToken = refreshed
+          response = await doSelect(accessToken)
+          responseBody = null
+        }
+      }
+
+      if (!response.ok) {
+        responseBody ??= await this.readJsonBody(response)
+        this.logAuthEvent('auth_select_tenant_failed', {
+          status: response.status,
+          message: responseBody.message ?? null,
+          code: responseBody.code ?? null
+        })
+
+        const refusal = this.parseRefusal(response.status, responseBody, response.headers)
+        if (refusal) {
+          if (op.generation !== this.sessionGeneration) {
+            throw new Error('Session expired — please sign in again')
+          }
+          this.logAuthEvent('auth_select_tenant_step_required', this.describeRefusal(refusal))
+          this.persistPendingRefusal(refusal)
+          return refusal
+        }
+
+        throw new Error(this.bodyMessage(responseBody) || `Failed to select tenant (${response.status})`)
+      }
+
+      const result = await response.json()
+      if (op.generation !== this.sessionGeneration) {
+        throw new Error('Session expired — please sign in again')
+      }
+
+      // Store JWT (encrypted) and tenant info
+      this.storeJwt(result.token, result.expiresIn)
+      this.db.setSetting(KEYS.TENANT_ID, result.tenant.id)
+      this.db.setSetting(KEYS.TENANT_NAME, result.tenant.name)
+      this.saveCompanyBrand(result.tenant.brandSpaces, true)
+      this.logAuthEvent('auth_select_tenant_success', {
+        tenantId: result.tenant.id,
+        tenantName: result.tenant.name
       })
 
-    let response = await doSelect(accessToken)
-    let responseBody: Record<string, unknown> | null = null
+      // Sign-in / step flow is complete. Clear the unfinished-sign-in marker and
+      // allow future background refreshes to prompt again if a new refusal occurs.
+      this.signInInProgress = false
+      this.refreshPromptActive = false
+      this.db.deleteSetting(KEYS.PENDING_SIGN_IN)
 
-    // The stored access token may have expired between login and selection.
-    // Refresh the Supabase session once and retry before surfacing an error.
-    // Exception: 401 MFA_REQUIRED is a sign-in-policy refusal, not an expired
-    // token — refreshing/retrying would be wrong and must never clear the session.
-    if (response.status === 401) {
-      responseBody = await this.readJsonBody(response)
-      const refusal = this.parseRefusal(response.status, responseBody, response.headers)
-      if (refusal) {
-        this.logAuthEvent('auth_select_tenant_step_required', this.describeRefusal(refusal))
-        this.persistPendingRefusal(refusal)
-        return refusal
-      }
-
-      this.logAuthEvent('auth_select_tenant_access_token_expired')
-      const refreshed = await this.tryRefreshSupabaseAccessToken()
-      if (refreshed) {
-        accessToken = refreshed
-        response = await doSelect(accessToken)
-        responseBody = null
-      }
-    }
-
-    if (!response.ok) {
-      responseBody ??= await this.readJsonBody(response)
-      this.logAuthEvent('auth_select_tenant_failed', {
-        status: response.status,
-        message: responseBody.message ?? null,
-        code: responseBody.code ?? null
-      })
-
-      const refusal = this.parseRefusal(response.status, responseBody, response.headers)
-      if (refusal) {
-        this.logAuthEvent('auth_select_tenant_step_required', this.describeRefusal(refusal))
-        this.persistPendingRefusal(refusal)
-        return refusal
-      }
-
-      throw new Error(this.bodyMessage(responseBody) || `Failed to select tenant (${response.status})`)
-    }
-
-    const result = await response.json()
-
-    // Store JWT (encrypted) and tenant info
-    this.storeJwt(result.token, result.expiresIn)
-    this.db.setSetting(KEYS.TENANT_ID, result.tenant.id)
-    this.db.setSetting(KEYS.TENANT_NAME, result.tenant.name)
-    this.saveCompanyBrand(result.tenant.brandSpaces, true)
-    this.logAuthEvent('auth_select_tenant_success', {
-      tenantId: result.tenant.id,
-      tenantName: result.tenant.name
+      return { token: result.token as string, tenant: result.tenant as { id: string; name: string; brandSpaces?: boolean } }
     })
 
-    // Sign-in / step flow is complete. Clear the unfinished-sign-in marker and
-    // allow future background refreshes to prompt again if a new refusal occurs.
-    this.signInInProgress = false
-    this.refreshPromptActive = false
-    this.db.deleteSetting(KEYS.PENDING_SIGN_IN)
+    if ('status' in selected) {
+      return selected
+    }
 
     const warnings: string[] = []
     try {
@@ -488,8 +596,8 @@ export class EnterpriseAuth {
 
     return {
       status: 'ok',
-      token: result.token,
-      tenant: result.tenant,
+      token: selected.token,
+      tenant: selected.tenant,
       ...(warnings.length > 0 ? { warnings } : {})
     }
   }
@@ -499,15 +607,16 @@ export class EnterpriseAuth {
   async logout(): Promise<void> {
     this.logAuthEvent('auth_logout_manual')
 
+    // Clear local state immediately and invalidate every in-flight operation.
+    // Logout must never wait for a slow verify/refresh request to finish.
+    this.clearStoredData()
+
     // Sign out from Supabase (best-effort — token may already be invalid)
     try {
       await this.supabase.auth.signOut()
     } catch {
-      // Ignore — we clear local state regardless
+      // Ignore — local state is already cleared
     }
-
-    // Clear all stored enterprise data
-    this.clearStoredData()
   }
 
   // ── Get Session ──────────────────────────────────────────────────
@@ -607,10 +716,26 @@ export class EnterpriseAuth {
       throw new Error('Sign-in in progress — please finish signing in first')
     }
 
-    // First refresh the Supabase session. This clears stored data ONLY when
-    // the refresh token is definitively invalid — transient network/5xx
-    // failures throw without wiping the session so the user stays signed in.
-    const accessToken = await this.refreshSupabaseSession()
+    // Hold the session lock only for the Supabase refresh + token store. The
+    // /auth/refresh call below can overlap a step that upgrades the session to
+    // aal2; generation checks make sure its late answer is ignored.
+    let release = this.tryAcquireSessionLock()
+    if (!release) release = await this.acquireSessionLock()
+    const op: SessionOperation = { generation: this.sessionGeneration }
+    let accessToken: string
+    let tokenGeneration: number
+    try {
+      if (this.isSignInPending()) {
+        throw new Error('Sign-in in progress — please finish signing in first')
+      }
+      // First refresh the Supabase session. This clears stored data ONLY when
+      // the refresh token is definitively invalid — transient network/5xx
+      // failures throw without wiping the session so the user stays signed in.
+      accessToken = await this.refreshSupabaseSession(op)
+      tokenGeneration = this.sessionGeneration
+    } finally {
+      release()
+    }
 
     // Now refresh the pf-workflo JWT
     const tenantId = this.db.getSetting(KEYS.TENANT_ID)
@@ -628,6 +753,12 @@ export class EnterpriseAuth {
     })
 
     if (!response.ok) {
+      if (this.sessionGeneration !== tokenGeneration) {
+        this.logAuthEvent('auth_refresh_stale_refusal_ignored', {
+          status: response.status
+        })
+        throw new Error('Session changed while refreshing — please retry')
+      }
       const body = await this.readJsonBody(response)
       const refusal = this.parseRefusal(response.status, body, response.headers)
       if (refusal) {
@@ -654,6 +785,10 @@ export class EnterpriseAuth {
     }
 
     const result = await response.json()
+    if (this.sessionGeneration !== tokenGeneration) {
+      this.logAuthEvent('auth_refresh_stale_success_ignored')
+      throw new Error('Session changed while refreshing — please retry')
+    }
     this.storeJwt(result.token, result.expiresIn)
     this.saveCompanyBrand(result.brandSpaces)
 
@@ -671,150 +806,202 @@ export class EnterpriseAuth {
   // or persisted here.
 
   async verifyMfaCode(code: string, factorId?: string): Promise<EnterpriseMfaVerifyResult> {
-    this.logAuthEvent('auth_mfa_verify_start', { hasFactorId: !!factorId })
-    const response = await this.postSecurity('/api/auth/mfa/verify', {
-      code,
-      ...(factorId ? { factorId } : {})
-    })
-    if (!response.ok) {
-      this.logAuthEvent('auth_mfa_verify_failed', { code: response.error.code })
-      return response.error
-    }
-
-    const session = this.asRecord(response.body.session)
-    const accessToken = asNonEmptyString(session?.accessToken)
-    const refreshToken = asNonEmptyString(session?.refreshToken)
-    if (!accessToken) {
-      this.logAuthEvent('auth_mfa_verify_missing_session')
-      return {
-        status: 'error',
-        code: null,
-        message: 'Authentication failed — no session returned'
+    return this.runSessionLocked(async (op) => {
+      this.logAuthEvent('auth_mfa_verify_start', { hasFactorId: !!factorId })
+      const response = await this.postSecurity(op, '/api/auth/mfa/verify', {
+        code,
+        ...(factorId ? { factorId } : {})
+      })
+      if (op.generation !== this.sessionGeneration) {
+        this.logAuthEvent('auth_mfa_verify_stale_answer_ignored')
+        return {
+          status: 'error',
+          code: null,
+          message: 'Session expired — please sign in again'
+        }
       }
-    }
+      if (!response.ok) {
+        this.logAuthEvent('auth_mfa_verify_failed', { code: response.error.code })
+        return response.error
+      }
 
-    this.storeSupabaseTokens(accessToken, refreshToken)
-    this.logAuthEvent('auth_mfa_verify_success')
-    return { status: 'ok' }
+      const session = this.asRecord(response.body.session)
+      const accessToken = asNonEmptyString(session?.accessToken)
+      const refreshToken = asNonEmptyString(session?.refreshToken)
+      if (!accessToken) {
+        this.logAuthEvent('auth_mfa_verify_missing_session')
+        return {
+          status: 'error',
+          code: null,
+          message: 'Authentication failed — no session returned'
+        }
+      }
+
+      this.storeSupabaseTokens(accessToken, refreshToken)
+      this.logAuthEvent('auth_mfa_verify_success')
+      return { status: 'ok' }
+    })
   }
 
   async verifyRecoveryCode(code: string): Promise<EnterpriseRecoveryResult> {
-    this.logAuthEvent('auth_mfa_recovery_start')
-    const response = await this.postSecurity('/api/auth/mfa/recovery', { code })
-    if (!response.ok) {
-      this.logAuthEvent('auth_mfa_recovery_failed', { code: response.error.code })
-      return response.error
-    }
+    return this.runSessionLocked(async (op) => {
+      this.logAuthEvent('auth_mfa_recovery_start')
+      const response = await this.postSecurity(op, '/api/auth/mfa/recovery', { code })
+      if (op.generation !== this.sessionGeneration) {
+        this.logAuthEvent('auth_mfa_recovery_stale_answer_ignored')
+        return {
+          status: 'error',
+          code: null,
+          message: 'Session expired — please sign in again'
+        }
+      }
+      if (!response.ok) {
+        this.logAuthEvent('auth_mfa_recovery_failed', { code: response.error.code })
+        return response.error
+      }
 
-    const success: EnterpriseRecoverySuccess = {
-      recoveryCodesRemaining: asNumber(response.body.recoveryCodesRemaining) ?? 0
-    }
-    const factorsDeleted = asNumber(response.body.factorsDeleted)
-    if (factorsDeleted !== null) success.factorsDeleted = factorsDeleted
-    if (typeof response.body.grantsRevoked === 'boolean') {
-      success.grantsRevoked = response.body.grantsRevoked
-    }
-    if (typeof response.body.emailSent === 'boolean') {
-      success.emailSent = response.body.emailSent
-    }
+      const success: EnterpriseRecoverySuccess = {
+        recoveryCodesRemaining: asNumber(response.body.recoveryCodesRemaining) ?? 0
+      }
+      const factorsDeleted = asNumber(response.body.factorsDeleted)
+      if (factorsDeleted !== null) success.factorsDeleted = factorsDeleted
+      if (typeof response.body.grantsRevoked === 'boolean') {
+        success.grantsRevoked = response.body.grantsRevoked
+      }
+      if (typeof response.body.emailSent === 'boolean') {
+        success.emailSent = response.body.emailSent
+      }
 
-    this.logAuthEvent('auth_mfa_recovery_success', {
-      recoveryCodesRemaining: success.recoveryCodesRemaining,
-      factorsDeleted: success.factorsDeleted ?? 0,
-      grantsRevoked: success.grantsRevoked ?? false,
-      emailSent: success.emailSent ?? false
+      this.logAuthEvent('auth_mfa_recovery_success', {
+        recoveryCodesRemaining: success.recoveryCodesRemaining,
+        factorsDeleted: success.factorsDeleted ?? 0,
+        grantsRevoked: success.grantsRevoked ?? false,
+        emailSent: success.emailSent ?? false
+      })
+      return { status: 'ok', ...success }
     })
-    return { status: 'ok', ...success }
   }
 
   async enrollMfa(friendlyName?: string): Promise<EnterpriseEnrollResult> {
-    this.logAuthEvent('auth_mfa_enroll_start')
-    const response = await this.postSecurity(
-      '/api/auth/mfa/enroll',
-      friendlyName ? { friendlyName } : {}
-    )
-    if (!response.ok) {
-      this.logAuthEvent('auth_mfa_enroll_failed', { code: response.error.code })
-      return response.error
-    }
-
-    const factorId = asNonEmptyString(response.body.factorId)
-    const qrCode = asNonEmptyString(response.body.qrCode)
-    const secret = asNonEmptyString(response.body.secret)
-    const uri = asNonEmptyString(response.body.uri)
-    if (!factorId || !qrCode || !secret || !uri) {
-      this.logAuthEvent('auth_mfa_enroll_incomplete')
-      return {
-        status: 'error',
-        code: null,
-        message: 'Could not start authenticator setup — incomplete data returned'
+    return this.runSessionLocked(async (op) => {
+      this.logAuthEvent('auth_mfa_enroll_start')
+      const response = await this.postSecurity(
+        op,
+        '/api/auth/mfa/enroll',
+        friendlyName ? { friendlyName } : {}
+      )
+      if (op.generation !== this.sessionGeneration) {
+        this.logAuthEvent('auth_mfa_enroll_stale_answer_ignored')
+        return {
+          status: 'error',
+          code: null,
+          message: 'Session expired — please sign in again'
+        }
       }
-    }
+      if (!response.ok) {
+        this.logAuthEvent('auth_mfa_enroll_failed', { code: response.error.code })
+        return response.error
+      }
 
-    const enrollment: EnterpriseMfaEnrollment = { factorId, qrCode, secret, uri }
-    this.logAuthEvent('auth_mfa_enroll_success', { factorId, hasQrCode: true })
-    return { status: 'ok', ...enrollment }
+      const factorId = asNonEmptyString(response.body.factorId)
+      const qrCode = asNonEmptyString(response.body.qrCode)
+      const secret = asNonEmptyString(response.body.secret)
+      const uri = asNonEmptyString(response.body.uri)
+      if (!factorId || !qrCode || !secret || !uri) {
+        this.logAuthEvent('auth_mfa_enroll_incomplete')
+        return {
+          status: 'error',
+          code: null,
+          message: 'Could not start authenticator setup — incomplete data returned'
+        }
+      }
+
+      const enrollment: EnterpriseMfaEnrollment = { factorId, qrCode, secret, uri }
+      this.logAuthEvent('auth_mfa_enroll_success', { factorId, hasQrCode: true })
+      return { status: 'ok', ...enrollment }
+    })
   }
 
   async verifyMfaEnrollment(factorId: string, code: string): Promise<EnterpriseEnrollVerifyResult> {
-    this.logAuthEvent('auth_mfa_enroll_verify_start', { factorId })
-    const response = await this.postSecurity('/api/auth/mfa/enroll/verify', { factorId, code })
-    if (!response.ok) {
-      this.logAuthEvent('auth_mfa_enroll_verify_failed', { code: response.error.code })
-      return response.error
-    }
-
-    const session = this.asRecord(response.body.session)
-    const accessToken = asNonEmptyString(session?.accessToken)
-    const refreshToken = asNonEmptyString(session?.refreshToken)
-    const rawRecoveryCodes = response.body.recoveryCodes
-    const recoveryCodes =
-      Array.isArray(rawRecoveryCodes) && rawRecoveryCodes.every((item) => typeof item === 'string')
-        ? (rawRecoveryCodes as string[])
-        : null
-
-    if (!accessToken || !recoveryCodes) {
-      this.logAuthEvent('auth_mfa_enroll_verify_incomplete')
-      return {
-        status: 'error',
-        code: 'RECOVERY_CODES_UNAVAILABLE',
-        message: 'Authenticator setup could not be completed — recovery codes were not returned. Please try again.'
+    return this.runSessionLocked(async (op) => {
+      this.logAuthEvent('auth_mfa_enroll_verify_start', { factorId })
+      const response = await this.postSecurity(op, '/api/auth/mfa/enroll/verify', { factorId, code })
+      if (op.generation !== this.sessionGeneration) {
+        this.logAuthEvent('auth_mfa_enroll_verify_stale_answer_ignored')
+        return {
+          status: 'error',
+          code: null,
+          message: 'Session expired — please sign in again'
+        }
       }
-    }
+      if (!response.ok) {
+        this.logAuthEvent('auth_mfa_enroll_verify_failed', { code: response.error.code })
+        return response.error
+      }
 
-    this.storeSupabaseTokens(accessToken, refreshToken)
-    this.logAuthEvent('auth_mfa_enroll_verify_success', { recoveryCodeCount: recoveryCodes.length })
-    return { status: 'ok', recoveryCodes }
+      const session = this.asRecord(response.body.session)
+      const accessToken = asNonEmptyString(session?.accessToken)
+      const refreshToken = asNonEmptyString(session?.refreshToken)
+      const rawRecoveryCodes = response.body.recoveryCodes
+      const recoveryCodes =
+        Array.isArray(rawRecoveryCodes) && rawRecoveryCodes.every((item) => typeof item === 'string')
+          ? (rawRecoveryCodes as string[])
+          : null
+
+      if (!accessToken || !recoveryCodes) {
+        this.logAuthEvent('auth_mfa_enroll_verify_incomplete')
+        return {
+          status: 'error',
+          code: 'RECOVERY_CODES_UNAVAILABLE',
+          message: 'Authenticator setup could not be completed — recovery codes were not returned. Please try again.'
+        }
+      }
+
+      this.storeSupabaseTokens(accessToken, refreshToken)
+      this.logAuthEvent('auth_mfa_enroll_verify_success', { recoveryCodeCount: recoveryCodes.length })
+      return { status: 'ok', recoveryCodes }
+    })
   }
 
   async changePassword(
     currentPassword: string,
     newPassword: string
   ): Promise<EnterprisePasswordChangeResult> {
-    this.logAuthEvent('auth_password_change_start')
-    const response = await this.postSecurity('/api/auth/password', {
-      currentPassword,
-      newPassword
+    return this.runSessionLocked(async (op) => {
+      this.logAuthEvent('auth_password_change_start')
+      const response = await this.postSecurity(op, '/api/auth/password', {
+        currentPassword,
+        newPassword
+      })
+      if (op.generation !== this.sessionGeneration) {
+        this.logAuthEvent('auth_password_change_stale_answer_ignored')
+        return {
+          status: 'error',
+          code: null,
+          message: 'Session expired — please sign in again'
+        }
+      }
+      if (!response.ok) {
+        this.logAuthEvent('auth_password_change_failed', { code: response.error.code })
+        return response.error
+      }
+
+      const passwordStatus =
+        response.body.status === 'unconfirmed' ? 'unconfirmed' : 'changed'
+      const success: EnterprisePasswordSuccess = { passwordStatus }
+      const message = asNonEmptyString(response.body.message)
+      if (message) success.message = message
+      if (typeof response.body.revoked === 'boolean') success.revoked = response.body.revoked
+      const passwordChangedAt = asNonEmptyString(response.body.passwordChangedAt)
+      if (passwordChangedAt) success.passwordChangedAt = passwordChangedAt
+
+      this.logAuthEvent('auth_password_change_success', { passwordStatus })
+      return { status: 'ok', ...success }
     })
-    if (!response.ok) {
-      this.logAuthEvent('auth_password_change_failed', { code: response.error.code })
-      return response.error
-    }
-
-    const passwordStatus =
-      response.body.status === 'unconfirmed' ? 'unconfirmed' : 'changed'
-    const success: EnterprisePasswordSuccess = { passwordStatus }
-    const message = asNonEmptyString(response.body.message)
-    if (message) success.message = message
-    if (typeof response.body.revoked === 'boolean') success.revoked = response.body.revoked
-    const passwordChangedAt = asNonEmptyString(response.body.passwordChangedAt)
-    if (passwordChangedAt) success.passwordChangedAt = passwordChangedAt
-
-    this.logAuthEvent('auth_password_change_success', { passwordStatus })
-    return { status: 'ok', ...success }
   }
 
   private async postSecurity(
+    op: SessionOperation,
     path: string,
     payload: Record<string, unknown>
   ): Promise<
@@ -823,7 +1010,7 @@ export class EnterpriseAuth {
   > {
     let accessToken = this.getStoredSupabaseAccessToken()
     if (!accessToken) {
-      accessToken = await this.tryRefreshSupabaseAccessToken()
+      accessToken = await this.tryRefreshSupabaseAccessToken(op)
     }
     if (!accessToken) {
       return {
@@ -865,7 +1052,7 @@ export class EnterpriseAuth {
     // code. Refresh once and resend the same payload once. Never resend a 401
     // carrying a security code: wrong codes count toward the lockout.
     if (response.status === 401 && !isSecurityErrorCode(asNonEmptyString(body.code))) {
-      const refreshedAccessToken = await this.tryRefreshSupabaseAccessToken()
+      const refreshedAccessToken = await this.tryRefreshSupabaseAccessToken(op)
       if (refreshedAccessToken) {
         const retry = await send(refreshedAccessToken)
         if (!retry) return { ok: false, error: connectionError() }
@@ -1071,9 +1258,13 @@ export class EnterpriseAuth {
    * sign-out happens, which is what prevented premature logouts on flaky
    * networks.
    */
-  private async refreshSupabaseSession(): Promise<string> {
+  private async refreshSupabaseSession(op: SessionOperation): Promise<string> {
     const refreshToken = this.getStoredSupabaseRefreshToken()
     if (!refreshToken) {
+      if (op.generation !== this.sessionGeneration) {
+        this.logAuthEvent('auth_refresh_stale_missing_token_ignored')
+        throw new Error('Session changed while refreshing — please retry')
+      }
       this.logAuthEvent('auth_clear_missing_refresh_token')
       this.clearStoredData()
       this.notifySessionExpired('No refresh token — please sign in to 20x Cloud again.')
@@ -1099,12 +1290,15 @@ export class EnterpriseAuth {
     if (error || !session) {
       const classification = this.classifyRefreshError(error)
       if (classification === 'invalid') {
-        // Only clear when the rejected token is still the stored one. If a
-        // concurrent sign-in step (e.g. MFA verify) already rotated the
-        // session, this rejection belongs to the stale token and must not
-        // wipe the newly upgraded session.
+        // Only clear when the operation is still for the current session
+        // generation and the rejected token is still stored. A late rejection
+        // from an older generation must never wipe a newer session.
         const storedRefreshToken = this.getStoredSupabaseRefreshToken()
-        if (storedRefreshToken !== refreshToken || this.isSignInPending()) {
+        if (
+          op.generation !== this.sessionGeneration ||
+          storedRefreshToken !== refreshToken ||
+          this.isSignInPending()
+        ) {
           this.logAuthEvent('auth_refresh_stale_rejection_ignored', {
             message: error?.message || 'No session returned',
             status: error?.status,
@@ -1134,26 +1328,27 @@ export class EnterpriseAuth {
 
     // Do not overwrite a newer session that was stored while this refresh was
     // in flight (e.g. verifyMfaCode storing the upgraded aal2 tokens).
-    if (this.getStoredSupabaseRefreshToken() !== refreshToken) {
+    if (
+      op.generation !== this.sessionGeneration ||
+      this.getStoredSupabaseRefreshToken() !== refreshToken
+    ) {
       this.logAuthEvent('auth_refresh_stale_success_ignored')
       throw new Error('Session changed while refreshing — please retry')
     }
 
     // Store updated Supabase tokens
     this.storeSupabaseSession(session)
+    op.generation = this.sessionGeneration
     return session.access_token
   }
 
   /**
-   * Best-effort variant of refreshSupabaseSession used by selectTenant.
-   * Returns the fresh access token, or null if the session could not be
-   * restored (whether the failure was definitive or transient — the caller
-   * decides how to surface it). Definitive failures still clear credentials
-   * inside refreshSupabaseSession.
+   * Best-effort variant of refreshSupabaseSession used by selectTenant and
+   * postSecurity while they already hold the session lock.
    */
-  private async tryRefreshSupabaseAccessToken(): Promise<string | null> {
+  private async tryRefreshSupabaseAccessToken(op: SessionOperation): Promise<string | null> {
     try {
-      return await this.refreshSupabaseSession()
+      return await this.refreshSupabaseSession(op)
     } catch (err) {
       this.logAuthEvent('auth_supabase_restore_failed', this.describeError(err))
       return null
@@ -1461,9 +1656,14 @@ export class EnterpriseAuth {
   }
 
   private storeSupabaseTokens(accessToken: string, refreshToken: string | null): void {
+    this.sessionGeneration += 1
     this.db.setSetting(KEYS.SUPABASE_ACCESS_TOKEN, encryptValue(accessToken))
     if (refreshToken) {
       this.db.setSetting(KEYS.SUPABASE_REFRESH_TOKEN, encryptValue(refreshToken))
+    } else {
+      // A session returned without a refresh token must not leave the previous
+      // (possibly rotated or revoked) refresh token behind.
+      this.db.deleteSetting(KEYS.SUPABASE_REFRESH_TOKEN)
     }
   }
 
@@ -1650,6 +1850,7 @@ export class EnterpriseAuth {
 
   private clearStoredData(): void {
     this.logAuthEvent('auth_state_cleared')
+    this.sessionGeneration += 1
     this.cachedJwt = null
     this.cachedJwtExpiresAt = 0
     this.signInInProgress = false

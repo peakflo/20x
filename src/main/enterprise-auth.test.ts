@@ -1667,7 +1667,7 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
     ).toBe(false)
   })
 
-  it('keeps the newly rotated session when an in-flight refresh is rejected with refresh_token_already_used', async () => {
+  it('a rejected in-flight refresh for an older generation does not clear a newer login session', async () => {
     seedPartialSession(db)
     let releaseRefresh!: () => void
     const refreshGate = new Promise<void>((resolve) => {
@@ -1684,23 +1684,34 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
         }
       }
     })
+    ;(authMock.signInWithPassword as unknown as { mockResolvedValue: (v: unknown) => void }).mockResolvedValue({
+      data: {
+        session: { access_token: 'new-login-access', refresh_token: 'new-login-refresh' },
+        user: { id: 'user-2', email: 'new@peakflo.co' }
+      },
+      error: null
+    })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).includes('/api/auth/mfa/verify')) {
-        return response(200, {
-          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
-        })
+      if (String(input).endsWith('/api/20x/auth/verify')) {
+        return response(200, { companies: [] })
       }
       throw new Error(`Unexpected fetch URL: ${String(input)}`)
     }))
 
     const auth = new EnterpriseAuth(db as never)
     const refreshPromise = auth.refreshToken()
-    expect(await auth.verifyMfaCode('123456')).toEqual({ status: 'ok' })
+    expect(authMock.refreshSession).toHaveBeenCalledTimes(1)
+    const loginPromise = auth.login('new@peakflo.co', 'password')
     releaseRefresh()
 
     await expect(refreshPromise).rejects.toThrow(/Session changed/)
-    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
-    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal2-refresh')
+    await expect(loginPromise).resolves.toEqual({
+      userId: 'user-2',
+      email: 'new@peakflo.co',
+      companies: []
+    })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('new-login-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('new-login-refresh')
     expect(
       warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_state_cleared'))
     ).toBe(false)
@@ -1709,7 +1720,7 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
     ).toBe(true)
   })
 
-  it('does not overwrite a newly rotated session when an in-flight refresh succeeds late', async () => {
+  it('a late in-flight refresh success for an older generation does not overwrite a newer login session', async () => {
     seedPartialSession(db)
     let releaseRefresh!: () => void
     const refreshGate = new Promise<void>((resolve) => {
@@ -1722,25 +1733,336 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
         error: null
       }
     })
+    ;(authMock.signInWithPassword as unknown as { mockResolvedValue: (v: unknown) => void }).mockResolvedValue({
+      data: {
+        session: { access_token: 'new-login-access', refresh_token: 'new-login-refresh' },
+        user: { id: 'user-2', email: 'new@peakflo.co' }
+      },
+      error: null
+    })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).includes('/api/auth/mfa/verify')) {
-        return response(200, {
-          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
-        })
+      if (String(input).endsWith('/api/20x/auth/verify')) {
+        return response(200, { companies: [] })
       }
       throw new Error(`Unexpected fetch URL: ${String(input)}`)
     }))
 
     const auth = new EnterpriseAuth(db as never)
     const refreshPromise = auth.refreshToken()
-    expect(await auth.verifyMfaCode('123456')).toEqual({ status: 'ok' })
+    expect(authMock.refreshSession).toHaveBeenCalledTimes(1)
+    const loginPromise = auth.login('new@peakflo.co', 'password')
     releaseRefresh()
 
     await expect(refreshPromise).rejects.toThrow(/Session changed/)
-    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
-    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal2-refresh')
+    await expect(loginPromise).resolves.toEqual({
+      userId: 'user-2',
+      email: 'new@peakflo.co',
+      companies: []
+    })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('new-login-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('new-login-refresh')
     expect(
       warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_refresh_stale_success_ignored'))
     ).toBe(true)
+  })
+})
+
+describe('EnterpriseAuth — session lock and generation', () => {
+  let db: MockDb
+  let warnSpy: ReturnType<typeof vi.spyOn>
+
+  const dec = (stored: string | null): string | null =>
+    stored ? Buffer.from(stored, 'base64').toString('utf8') : null
+
+  const seedPartialSession = (d: MockDb): void => {
+    d.setSetting('enterprise_supabase_access_token', enc('aal1-access'))
+    d.setSetting('enterprise_supabase_refresh_token', enc('aal1-refresh'))
+    d.setSetting('enterprise_user_id', 'user-1')
+    d.setSetting('enterprise_user_email', 'user@peakflo.co')
+  }
+
+  const seedFullSession = (d: MockDb): void => {
+    seedPartialSession(d)
+    d.setSetting('enterprise_jwt', enc('jwt-token'))
+    d.setSetting('enterprise_jwt_expires_at', String(Date.now() + 10 * 60_000))
+    d.setSetting('enterprise_tenant_id', 'tenant-1')
+    d.setSetting('enterprise_tenant_name', 'Peakflo')
+  }
+
+  const response = (status: number, body: Record<string, unknown>) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body
+  })
+
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void
+    let reject!: (reason?: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  beforeEach(() => {
+    db = new MockDb()
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    authMock.signOut.mockResolvedValue({})
+    authMock.refreshSession.mockResolvedValue({ data: { session: null }, error: null })
+  })
+
+  afterEach(() => {
+    warnSpy.mockRestore()
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  it('a step waits for a running refresh before sending the code', async () => {
+    seedFullSession(db)
+    const refreshGate = deferred<{ data: { session: { access_token: string; refresh_token: string } }; error: null }>()
+    authMock.refreshSession.mockImplementation(() => refreshGate.promise)
+    const refreshFetchGate = deferred<ReturnType<typeof response>>()
+    const verifyStarted = deferred<void>()
+    let verifyAuthHeader: string | null = null
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/api/20x/auth/refresh')) return refreshFetchGate.promise
+      if (url.includes('/api/auth/mfa/verify')) {
+        verifyAuthHeader = (init?.headers as Record<string, string>)?.Authorization ?? null
+        verifyStarted.resolve()
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const refreshPromise = auth.refreshToken()
+    const verifyPromise = auth.verifyMfaCode('123456')
+    // The code must not be sent while the refresh still owns the session lock.
+    expect(authMock.refreshSession).toHaveBeenCalledTimes(1)
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_mfa_verify_start'))).toBe(false)
+
+    refreshGate.resolve({
+      data: { session: { access_token: 'rotated-access', refresh_token: 'rotated-refresh' } },
+      error: null
+    })
+    await verifyStarted.promise
+    await expect(verifyPromise).resolves.toEqual({ status: 'ok' })
+    expect(verifyAuthHeader).toBe('Bearer rotated-access')
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+
+    refreshFetchGate.resolve(response(200, { token: 'jwt-new', expiresIn: 3600 }))
+    await expect(refreshPromise).rejects.toThrow(/Session changed/)
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal2-refresh')
+  })
+
+  it('a refresh waits for a running step before rotating the Supabase token', async () => {
+    seedFullSession(db)
+    const verifyGate = deferred<ReturnType<typeof response>>()
+    const verifyStarted = deferred<void>()
+    let refreshArg: { refresh_token: string } | null = null
+    ;(authMock.refreshSession as unknown as {
+      mockImplementation: (fn: (arg: { refresh_token: string }) => Promise<unknown>) => void
+    }).mockImplementation(async (arg: { refresh_token: string }) => {
+      refreshArg = arg
+      return {
+        data: { session: { access_token: 'aal2-access-2', refresh_token: 'aal2-refresh-2' } },
+        error: null
+      }
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/auth/mfa/verify')) {
+        verifyStarted.resolve()
+        return verifyGate.promise
+      }
+      if (url.endsWith('/api/20x/auth/refresh')) {
+        return response(200, { token: 'jwt-new', expiresIn: 3600 })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const verifyPromise = auth.verifyMfaCode('123456')
+    await verifyStarted.promise
+    const refreshPromise = auth.refreshToken()
+    expect(authMock.refreshSession).not.toHaveBeenCalled()
+
+    verifyGate.resolve(response(200, {
+      session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+    }))
+    await expect(verifyPromise).resolves.toEqual({ status: 'ok' })
+    await expect(refreshPromise).resolves.toEqual({ status: 'ok', token: 'jwt-new' })
+    expect(refreshArg).toEqual({ refresh_token: 'aal2-refresh' })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access-2')
+  })
+
+  it('a refresh refusal for an old token does not open a second prompt after verify stores aal2', async () => {
+    seedFullSession(db)
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'aal1-access-new', refresh_token: 'aal1-refresh-new' } },
+      error: null
+    })
+    const refreshFetchGate = deferred<ReturnType<typeof response>>()
+    const refreshFetchStarted = deferred<void>()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/auth/mfa/verify')) {
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+        })
+      }
+      if (url.endsWith('/api/20x/auth/refresh')) {
+        refreshFetchStarted.resolve()
+        return refreshFetchGate.promise
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }))
+
+    const prompts: unknown[] = []
+    const auth = new EnterpriseAuth(db as never, (event) => {
+      prompts.push(event)
+      return true
+    })
+    const refreshPromise = auth.refreshToken()
+    await refreshFetchStarted.promise
+    await expect(auth.verifyMfaCode('123456')).resolves.toEqual({ status: 'ok' })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+
+    refreshFetchGate.resolve(response(401, {
+      code: 'MFA_REQUIRED',
+      message: 'Enter the code from your authenticator app.',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+    }))
+    await expect(refreshPromise).rejects.toThrow(/Session changed/)
+    expect(prompts).toHaveLength(0)
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('aal2-refresh')
+  })
+
+  it('stores a new session without a refresh token by removing the old refresh token', async () => {
+    seedFullSession(db)
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/auth/mfa/verify')) {
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: null, expiresIn: 3600 }
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+    const auth = new EnterpriseAuth(db as never)
+    await expect(auth.verifyMfaCode('123456')).resolves.toEqual({ status: 'ok' })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
+    expect(db.getSetting('enterprise_supabase_refresh_token')).toBeNull()
+  })
+
+  it('logout during verify is immediate and a late verify answer does not store tokens', async () => {
+    seedPartialSession(db)
+    const verifyGate = deferred<ReturnType<typeof response>>()
+    const verifyStarted = deferred<void>()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/auth/mfa/verify')) {
+        verifyStarted.resolve()
+        return verifyGate.promise
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+    const auth = new EnterpriseAuth(db as never)
+    const verifyPromise = auth.verifyMfaCode('123456')
+    await verifyStarted.promise
+    await auth.logout()
+    verifyGate.resolve(response(200, {
+      session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+    }))
+    const result = await verifyPromise
+    expect(result.status).toBe('error')
+    if (result.status === 'error') {
+      expect(result.message).toMatch(/Session expired|sign in again/)
+    }
+    expect(db.getSetting('enterprise_supabase_access_token')).toBeNull()
+    expect(db.getSetting('enterprise_supabase_refresh_token')).toBeNull()
+    expect(db.getSetting('enterprise_pending_sign_in')).toBeNull()
+  })
+
+  it('a late select-tenant refusal after logout does not persist a pending sign-in', async () => {
+    seedFullSession(db)
+    db.setSetting('enterprise_pending_sign_in', JSON.stringify({ stage: 'tenant_selection' }))
+    const selectGate = deferred<ReturnType<typeof response>>()
+    const selectStarted = deferred<void>()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/20x/auth/select-tenant')) {
+        selectStarted.resolve()
+        return selectGate.promise
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+    const auth = new EnterpriseAuth(db as never)
+    const selectPromise = auth.selectTenant('tenant-1')
+    await selectStarted.promise
+    await auth.logout()
+    selectGate.resolve(response(401, {
+      code: 'MFA_REQUIRED',
+      message: 'Enter the code from your authenticator app.',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+    }))
+    await expect(selectPromise).rejects.toThrow(/Session expired|sign in again/)
+    expect(db.getSetting('enterprise_pending_sign_in')).toBeNull()
+  })
+
+  it('a stuck request cannot block sign-in beyond the lock timeout', async () => {
+    seedPartialSession(db)
+    const stuck = deferred<{ data: { session: null }; error: { message: string; status: number; code: string } }>()
+    authMock.refreshSession.mockImplementation(() => stuck.promise)
+    vi.stubGlobal('fetch', vi.fn(async () => response(200, {})))
+    const auth = new EnterpriseAuth(db as never, undefined, { sessionLockTimeoutMs: 20 })
+    const refreshPromise = auth.refreshToken()
+    expect(authMock.refreshSession).toHaveBeenCalledTimes(1)
+    await expect(auth.verifyMfaCode('123456')).rejects.toThrow(/still running|taking too long/)
+    stuck.resolve({
+      data: { session: null },
+      error: { message: 'Invalid Refresh Token', status: 400, code: 'invalid_grant' }
+    })
+    await expect(refreshPromise).rejects.toThrow(/Session expired/)
+  })
+
+  it('a rejected rotated refresh token clears the stored session and signs out', async () => {
+    seedFullSession(db)
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: null },
+      error: { message: 'Invalid Refresh Token: Refresh Token Not Found', status: 400, code: 'invalid_grant' }
+    })
+    const auth = new EnterpriseAuth(db as never)
+    await expect(auth.refreshToken()).rejects.toThrow(/Session expired/)
+    expect(db.getSetting('enterprise_supabase_access_token')).toBeNull()
+    expect(db.getSetting('enterprise_supabase_refresh_token')).toBeNull()
+    expect(db.getSetting('enterprise_jwt')).toBeNull()
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('auth_clear_supabase_refresh_failed'))).toBe(true)
+  })
+
+  it('postSecurity refreshes an expired access token inside the lock without deadlocking', async () => {
+    seedPartialSession(db)
+    let verifyCalls = 0
+    authMock.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'fresh-access', refresh_token: 'fresh-refresh' } },
+      error: null
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/auth/mfa/verify')) {
+        verifyCalls++
+        if (verifyCalls === 1) return response(401, { message: 'JWT expired' })
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+    const auth = new EnterpriseAuth(db as never, undefined, { sessionLockTimeoutMs: 50 })
+    await expect(auth.verifyMfaCode('123456')).resolves.toEqual({ status: 'ok' })
+    expect(authMock.refreshSession).toHaveBeenCalledTimes(1)
+    expect(verifyCalls).toBe(2)
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('aal2-access')
   })
 })
