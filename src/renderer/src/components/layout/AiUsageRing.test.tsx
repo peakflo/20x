@@ -1,8 +1,14 @@
-import { describe, it, expect, afterEach } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { AiUsageRing } from './AiUsageRing'
+import { useEnterpriseStore } from '@/stores/enterprise-store'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  useEnterpriseStore.setState({ isAuthenticated: false })
+  const request = window.electronAPI.enterprise.apiRequest as unknown as ReturnType<typeof vi.fn>
+  request.mockClear()
+})
 
 describe('AiUsageRing', () => {
   it('renders nothing without an active subscription', () => {
@@ -49,5 +55,30 @@ describe('AiUsageRing', () => {
     expect(screen.getByTestId('ai-usage-tooltip')).toBeInTheDocument()
     fireEvent.blur(screen.getByRole('button', { name: /Peakflo AI/ }))
     expect(screen.queryByTestId('ai-usage-tooltip')).not.toBeInTheDocument()
+  })
+
+  it('does not fetch usage while signed out', async () => {
+    const request = window.electronAPI.enterprise.apiRequest as unknown as ReturnType<typeof vi.fn>
+    useEnterpriseStore.setState({ isAuthenticated: false })
+
+    render(<AiUsageRing />)
+
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('fetches usage once authenticated', async () => {
+    const request = window.electronAPI.enterprise.apiRequest as unknown as ReturnType<typeof vi.fn>
+    request.mockResolvedValueOnce({
+      active: true,
+      usage: { usedUsd: 2, limitUsd: 10, percentUsed: 20, resetAt: null }
+    })
+    useEnterpriseStore.setState({ isAuthenticated: true })
+
+    render(<AiUsageRing />)
+
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith('GET', '/api/20x/ai-gateway/usage')
+    )
+    await waitFor(() => expect(screen.getByText('20%')).toBeInTheDocument())
   })
 })

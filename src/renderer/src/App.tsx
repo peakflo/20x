@@ -1,6 +1,7 @@
 import { AppLayout } from '@/components/layout/AppLayout'
 import { useEffect, useState } from 'react'
 import { CursorCliSetupDialog } from '@/components/agents/CursorCliSetupDialog'
+import { EnterpriseStepPrompt } from '@/components/settings/tabs/enterprise/EnterpriseStepPrompt'
 import { identifyAnalyticsUser, resetAnalyticsUser, setAnalyticsEnterpriseEmail } from '@/lib/analytics'
 import { useEnterpriseStore } from '@/stores/enterprise-store'
 import { useUserStore } from '@/stores/user-store'
@@ -50,6 +51,7 @@ export default function App() {
   return (
     <>
       <AppLayout />
+      <EnterpriseStepPrompt />
       <CursorCliSetupDialog
         key={activeCursorRetry ? `${activeCursorRetry.taskId}:${activeCursorRetry.operation}` : 'cursor-cli'}
         open={!!activeCursorRetry}

@@ -1,4 +1,16 @@
 import type { FreshSessionIntent } from '../../../shared/session-lifecycle'
+import type {
+  EnterpriseEnrollResult,
+  EnterpriseEnrollVerifyResult,
+  EnterpriseListCompaniesOutcome,
+  EnterpriseLoginOutcome,
+  EnterpriseMfaVerifyResult,
+  EnterprisePasswordChangeResult,
+  EnterpriseRecoveryResult,
+  EnterpriseRefreshOutcome,
+  EnterpriseRefusal,
+  EnterpriseSelectTenantOutcome
+} from '@shared/enterprise-auth'
 import type { BrowserRecordingManifest } from '@shared/browser-recording'
 import type { BrowserImportRequest, BrowserImportResult, BrowserImportSource } from '@shared/browser-session-import'
 import type { UiCommandAck, UiCommandEnvelope } from '@shared/ui-commands'
@@ -511,22 +523,11 @@ interface ElectronAPI {
     onDeviceConnected: (fn: (data: { sessionId: string; deviceName: string }) => void) => void
   }
   enterprise: {
-    signupInBrowser: (mode: 'register' | 'login') => Promise<{
-      userId: string
-      email: string
-      companies: { id: string; name: string; isPrimary: boolean }[]
-    }>
-    login: (email: string, password: string) => Promise<{
-      userId: string
-      email: string
-      companies: { id: string; name: string; isPrimary: boolean }[]
-    }>
-    listCompanies: () => Promise<{ id: string; name: string; isPrimary: boolean }[]>
-    selectTenant: (tenantId: string) => Promise<{
-      token: string
-      tenant: { id: string; name: string }
-      warnings?: string[]
-    }>
+    signupInBrowser: (mode: 'register' | 'login') => Promise<EnterpriseLoginOutcome>
+    login: (email: string, password: string) => Promise<EnterpriseLoginOutcome>
+    verifySignIn: () => Promise<EnterpriseLoginOutcome>
+    listCompanies: () => Promise<EnterpriseListCompaniesOutcome>
+    selectTenant: (tenantId: string) => Promise<EnterpriseSelectTenantOutcome>
     logout: () => Promise<void>
     getSession: () => Promise<{
       isAuthenticated: boolean
@@ -534,7 +535,14 @@ interface ElectronAPI {
       userId: string | null
       currentTenant: { id: string; name: string } | null
     }>
-    refreshToken: () => Promise<{ token: string }>
+    refreshToken: () => Promise<EnterpriseRefreshOutcome>
+    verifyMfaCode: (code: string, factorId?: string) => Promise<EnterpriseMfaVerifyResult>
+    verifyRecoveryCode: (code: string) => Promise<EnterpriseRecoveryResult>
+    enrollMfa: (friendlyName?: string) => Promise<EnterpriseEnrollResult>
+    verifyMfaEnrollment: (factorId: string, code: string) => Promise<EnterpriseEnrollVerifyResult>
+    changePassword: (currentPassword: string, newPassword: string) => Promise<EnterprisePasswordChangeResult>
+    dismissStepPrompt: () => Promise<void>
+    onStepRequired: (callback: (event: EnterpriseRefusal) => void) => () => void
     syncResources: () => Promise<{ agents: { created: number; updated: number }; skills: { created: number; updated: number; pushed: number }; mcpServers: { created: number; updated: number }; taskSources: { created: number; updated: number }; errors: string[] } | null>
     apiRequest: (method: string, path: string, body?: unknown) => Promise<unknown>
     getApiUrl: () => Promise<string>

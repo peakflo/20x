@@ -161,7 +161,10 @@ beforeEach(() => {
     userEmail: null,
     userId: null,
     currentTenant: null,
-    availableTenants: null
+    availableTenants: null,
+    authStep: null,
+    stepPromptOpen: false,
+    activeLoginModals: 0
   })
   useTaskStore.setState({
     tasks: [],
@@ -435,5 +438,34 @@ describe('DashboardWorkspace', () => {
     expect(state.activeModal).toBe('create')
     expect(state.createTaskPrefill).toBeDefined()
     expect(state.createTaskPrefill?.title).toBe('Draft outreach email')
+  })
+
+  it('does not auto-open a second login modal while another login modal is open', () => {
+    useEnterpriseStore.setState({
+      availableTenants: [
+        { id: 'tenant-1', name: 'Alpha Studio', isPrimary: true },
+        { id: 'tenant-2', name: 'Beta Labs', isPrimary: false }
+      ],
+      activeLoginModals: 1
+    })
+
+    render(<DashboardWorkspace />)
+
+    expect(screen.queryByText('Select Organization')).toBeNull()
+  })
+
+  it('auto-opens the login modal for tenant selection when no other login modal is open', () => {
+    useEnterpriseStore.setState({
+      availableTenants: [
+        { id: 'tenant-1', name: 'Alpha Studio', isPrimary: true },
+        { id: 'tenant-2', name: 'Beta Labs', isPrimary: false }
+      ],
+      activeLoginModals: 0
+    })
+
+    render(<DashboardWorkspace />)
+
+    expect(screen.getByText('Select Organization')).toBeInTheDocument()
+    expect(useEnterpriseStore.getState().activeLoginModals).toBe(1)
   })
 })

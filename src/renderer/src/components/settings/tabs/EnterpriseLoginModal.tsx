@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -12,6 +12,9 @@ import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
 import { useEnterpriseStore } from '@/stores/enterprise-store'
 import { ExternalLink } from 'lucide-react'
+import { EnterpriseAuthStepContent, enterpriseAuthStepHeader } from './enterprise/EnterpriseAuthStepContent'
+import { EnterpriseAuthAlert } from './enterprise/EnterpriseAuthAlert'
+import { EnterpriseRecoveryCodesLeaveConfirm } from './enterprise/EnterpriseRecoveryCodesLeaveConfirm'
 
 interface EnterpriseLoginModalProps {
   open: boolean
@@ -25,28 +28,54 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
     error,
     userEmail,
     availableTenants,
+    authStep,
+    authUnavailable,
     login,
     signupInBrowser,
     selectTenant,
-    clearError
+    logout,
+    cancelAuthStep,
+    clearError,
+    retrySignInVerification
   } = useEnterpriseStore()
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [leaveRecoveryConfirmOpen, setLeaveRecoveryConfirmOpen] = useState(false)
+  const pendingLeaveRef = useRef<(() => void) | null>(null)
 
-  // After login, we may have tenants to select — show that step in the same modal
+  // Track open login modals so Dashboard does not auto-open a second one.
+  useEffect(() => {
+    if (!open) return
+    useEnterpriseStore.getState().registerLoginModal()
+    return () => useEnterpriseStore.getState().unregisterLoginModal()
+  }, [open])
+
+  // After login, we may have tenants to select — show that step in the same modal.
+  // A required security step (2FA / setup / expired password) takes priority.
   const showTenantSelection = availableTenants && availableTenants.length > 0
+  const stepHeader = authStep ? enterpriseAuthStepHeader(authStep) : null
+
+  const closeIfSignedIn = useCallback(() => {
+    const { isAuthenticated: authed, error: authError, authStep: requiredStep } =
+      useEnterpriseStore.getState()
+    if (authed && !authError && !requiredStep) {
+      onClose()
+    }
+  }, [onClose])
 
   const handleLogin = useCallback(async (e: React.FormEvent) => {
     e.preventDefault()
     if (!email.trim() || !password) return
     await login(email.trim(), password)
     setPassword('') // Never keep password in memory after submission
-  }, [email, password, login])
+    closeIfSignedIn()
+  }, [email, password, login, closeIfSignedIn])
 
   const handleBrowserSignup = useCallback(async (mode: 'register' | 'login') => {
     await signupInBrowser(mode)
-  }, [signupInBrowser])
+    closeIfSignedIn()
+  }, [signupInBrowser, closeIfSignedIn])
 
   const handleSelectTenant = useCallback(async (tenantId: string) => {
     // Must await selectTenant before closing — the onClose callback checks
@@ -57,51 +86,173 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
     // `error` state (and leaves isAuthenticated false); closing unconditionally
     // would hide that error and make it look like "nothing happened" after a
     // click. Keep the modal open so the user sees what went wrong.
-    const { isAuthenticated: authed, error: selectError } = useEnterpriseStore.getState()
-    if (authed && !selectError) {
+    const {
+      isAuthenticated: authed,
+      error: selectError,
+      authStep: requiredStep
+    } = useEnterpriseStore.getState()
+    if (authed && !selectError && !requiredStep) {
       onClose()
     }
   }, [selectTenant, onClose])
 
-  const handleClose = useCallback(() => {
-    // If we're in the middle of tenant selection, clear partial state
-    // But only clear user info if we came from the login flow (not switch org)
-    if (showTenantSelection) {
-      if (isAuthenticated) {
+  const handleStepFinished = useCallback(() => {
+    const {
+      isAuthenticated: authed,
+      error: stepError,
+      authStep: requiredStep,
+      availableTenants: tenants
+    } = useEnterpriseStore.getState()
+    // A switch-org step finishes into the company list while the current
+    // session stays authenticated — keep the modal open so the user can pick
+    // the organization they came to switch to.
+    if (authed && !stepError && !requiredStep && !(tenants && tenants.length > 0)) {
+      onClose()
+    }
+  }, [onClose])
+
+  const needsRecoveryCodesConfirmation = useCallback(() => {
+    const state = useEnterpriseStore.getState()
+    return (
+      state.authStep?.step === 'mfa_setup' &&
+      state.recoveryCodes !== null &&
+      !state.recoveryCodesSaved
+    )
+  }, [])
+
+  const performStepCancel = useCallback(async () => {
+    await cancelAuthStep()
+    setEmail('')
+    setPassword('')
+    onClose()
+  }, [cancelAuthStep, onClose])
+
+  const performClose = useCallback(async () => {
+    const state = useEnterpriseStore.getState()
+    if (state.authStep || state.authUnavailable) {
+      // Cancelling a required step or a 503 pause: fresh sign-ins are signed
+      // out in main; refresh/switch-org flows keep the established session.
+      await cancelAuthStep()
+    } else if (state.availableTenants && state.availableTenants.length > 0) {
+      if (state.isAuthenticated) {
         // Switch org flow — just clear the tenant list, keep user session
         useEnterpriseStore.setState({ availableTenants: null })
       } else {
-        // Login flow abandoned — clear partial state
-        useEnterpriseStore.setState({
-          availableTenants: null,
-          userEmail: null,
-          userId: null
-        })
+        // Login flow abandoned — clear the partial session in main too so it
+        // can never later report as signed in.
+        await logout()
       }
     }
     setEmail('')
     setPassword('')
     clearError()
     onClose()
-  }, [showTenantSelection, isAuthenticated, clearError, onClose])
+  }, [cancelAuthStep, logout, clearError, onClose])
+
+  const requestLeave = useCallback(
+    (action: () => void) => {
+      if (useEnterpriseStore.getState().authStepSubmitting) return
+      if (needsRecoveryCodesConfirmation()) {
+        pendingLeaveRef.current = action
+        setLeaveRecoveryConfirmOpen(true)
+        return
+      }
+      action()
+    },
+    [needsRecoveryCodesConfirmation]
+  )
+
+  const handleStepCancel = useCallback(() => {
+    requestLeave(() => void performStepCancel())
+  }, [requestLeave, performStepCancel])
+
+  const handleRetrySignIn = useCallback(async () => {
+    useEnterpriseStore.getState().setAuthStepSubmitting(true)
+    try {
+      await retrySignInVerification()
+      closeIfSignedIn()
+    } finally {
+      useEnterpriseStore.getState().setAuthStepSubmitting(false)
+    }
+  }, [retrySignInVerification, closeIfSignedIn])
+
+  const handleClose = useCallback(() => {
+    requestLeave(() => void performClose())
+  }, [requestLeave, performClose])
+
+  const confirmLeaveRecoveryCodes = useCallback(() => {
+    const action = pendingLeaveRef.current
+    pendingLeaveRef.current = null
+    setLeaveRecoveryConfirmOpen(false)
+    action?.()
+  }, [])
+
+  const cancelLeaveRecoveryCodes = useCallback(() => {
+    pendingLeaveRef.current = null
+    setLeaveRecoveryConfirmOpen(false)
+  }, [])
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && handleClose()}>
+    <>
+      <Dialog open={open} onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {showTenantSelection
-              ? (isAuthenticated ? 'Switch Organization' : 'Select Organization')
-              : 'Sign in to 20x Cloud'}
+            {stepHeader
+              ? stepHeader.title
+              : showTenantSelection
+                ? (isAuthenticated ? 'Switch Organization' : 'Select Organization')
+                : 'Sign in to 20x Cloud'}
           </DialogTitle>
           <DialogDescription>
-            {showTenantSelection
-              ? `Signed in as ${userEmail}. Choose an organization to connect.`
-              : 'Enter your 20x Cloud credentials to connect.'}
+            {stepHeader
+              ? stepHeader.description
+              : authUnavailable
+                ? 'Your sign-in is paused. The session is kept so you can retry without entering your password again.'
+                : showTenantSelection
+                  ? `Signed in as ${userEmail}. Choose an organization to connect.`
+                  : 'Enter your 20x Cloud credentials to connect.'}
           </DialogDescription>
         </DialogHeader>
         <DialogBody>
-          {showTenantSelection ? (
+          {authStep ? (
+            <EnterpriseAuthStepContent
+              stepState={authStep}
+              onFinished={handleStepFinished}
+              onCancel={handleStepCancel}
+            />
+          ) : authUnavailable ? (
+            // ── Temporary 503 pause: retry without asking for password ──
+            <div className="flex flex-col gap-4">
+              <EnterpriseAuthAlert tone="error">{authUnavailable.message}</EnterpriseAuthAlert>
+              {error && error !== authUnavailable.message && (
+                <EnterpriseAuthAlert tone="error">{error}</EnterpriseAuthAlert>
+              )}
+              {authUnavailable.retryAfterSeconds !== undefined && (
+                <p className="text-xs text-muted-foreground">
+                  The server suggests retrying after {authUnavailable.retryAfterSeconds} seconds.
+                </p>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void handleClose()}
+                  disabled={isLoading}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void handleRetrySignIn()}
+                  disabled={isLoading}
+                >
+                  {isLoading ? 'Retrying...' : 'Try again'}
+                </Button>
+              </div>
+            </div>
+          ) : showTenantSelection ? (
             // ── Tenant selection step ──────────────────────────
             <div className="space-y-3">
               {error && (
@@ -139,7 +290,7 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={handleClose}
+                  onClick={() => void handleClose()}
                   disabled={isLoading}
                 >
                   Cancel
@@ -211,7 +362,7 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={handleClose}
+                  onClick={() => void handleClose()}
                   disabled={isLoading}
                 >
                   Cancel
@@ -253,6 +404,14 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
           )}
         </DialogBody>
       </DialogContent>
-    </Dialog>
+      </Dialog>
+      <EnterpriseRecoveryCodesLeaveConfirm
+        open={leaveRecoveryConfirmOpen}
+        onOpenChange={(next) => {
+          if (!next) cancelLeaveRecoveryCodes()
+        }}
+        onLeave={confirmLeaveRecoveryCodes}
+      />
+    </>
   )
 }

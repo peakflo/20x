@@ -1,6 +1,18 @@
 import type { FreshSessionIntent } from '../shared/session-lifecycle'
 import type { BrowserRecordingManifest } from '../shared/browser-recording'
 import type { BrowserImportRequest, BrowserImportResult, BrowserImportSource } from '../shared/browser-session-import'
+import {
+  ENTERPRISE_STEP_REQUIRED_CHANNEL,
+  type EnterpriseEnrollResult,
+  type EnterpriseEnrollVerifyResult,
+  type EnterpriseLoginOutcome,
+  type EnterpriseMfaVerifyResult,
+  type EnterprisePasswordChangeResult,
+  type EnterpriseRecoveryResult,
+  type EnterpriseRefreshOutcome,
+  type EnterpriseRefusal,
+  type EnterpriseSelectTenantOutcome
+} from '../shared/enterprise-auth'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { createBrandFlagCache } from './brand-cache'
 import type { ArtifactContent, ArtifactCopyFileResult, ArtifactFileEntry, CanvasArtifactPanelRegistration, PullRequestDetails } from '../shared/artifacts'
@@ -583,23 +595,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('mobile:device-connected', (_, data) => fn(data))
   },
   enterprise: {
-    signupInBrowser: (mode: 'register' | 'login'): Promise<{
-      userId: string
-      email: string
-      companies: { id: string; name: string; isPrimary: boolean }[]
-    }> => ipcRenderer.invoke('enterprise:signupInBrowser', mode),
-    login: (email: string, password: string): Promise<{
-      userId: string
-      email: string
-      companies: { id: string; name: string; isPrimary: boolean }[]
-    }> => ipcRenderer.invoke('enterprise:login', email, password),
+    signupInBrowser: (mode: 'register' | 'login'): Promise<EnterpriseLoginOutcome> =>
+      ipcRenderer.invoke('enterprise:signupInBrowser', mode),
+    login: (email: string, password: string): Promise<EnterpriseLoginOutcome> =>
+      ipcRenderer.invoke('enterprise:login', email, password),
+    verifySignIn: (): Promise<EnterpriseLoginOutcome> =>
+      ipcRenderer.invoke('enterprise:verifySignIn'),
     listCompanies: (): Promise<{ id: string; name: string; isPrimary: boolean }[]> =>
       ipcRenderer.invoke('enterprise:listCompanies'),
-    selectTenant: (tenantId: string): Promise<{
-      token: string
-      tenant: { id: string; name: string }
-      warnings?: string[]
-    }> => ipcRenderer.invoke('enterprise:selectTenant', tenantId),
+    selectTenant: (tenantId: string): Promise<EnterpriseSelectTenantOutcome> =>
+      ipcRenderer.invoke('enterprise:selectTenant', tenantId),
     logout: (): Promise<void> =>
       ipcRenderer.invoke('enterprise:logout'),
     getSession: (): Promise<{
@@ -608,8 +613,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
       userId: string | null
       currentTenant: { id: string; name: string } | null
     }> => ipcRenderer.invoke('enterprise:getSession'),
-    refreshToken: (): Promise<{ token: string }> =>
+    refreshToken: (): Promise<EnterpriseRefreshOutcome> =>
       ipcRenderer.invoke('enterprise:refreshToken'),
+    verifyMfaCode: (code: string, factorId?: string): Promise<EnterpriseMfaVerifyResult> =>
+      ipcRenderer.invoke('enterprise:verifyMfaCode', code, factorId),
+    verifyRecoveryCode: (code: string): Promise<EnterpriseRecoveryResult> =>
+      ipcRenderer.invoke('enterprise:verifyRecoveryCode', code),
+    enrollMfa: (friendlyName?: string): Promise<EnterpriseEnrollResult> =>
+      ipcRenderer.invoke('enterprise:enrollMfa', friendlyName),
+    verifyMfaEnrollment: (factorId: string, code: string): Promise<EnterpriseEnrollVerifyResult> =>
+      ipcRenderer.invoke('enterprise:verifyMfaEnrollment', factorId, code),
+    changePassword: (currentPassword: string, newPassword: string): Promise<EnterprisePasswordChangeResult> =>
+      ipcRenderer.invoke('enterprise:changePassword', currentPassword, newPassword),
+    dismissStepPrompt: (): Promise<void> =>
+      ipcRenderer.invoke('enterprise:dismissStepPrompt'),
+    onStepRequired: (callback: (event: EnterpriseRefusal) => void): (() => void) => {
+      const handler = (_: unknown, event: EnterpriseRefusal): void => callback(event)
+      ipcRenderer.on(ENTERPRISE_STEP_REQUIRED_CHANNEL, handler)
+      return () => ipcRenderer.removeListener(ENTERPRISE_STEP_REQUIRED_CHANNEL, handler)
+    },
     syncResources: (): Promise<{ agents: { created: number; updated: number }; skills: { created: number; updated: number; pushed: number }; mcpServers: { created: number; updated: number }; taskSources: { created: number; updated: number }; errors: string[] } | null> =>
       ipcRenderer.invoke('enterprise:syncResources'),
     apiRequest: (method: string, path: string, body?: unknown): Promise<unknown> =>

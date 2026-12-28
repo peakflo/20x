@@ -1,4 +1,16 @@
 import type { FreshSessionIntent } from '../../../shared/session-lifecycle'
+import type {
+  EnterpriseEnrollResult,
+  EnterpriseEnrollVerifyResult,
+  EnterpriseListCompaniesOutcome,
+  EnterpriseLoginOutcome,
+  EnterpriseMfaVerifyResult,
+  EnterprisePasswordChangeResult,
+  EnterpriseRecoveryResult,
+  EnterpriseRefreshOutcome,
+  EnterpriseRefusal,
+  EnterpriseSelectTenantOutcome
+} from '@shared/enterprise-auth'
 import type { WorkfloTask, CreateTaskDTO, UpdateTaskDTO, FileAttachment, Agent, CreateAgentDTO, UpdateAgentDTO, McpServer, CreateMcpServerDTO, UpdateMcpServerDTO, Skill, CreateSkillDTO, UpdateSkillDTO, Secret, CreateSecretDTO, UpdateSecretDTO, TaskSource, CreateTaskSourceDTO, UpdateTaskSourceDTO, SyncResult, PluginMeta, ConfigFieldSchema, ConfigFieldOption, PluginAction, ActionResult, SourceUser, ReassignResult, MarketplaceSource, InstalledPlugin, DiscoverablePlugin, MarketplaceCatalog, PluginResources } from '@/types'
 import type { AgentOutputEvent, AgentOutputBatchEvent, AgentStatusEvent, AgentApprovalRequest, GhCliStatus, GlabCliStatus, GitHubRepo, GitHubCollaborator, WorktreeProgressEvent, WorkspaceCleanupProgressEvent, McpTestResult, SkillSyncResult, DepsStatus, AgentMessageAttachment, TranscriptChangedEvent, TranscriptSync } from '@/types/electron'
 import type { ArtifactApi } from '@shared/artifacts'
@@ -846,31 +858,23 @@ export const onWorkspaceCleanupProgress = (callback: (event: WorkspaceCleanupPro
 }
 
 export const enterpriseApi = {
-  signupInBrowser: (mode: 'register' | 'login' = 'register'): Promise<{
-    userId: string
-    email: string
-    companies: { id: string; name: string; isPrimary: boolean }[]
-  }> => {
+  signupInBrowser: (mode: 'register' | 'login' = 'register'): Promise<EnterpriseLoginOutcome> => {
     return window.electronAPI.enterprise.signupInBrowser(mode)
   },
 
-  login: (email: string, password: string): Promise<{
-    userId: string
-    email: string
-    companies: { id: string; name: string; isPrimary: boolean }[]
-  }> => {
+  login: (email: string, password: string): Promise<EnterpriseLoginOutcome> => {
     return window.electronAPI.enterprise.login(email, password)
   },
 
-  listCompanies: (): Promise<{ id: string; name: string; isPrimary: boolean }[]> => {
+  verifySignIn: (): Promise<EnterpriseLoginOutcome> => {
+    return window.electronAPI.enterprise.verifySignIn()
+  },
+
+  listCompanies: (): Promise<EnterpriseListCompaniesOutcome> => {
     return window.electronAPI.enterprise.listCompanies()
   },
 
-  selectTenant: (tenantId: string): Promise<{
-    token: string
-    tenant: { id: string; name: string }
-    warnings?: string[]
-  }> => {
+  selectTenant: (tenantId: string): Promise<EnterpriseSelectTenantOutcome> => {
     return window.electronAPI.enterprise.selectTenant(tenantId)
   },
 
@@ -887,8 +891,36 @@ export const enterpriseApi = {
     return window.electronAPI.enterprise.getSession()
   },
 
-  refreshToken: (): Promise<{ token: string }> => {
+  refreshToken: (): Promise<EnterpriseRefreshOutcome> => {
     return window.electronAPI.enterprise.refreshToken()
+  },
+
+  verifyMfaCode: (code: string, factorId?: string): Promise<EnterpriseMfaVerifyResult> => {
+    return window.electronAPI.enterprise.verifyMfaCode(code, factorId)
+  },
+
+  verifyRecoveryCode: (code: string): Promise<EnterpriseRecoveryResult> => {
+    return window.electronAPI.enterprise.verifyRecoveryCode(code)
+  },
+
+  enrollMfa: (friendlyName?: string): Promise<EnterpriseEnrollResult> => {
+    return window.electronAPI.enterprise.enrollMfa(friendlyName)
+  },
+
+  verifyMfaEnrollment: (factorId: string, code: string): Promise<EnterpriseEnrollVerifyResult> => {
+    return window.electronAPI.enterprise.verifyMfaEnrollment(factorId, code)
+  },
+
+  changePassword: (currentPassword: string, newPassword: string): Promise<EnterprisePasswordChangeResult> => {
+    return window.electronAPI.enterprise.changePassword(currentPassword, newPassword)
+  },
+
+  dismissStepPrompt: (): Promise<void> => {
+    return window.electronAPI.enterprise.dismissStepPrompt()
+  },
+
+  onStepRequired: (callback: (event: EnterpriseRefusal) => void): (() => void) => {
+    return window.electronAPI.enterprise.onStepRequired(callback)
   },
 
   syncResources: (): Promise<{ agents: { created: number; updated: number }; skills: { created: number; updated: number; pushed: number }; mcpServers: { created: number; updated: number }; taskSources: { created: number; updated: number }; errors: string[] } | null> => {
