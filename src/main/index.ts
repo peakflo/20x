@@ -1,3 +1,4 @@
+import { startMcpGatewaySafely } from './mcp-gateway-startup'
 import { execSync } from 'child_process'
 import { readdirSync } from 'fs'
 import { app, BrowserWindow, dialog, net, protocol, session, shell, Tray, Menu, nativeImage } from 'electron'
@@ -958,7 +959,7 @@ installProcessStreamErrorHandlers()
 
 app.whenReady().then(async () => {
   // OAuth and static-header MCP servers need the gateway even without enterprise sign-in.
-  await startMcpAuthProxy()
+  await startMcpGatewaySafely(() => startMcpAuthProxy())
 
   stopSwapWatchdog = startMacosSwapWatchdog()
   // Opt-in event-loop/DB timing (TWENTYX_PERF=1); no-op otherwise.

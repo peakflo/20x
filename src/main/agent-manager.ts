@@ -1665,7 +1665,10 @@ export class AgentManager extends EventEmitter {
         // this session. Never fall back to putting held credentials in config.
         const needsProxy = !!getToken || Object.keys(finalHeaders).length > 0
         if (needsProxy) {
-          if (!opts?.sessionTaskId || !getMcpAuthProxyPort() || !finalUrl) throw new Error('MCP credential gateway is not available')
+          if (!opts?.sessionTaskId || !getMcpAuthProxyPort() || !finalUrl) {
+            this.warnMcpServerUnavailable(mcpServer.name, opts?.sessionTaskId)
+            continue
+          }
           const credential = this.mcpCredential(agentId, opts.sessionTaskId)
           const proxyUrl = registerMcpProxyTarget(mcpServer.id, finalUrl, mcpServer.name, getToken, finalHeaders, credential.sessionId, enterpriseApiUrl, () => {
             const assigned = this.db.getAgent(agentId)?.config?.mcp_servers ?? []
@@ -1674,7 +1677,7 @@ export class AgentManager extends EventEmitter {
               && current?.url === mcpServer.url
               && (!enterpriseApiUrl || enterpriseAuth?.getApiUrl() === enterpriseApiUrl)
           })
-          if (!proxyUrl) throw new Error('MCP credential gateway refused this server address')
+          if (!proxyUrl) { this.warnMcpServerUnavailable(mcpServer.name, opts?.sessionTaskId); continue }
           result[mcpRuntimeName(mcpServer)] = { type: 'http', url: proxyUrl, headers: { Authorization: credential.authorization } }
         } else {
           result[mcpRuntimeName(mcpServer)] = { type: 'http', url: finalUrl, headers: finalHeaders }
@@ -1689,6 +1692,15 @@ export class AgentManager extends EventEmitter {
     }
 
     return result
+  }
+
+  private warnMcpServerUnavailable(name: string, taskId?: string): void {
+    const content = `MCP server "${name}" was not attached. Check its address and the local gateway in Settings → Tools.`
+    console.warn('[AgentManager] MCP server was not attached')
+    if (taskId) this.sendToRenderer('agent:output', { taskId, sessionId: '', data: {
+      id: `mcp-unavailable-${name}`, role: 'system', partType: 'text', content
+    } })
+    try { new Notification({ title: 'MCP server unavailable', body: content }).show() } catch { /* headless */ }
   }
 
   /**

@@ -1,3 +1,4 @@
+import { fetchMcp } from './mcp-http-fetch'
 /**
  * Local MCP credential gateway. OAuth and static-header routing is adapted
  * from PR #644. Each registration now belongs to one authenticated session.
@@ -324,7 +325,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       }
       refuse(res, 401, 'mcp_sign_in_required', `Sign in to "${label}" in Settings → Tools, then try again.`)
     }
-    const send = (token?: string | null) => fetch(targetUrl, {
+    const send = (token?: string | null) => fetchMcp(targetUrl, {
       method: req.method,
       headers: token ? { ...forwarded, authorization: `Bearer ${token}` } : forwarded,
       body: body as BodyInit | undefined, redirect: 'manual', signal: controller.signal

@@ -1634,7 +1634,11 @@ describe('AgentManager MCP server routing', () => {
     await registration[3]!('synthetic-rejected-token')
     expect(getToken).toHaveBeenCalledWith('oauth-row', 'synthetic-rejected-token')
     vi.mocked(getMcpAuthProxyPort).mockReturnValueOnce(null)
-    await expect((manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })).rejects.toThrow('gateway is not available')
+    const output = vi.spyOn(manager as any, 'sendToRenderer')
+    expect(await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })).not.toHaveProperty('Synthetic OAuth')
+    vi.mocked(registerMcpProxyTarget).mockReturnValueOnce(null)
+    expect(await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })).not.toHaveProperty('Synthetic OAuth')
+    expect(output).toHaveBeenCalledWith('agent:output', expect.objectContaining({ taskId: 'task-current', data: expect.objectContaining({ content: expect.stringContaining('not attached') }) }))
   })
 
   it('canonicalizes [Workflo] server URLs with the flag off', async () => {

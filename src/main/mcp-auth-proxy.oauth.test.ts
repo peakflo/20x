@@ -21,6 +21,8 @@ describe('credential gateway with a rotating local OAuth server', () => {
   let rejectAccess: boolean
   let alwaysUnauthorized: boolean
   let mcpRequests: number
+  let transientRefresh: boolean
+  let omitExpiry: boolean
   let failRefresh: boolean
   let redirect: boolean
   let capturedBody: string
@@ -38,6 +40,8 @@ describe('credential gateway with a rotating local OAuth server', () => {
     rejectAccess = false
     alwaysUnauthorized = false
     mcpRequests = 0
+    transientRefresh = false
+    omitExpiry = false
     failRefresh = false
     redirect = false
     capturedBody = ''
@@ -49,6 +53,7 @@ describe('credential gateway with a rotating local OAuth server', () => {
       if (req.url === '/token') {
         refreshes++
         const input = new URLSearchParams(body)
+        if (transientRefresh) { res.writeHead(503); res.end('temporary'); return }
         if (failRefresh || input.get('refresh_token') !== validRefresh) {
           res.writeHead(400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: 'invalid_grant', detail: validRefresh }))
@@ -60,7 +65,7 @@ describe('credential gateway with a rotating local OAuth server', () => {
         validUntil = Date.now() + 2000
         rejectAccess = false
         res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ access_token: validAccess, refresh_token: validRefresh, expires_in: 2 }))
+        res.end(JSON.stringify({ access_token: validAccess, refresh_token: validRefresh, ...(omitExpiry ? {} : { expires_in: 2 }) }))
         return
       }
       mcpRequests++
@@ -112,6 +117,22 @@ describe('credential gateway with a rotating local OAuth server', () => {
     expect((await call(route, credential.authorization)).status).toBe(200)
     expect(refreshes).toBe(2)
     expect(database.db.getOAuthTokenByMcpServer(rowId)?.refresh_token).toBe('synthetic-r2')
+  })
+
+  it('keeps a still-valid access token on a temporary early-refresh failure', async () => {
+    await call(route, credential.authorization)
+    const old = database.db.getOAuthTokenByMcpServer(rowId)!.access_token
+    database.rawDb.prepare('UPDATE oauth_tokens SET expires_at = ?, updated_at = ? WHERE mcp_server_id = ?')
+      .run(new Date(Date.now() + 5000).toISOString(), new Date(Date.now() - 600000).toISOString(), rowId)
+    transientRefresh = true
+    expect(await oauth.getValidMcpServerToken(rowId)).toBe(old)
+    expect(await oauth.getValidMcpServerToken(rowId, old)).toBeNull()
+  })
+
+  it('saves rotated credentials even when expires_in is absent', async () => {
+    omitExpiry = true
+    expect((await call(route, credential.authorization)).ok).toBe(true)
+    expect(database.db.getOAuthTokenByMcpServer(rowId)).toMatchObject({ access_token: 'synthetic-a1', refresh_token: 'synthetic-r1' })
   })
 
   it('refreshes before expiry without waiting for an upstream 401', async () => {

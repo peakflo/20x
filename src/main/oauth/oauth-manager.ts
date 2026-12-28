@@ -472,6 +472,8 @@ export class OAuthManager {
         const refreshed = this.db.getOAuthTokenByMcpServer(mcpServerId)
         return refreshed?.access_token || null
       } catch (error) {
+        const permanent = /invalid_grant|invalid_client|invalid refresh token|registration incomplete/i.test(String(error))
+        if (!permanent && !rejectedToken && Date.now() < expiresAt) return tokenRecord.access_token
         const serverName = this.db.getMcpServer(mcpServerId)?.name || mcpServerId
         console.error(`[OAuthManager] MCP sign-in required for server ${mcpServerId}`)
 
@@ -546,7 +548,7 @@ export class OAuthManager {
       tokenRecord.id,
       data.access_token,
       data.refresh_token || tokenRecord.refresh_token,
-      data.expires_in
+      data.expires_in ?? 3600
     )
   }
 
