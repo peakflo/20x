@@ -1,8 +1,8 @@
-import { mcpWorkerRuntime, unpackedMcpWorkerPath } from './mcp-worker-runtime'
+import { primeMcpWorkerRuntime, unpackedMcpWorkerPath } from './mcp-worker-runtime'
 import { fork, type ChildProcess } from 'node:child_process'
 import type { McpCommandSpec, McpCommandWorkerMessage, McpCommandHostMessage } from './mcp-command-protocol'
 
-type Callbacks = { message(message: unknown): void; closed(): void }
+type Callbacks = { message(message: unknown): void; closed(diagnostic?: string): void }
 type Entry = Callbacks & { pid?: number; ready: Promise<void>; resolve(): void; reject(error: Error): void }
 
 /** Shares only a guardian, never an MCP process, between one session's servers. */
@@ -10,6 +10,8 @@ export class McpCommandSupervisor {
   private worker?: ChildProcess
   private entries = new Map<string, Entry>()
   private stopping?: Promise<void>
+  private ended = false
+  private startQueue: Promise<void> = Promise.resolve()
   private closedWaiters = new Map<string, Set<() => void>>()
 
   constructor(private readonly workerPath: string) {}
@@ -21,7 +23,14 @@ export class McpCommandSupervisor {
     })
   }
 
-  async start(key: string, spec: McpCommandSpec, callbacks: Callbacks): Promise<void> {
+  start(key: string, spec: McpCommandSpec, callbacks: Callbacks): Promise<void> {
+    const operation = this.startQueue.then(() => this.startOne(key, spec, callbacks))
+    this.startQueue = operation.catch(() => undefined)
+    return operation
+  }
+
+  private async startOne(key: string, spec: McpCommandSpec, callbacks: Callbacks): Promise<void> {
+    if (this.ended) throw new Error('MCP session has ended')
     if (this.worker && !this.worker.connected && this.worker.exitCode === null && this.worker.signalCode === null) {
       await new Promise<void>(resolve => this.worker!.once('exit', () => resolve()))
     }
@@ -29,8 +38,9 @@ export class McpCommandSupervisor {
     if (existing) return existing.ready
     if (this.stopping) return Promise.reject(new Error('MCP session has ended'))
     if (!this.worker) {
-      const runtime = mcpWorkerRuntime({ PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
+      const runtime = await primeMcpWorkerRuntime({ PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
         TEMP: process.env.TEMP, SystemRoot: process.env.SystemRoot })
+      if (this.ended) throw new Error('MCP session has ended')
       if (!runtime) throw new Error('MCP command relay needs Node.js 22 or newer')
       this.worker = fork(unpackedMcpWorkerPath(this.workerPath), [], {
         execPath: runtime.execPath, execArgv: [], env: runtime.env,
@@ -48,7 +58,7 @@ export class McpCommandSupervisor {
           for (const done of this.closedWaiters.get(message.key) ?? []) done()
           this.closedWaiters.delete(message.key)
           entry.reject(new Error('MCP command stopped'))
-          entry.closed()
+          entry.closed(message.diagnostic)
           if (!this.entries.size && worker.connected) worker.disconnect()
         }
       })
@@ -88,9 +98,10 @@ export class McpCommandSupervisor {
   }
 
   close(): Promise<void> {
+    this.ended = true
     if (this.stopping) return this.stopping
     const worker = this.worker
-    if (!worker) return Promise.resolve()
+    if (!worker) return this.startQueue
     this.stopping = new Promise<void>(resolve => {
       const timer = setTimeout(() => {
         for (const entry of this.entries.values()) {

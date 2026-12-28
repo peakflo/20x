@@ -1,3 +1,4 @@
+import { fetchMcp } from '../mcp-http-fetch'
 /** Raw stdio ↔ HTTP transport bridge for ACP agents without HTTP MCP support. */
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -20,7 +21,7 @@ function makeHttp(): StreamableHTTPClientTransport {
   const transport = new StreamableHTTPClientTransport(new URL(document.url), {
     requestInit: { headers: document.headers },
     fetch: async (input, init) => {
-      const response = await fetch(input, { ...init, redirect: 'error' })
+      const response = await fetchMcp(input, { ...init, redirect: 'error' })
       if (response.status === 404 && transport.sessionId) { await response.body?.cancel(); throw new SessionExpired() }
       return response
     }

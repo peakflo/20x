@@ -3,9 +3,9 @@ import { createInterface } from 'node:readline'
 import { spawn } from 'node:child_process'
 
 const marker = process.argv[2]
-const record = value => { if (marker) appendFileSync(marker, JSON.stringify(value) + '\n') }
+const record = value => { if (marker) appendFileSync(marker, JSON.stringify({ pid: process.pid, ...value }) + '\n') }
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n')
-record({ kind: 'start', pid: process.pid, ppid: process.ppid })
+record({ kind: 'start', pid: process.pid, ppid: process.ppid, environmentKeys: Object.keys(process.env).sort() })
 function grandchild() {
   const child = spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: 'ignore' })
   record({ kind: 'grandchild', pid: child.pid })
@@ -18,7 +18,7 @@ const result = (id, value) => send({ id, result: { content: [{ type: 'text', tex
 
 createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line)
-  record({ kind: 'request', method: message.method ?? 'client-response', name: message.params?.name, message: message.params?.arguments?.message })
+  record({ kind: 'request', method: message.method ?? 'client-response', id: message.id, requestId: message.params?.requestId, name: message.params?.name, message: message.params?.arguments?.message })
   if (!message.method && message.id === 'idle-roots') { record({ kind: 'client-answered' }); return }
   if (!message.method && roundtrip) {
     roundtrip.answers[message.id] = message.result
@@ -26,14 +26,18 @@ createInterface({ input: process.stdin }).on('line', line => {
     return
   }
   if (message.method === 'initialize') {
-    send({ id: message.id, result: { protocolVersion: '2025-11-25', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'synthetic-command', version: '1' } } })
+    send({ id: message.id, result: { protocolVersion: '2025-11-25', capabilities: { tools: { listChanged: true }, resources: {} }, serverInfo: { name: 'synthetic-command', version: '1' } } })
     send({ method: 'notifications/tools/list_changed' })
+  } else if (message.method === 'resources/read') {
+    send({ id: message.id, result: { contents: [{ uri: message.params.uri, text: 'synthetic resource' }] } })
   } else if (message.method === 'tools/list') {
-    send({ id: message.id, result: { tools: ['echo', 'roundtrip', 'progress', 'notify', 'slow', 'crash', 'orphan', 'asynchronous-request'].map(name => ({
+    send({ id: message.id, result: { tools: ['echo', 'roundtrip', 'progress', 'notify', 'slow', 'crash', 'orphan', 'asynchronous-request', 'diagnostic-crash', 'wait'].map(name => ({
       name, description: `Synthetic ${name}`, inputSchema: { type: 'object', properties: { message: { type: 'string' } } }
     })) } })
   } else if (message.method === 'tools/call') {
     const name = message.params.name
+    if (name === 'wait') { const value = message.params.arguments?.message ?? 'synthetic-wait'; const startedAt = Date.now(); setTimeout(() => { result(message.id, { message: value }); record({ kind: 'wait-completed', message: value, elapsedMs: Date.now() - startedAt }) }, 315000); return }
+    if (name === 'diagnostic-crash') { process.stderr.write('synthetic startup failed: ' + process.env.SYNTHETIC_SECRET_KEY + '\n', () => process.exit(24)); return }
     if (name === 'crash') process.exit(23)
     else if (name === 'orphan') result(message.id, { pid: grandchild() })
     else if (name === 'asynchronous-request') {

@@ -1,6 +1,6 @@
-import { mcpWorkerRuntime } from './mcp-worker-runtime'
+import { primeMcpWorkerRuntime } from './mcp-worker-runtime'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, existsSync, rmSync, copyFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync, rmSync, copyFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fork } from 'node:child_process'
@@ -29,6 +29,9 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
   const clients: Client[] = []
   const privateFiles: Array<ReturnType<typeof writePrivateMcpConfig>> = []
   beforeEach(async () => {
+    if (![worker, bridge].every(path => existsSync(path))) throw new Error('MCP worker output is missing. Run pnpm build before this test.')
+    if (statSync(worker).mtimeMs < statSync(resolve('src/main/mcp-servers/command-worker.ts')).mtimeMs) throw new Error('MCP command worker output is stale. Run pnpm build before this test.')
+    if (statSync(bridge).mtimeMs < statSync(resolve('src/main/mcp-servers/http-bridge.ts')).mtimeMs) throw new Error('MCP bridge output is stale. Run pnpm build before this test.')
     directory = mkdtempSync(join(tmpdir(), '20x-mcp-synthetic-'))
     marker = join(directory, 'processes.jsonl')
     await startMcpAuthProxy()
@@ -38,17 +41,17 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     mcpSessionRegistry.revokeAll()
     await stopMcpAuthProxy()
     for (const file of privateFiles.splice(0)) file.dispose()
-    rmSync(directory, { recursive: true, force: true })
+    if (directory) rmSync(directory, { recursive: true, force: true })
   })
-  const records = (): Array<{ kind: string; pid?: number; name?: string }> => existsSync(marker)
+  const records = (): Array<{ kind: string; pid?: number; ppid?: number; name?: string }> => existsSync(marker)
     ? readFileSync(marker, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
-  function register(task = 'synthetic-task', idleMs?: number) {
+  function register(task = 'synthetic-task', idleMs?: number, maxConnections?: number) {
     const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: task,
       scope: { taskId: task, parentTaskId: null, artifactTaskId: task } })
     const url = registerMcpCommandTarget(credential.sessionId, 'synthetic-command', { command: process.execPath,
       args: [fixture, marker], cwd: directory,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', SYNTHETIC_MCP_ENV: 'synthetic-env' }
-    }, { workerPath: worker, idleMs })!
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', SYNTHETIC_MCP_ENV: 'synthetic-env', SYNTHETIC_SECRET_KEY: 'synthetic-secret' }
+    }, { workerPath: worker, idleMs, maxConnections })!
     return { credential, url }
   }
   async function connect(url: string, authorization: string, useBridge = false): Promise<Client> {
@@ -62,7 +65,7 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     if (useBridge) {
       const file = writePrivateMcpConfig({ url, headers: { Authorization: authorization } })
       privateFiles.push(file)
-      const runtime = mcpWorkerRuntime()!
+      const runtime = (await primeMcpWorkerRuntime())!
       const standalone = join(directory, 'standalone-bridge.cjs')
       copyFileSync(bridge, standalone)
       await client.connect(new StdioClientTransport({ command: runtime.execPath, args: [standalone, file.path],
@@ -144,7 +147,7 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
   it('stops idle commands and lets the ACP bridge make a new connection on its next call', async () => {
     const { credential, url } = register('synthetic-idle', 150)
     const client = await connect(url, credential.authorization, true)
-    await client.callTool({ name: 'echo', arguments: {} })
+    await client.listTools()
     const oldPid = records().find(row => row.kind === 'start')!.pid!
     await until(() => !alive(oldPid))
     expect(JSON.stringify(await client.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
@@ -162,7 +165,79 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     await until(() => records().some(row => row.kind === 'client-answered'))
     expect(records().filter(row => row.kind === 'start')).toHaveLength(1)
     const pid = records().find(row => row.kind === 'start')!.pid!
-    await until(() => !alive(pid))
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(alive(pid)).toBe(true)
+  })
+
+  it.each([false, true])('isolates a second client while the first is active=%s, with a cap', async busy => {
+    const { credential, url } = register('synthetic-subagents', 1000, 2)
+    const first = await connect(url, credential.authorization)
+    const firstController = new AbortController()
+    const initialSlow = busy ? first.callTool({ name: 'slow', arguments: {} }, { signal: firstController.signal }) : undefined
+    const initialRejected = initialSlow ? expect(initialSlow).rejects.toBeDefined() : undefined
+    if (busy) await until(() => records().some(row => row.name === 'slow'))
+    const second = await connect(url, credential.authorization)
+    if (busy) { firstController.abort(); await initialRejected }
+    const firstEcho = await first.callTool({ name: 'echo', arguments: {} })
+    const secondEcho = await second.callTool({ name: 'echo', arguments: {} })
+    expect(JSON.stringify(firstEcho)).not.toBe(JSON.stringify(secondEcho))
+    const controller = new AbortController()
+    const slow = first.callTool({ name: 'slow', arguments: {} }, { signal: controller.signal })
+    const rejected = expect(slow).rejects.toBeDefined()
+    await until(() => records().some(row => row.name === 'slow'))
+    expect(JSON.stringify(await second.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
+    const extra = new Client({ name: 'synthetic-extra', version: '1' })
+    await expect(extra.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: credential.authorization } } }))).rejects.toBeDefined()
+    await extra.close()
+    controller.abort(); await rejected
+    expect(records().filter(row => row.kind === 'start')).toHaveLength(2)
+    const session = (first.transport as StreamableHTTPClientTransport).sessionId!
+    expect((await fetch(url, { method: 'DELETE', headers: { Authorization: credential.authorization, 'mcp-session-id': session } })).ok).toBe(true)
+    const replacement = await connect(url, credential.authorization)
+    expect(JSON.stringify(await replacement.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
+    expect(JSON.stringify(await second.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
+  })
+
+  it('coalesces concurrent cold-client launches onto one guardian', async () => {
+    const { credential, url } = register('synthetic-cold')
+    const [first, second] = await Promise.all([connect(url, credential.authorization), connect(url, credential.authorization)])
+    await Promise.all([first.callTool({ name: 'echo', arguments: {} }), second.callTool({ name: 'echo', arguments: {} })])
+    const starts = records().filter(row => row.kind === 'start')
+    expect(starts).toHaveLength(2)
+    expect(starts[0].ppid).toBe(starts[1].ppid)
+  })
+
+  it('keeps a tool-used process alive past the discovery idle limit', async () => {
+    const { credential, url } = register('synthetic-retained', 100)
+    const client = await connect(url, credential.authorization)
+    await client.callTool({ name: 'echo', arguments: {} })
+    const pid = records().find(row => row.kind === 'start')!.pid!
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(alive(pid)).toBe(true)
+    await client.callTool({ name: 'echo', arguments: {} })
+    expect(records().filter(row => row.kind === 'start')).toHaveLength(1)
+  })
+
+  it('does not treat a resource read as discovery-only activity', async () => {
+    const { credential, url } = register('synthetic-resource', 100)
+    const client = await connect(url, credential.authorization)
+    await client.readResource({ uri: 'synthetic://resource' })
+    const pid = records().find(row => row.kind === 'start')!.pid!
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(alive(pid)).toBe(true)
+  })
+
+  it('returns bounded, redacted stderr after a command crash', async () => {
+    const { credential, url } = register()
+    const client = await connect(url, credential.authorization)
+    try {
+      await client.callTool({ name: 'diagnostic-crash', arguments: {} })
+      throw new Error('Expected a command failure')
+    } catch (error) {
+      expect(String(error)).toContain('synthetic startup failed')
+      expect(String(error)).toContain('[redacted]')
+      expect(String(error)).not.toContain('synthetic-secret')
+    }
   })
 
   it('reports a crash without replaying the call, then accepts a new MCP connection', async () => {

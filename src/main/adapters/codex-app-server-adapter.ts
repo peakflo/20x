@@ -1,3 +1,4 @@
+import { codexMcpEnvironment } from './mcp-native-environment'
 import { routeMcpCommands, mcpCredentialForServers } from './mcp-command-config'
 /**
  * Codex App Server adapter.
@@ -1012,6 +1013,10 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
 
   private buildConfigOverrides(config: SessionConfig): Record<string, unknown> {
     const overrides: Record<string, unknown> = {}
+    if (mcpCredentialForServers(config.mcpServers)) {
+      // Change only our reserved shell variable; keep the user's other policy.
+      overrides['shell_environment_policy.set.TWENTYX_MCP_SESSION_AUTHORIZATION'] = ''
+    }
     if (config.reasoningEffort && config.reasoningEffort !== 'max') {
       overrides.model_reasoning_effort = config.reasoningEffort
     }
@@ -1022,7 +1027,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       }
     }
     if (config.mcpServers && Object.keys(config.mcpServers).length > 0) {
-      overrides.mcp_servers = this.convertMcpServers(routeMcpCommands(config.mcpServers, this.buildEnvironment(config).env, config.workspaceDir)!)
+      overrides.mcp_servers = this.convertMcpServers(routeMcpCommands(config.mcpServers, codexMcpEnvironment({ ...process.env, ...config.secretEnvVars }, config.workspaceDir), config.workspaceDir)!)
     }
     return overrides
   }

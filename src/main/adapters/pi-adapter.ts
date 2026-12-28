@@ -1,3 +1,4 @@
+import { needsPiNativeExpansion } from './mcp-native-environment'
 import { routeMcpCommands } from './mcp-command-config'
 /**
  * Pi coding-agent adapter.
@@ -413,7 +414,7 @@ export class PiAdapter implements CodingAgentAdapter {
     // Pi forwards MCP tools to the model as <server>_<tool> names, which most
     // providers cap at 64 characters. Sanitize server keys so a long display
     // name (e.g. "[Workflo] Organisation Workspace") cannot overflow the limit.
-    const document = buildPiMcpConfigDocument(routeMcpCommands(config.mcpServers, env, config.workspaceDir)!, (name, slug) => {
+    const document = buildPiMcpConfigDocument(routeMcpCommands(Object.fromEntries(Object.entries(config.mcpServers).map(([name, server]) => [name, needsPiNativeExpansion(server) ? { ...server, stdioMode: 'direct' as const } : server])), env, config.workspaceDir)!, (name, slug) => {
       console.warn(`[PiAdapter] Renamed MCP server "${name}" to "${slug}" to fit the provider 64-char tool name limit`)
     })
     writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`, { mode: 0o600 })

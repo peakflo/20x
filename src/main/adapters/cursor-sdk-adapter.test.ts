@@ -869,7 +869,7 @@ it.skipIf(process.platform === 'win32')('gives the Cursor SDK named HTTP entries
     const adapter = new CursorSdkAdapter({ db: makeMockDb() })
     sdkMocks.AgentCreateMock.mockResolvedValue(makeFakeAgent('synthetic-agent'))
     sdkMocks.AgentResumeMock.mockResolvedValue(makeFakeAgent('synthetic-agent'))
-    const config = baseConfig({ mcpServers: {
+    const config = baseConfig({ permissionMode: 'allow', mcpServers: {
       'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
       synthetic: { type: 'stdio', command: 'synthetic-command', args: [] }
     } })
@@ -880,6 +880,10 @@ it.skipIf(process.platform === 'win32')('gives the Cursor SDK named HTTP entries
       expect(args.mcpServers.synthetic).toEqual({ type: 'http', url: 'http://127.0.0.1:1234/command', headers: { Authorization: credential.authorization } })
       expect(Object.keys(args.mcpServers)).toEqual(['task-management', 'synthetic'])
     }
+    expect(relay).toHaveBeenCalledTimes(2)
+    expect(relay.mock.calls[0][2].cwd).toBe(process.cwd())
+    await adapter.createSession({ ...config, permissionMode: 'ask' })
+    expect(sdkMocks.AgentCreateMock.mock.calls.at(-1)![0].mcpServers.synthetic.type).toBe('stdio')
     expect(relay).toHaveBeenCalledTimes(2)
   } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
 })

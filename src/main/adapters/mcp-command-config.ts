@@ -34,9 +34,10 @@ export function routeMcpCommands(
       || original.type !== 'stdio' || !original.command || !mcpWorkerRuntime()) return [name, server]
     const url = registerMcpCommandTarget(credential.sessionId, name, {
       command: original.command, args: original.args ?? [], cwd,
-      env: { ...env, ...original.env }
+      env: { ...env, ...original.env },
+      redactions: [credential.authorization, credential.authorization.slice(7)]
     }, { isAllowed: original.isAllowed })
-    if (!url) throw new Error('MCP command gateway is not available')
+    if (!url) return [name, server]
     return [name, { type: 'http', url, headers: { Authorization: credential.authorization } }]
   }))
 }

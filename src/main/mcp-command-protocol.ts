@@ -3,6 +3,7 @@ export interface McpCommandSpec {
   command: string
   args: string[]
   cwd: string
+  redactions?: string[]
   env: NodeJS.ProcessEnv
 }
 
@@ -14,5 +15,5 @@ export type McpCommandHostMessage =
 export type McpCommandWorkerMessage =
   | { kind: 'started'; key: string; pid: number }
   | { kind: 'message'; key: string; message: unknown }
-  | { kind: 'closed'; key: string }
+  | { kind: 'closed'; key: string; diagnostic?: string }
   | { kind: 'error'; key: string }

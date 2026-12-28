@@ -9,6 +9,7 @@ const { once } = require('node:events')
 const { _electron } = require(process.env.TWENTYX_PLAYWRIGHT_PATH || 'playwright-core')
 const repo = path.resolve(process.env.TWENTYX_MCP_SMOKE_REPO || path.join(__dirname, '../..'))
 const mode = process.argv[2] || 'boot'
+const longMode = process.env.TWENTYX_MCP_SMOKE_LONG === '1'
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), '20x-mcp-live-')))
 fs.chmodSync(root, 0o700)
 const home = path.join(root, 'home')
@@ -19,7 +20,7 @@ const credentials = []
 const writePrivate = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const env = Object.fromEntries(['PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'TMP', 'TEMP', 'DISPLAY', 'SSH_AUTH_SOCK'].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []))
-Object.assign(env, { HOME: home, TWENTYX_MCP_SMOKE_ROOT: root, TWENTYX_MCP_SMOKE_REPO: repo })
+Object.assign(env, { SYNTHETIC_PARENT_SECRET: 'synthetic-parent-secret', MCP_TOOL_TIMEOUT: '900000', HOME: home, TWENTYX_MCP_SMOKE_ROOT: root, TWENTYX_MCP_SMOKE_REPO: repo })
 if (mode !== 'boot') {
   assert.equal(process.env.TWENTYX_MCP_SMOKE_ALLOW_LIVE, '1', 'Set the explicit live-test flag before reading an installed login')
   if (mode === 'claude-code') {
@@ -28,6 +29,7 @@ if (mode !== 'boot') {
     credentials.push(original.accessToken)
     env.CLAUDE_CODE_OAUTH_TOKEN = original.accessToken
     env.CLAUDE_CONFIG_DIR = providerHome
+    if (longMode) env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT = '0'
   } else if (mode === 'codex') {
     const original = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.codex/auth.json'), 'utf8'))
     const payload = JSON.parse(Buffer.from(original.tokens.access_token.split('.')[1], 'base64url'))
@@ -35,10 +37,15 @@ if (mode !== 'boot') {
     credentials.push(original.tokens.access_token, original.tokens.id_token)
     writePrivate(path.join(providerHome, 'auth.json'), { ...original, tokens: { ...original.tokens, refresh_token: '' } })
     env.CODEX_HOME = providerHome
+
   } else if (mode !== 'cursor') throw new Error('Supported live modes: claude-code, codex, cursor')
 }
 
 let app
+let fakeServerError
+let interrupted = false
+process.on('SIGTERM', () => { interrupted = true })
+process.on('SIGINT', () => { interrupted = true })
 let oauthServer
 let rawLogs = ''
 let refreshes = 0
@@ -47,11 +54,17 @@ let refresh = 'synthetic-r0'
 let expires = 0
 const oauthCalls = []
 const marker = path.join(root, 'command.jsonl')
+const nativeMarker = path.join(root, 'native.jsonl')
+const bridgeFile = path.join(root, 'bridge.json')
+let canary
+let canaryRequests = 0
 let taskId
 let sessionId
+const shellOutput = value => { try { const parsed = typeof value === 'string' ? JSON.parse(value) : value; return String(parsed?.aggregatedOutput ?? parsed?.aggregated_output ?? parsed?.stdout ?? '') } catch { return String(value ?? '') } }
 const redact = text => credentials.reduce((result, value) => result.split(value).join('[provider credential]'), text)
 async function main() {
-  oauthServer = createServer(async (req, res) => {
+  oauthServer = createServer((req, res) => {
+    const work = async () => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const body = Buffer.concat(chunks).toString()
@@ -66,23 +79,41 @@ async function main() {
       res.end(JSON.stringify({ access_token: access, refresh_token: refresh, expires_in: 3 }))
       return
     }
-    if (req.headers.authorization !== `Bearer ${access}` || Date.now() >= expires) { res.writeHead(401); res.end('{}'); return }
+    if (req.url !== '/bridge' && (req.headers.authorization !== `Bearer ${access}` || Date.now() >= expires)) { res.writeHead(401); res.end('{}'); return }
+    if (req.url === '/bridge' && req.headers.authorization !== 'Bearer synthetic-bridge') { res.writeHead(401); res.end('{}'); return }
     if (req.method === 'GET') { res.writeHead(405); res.end(); return }
     const message = JSON.parse(body)
     let result
     if (message.method === 'initialize') result = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'synthetic-oauth', version: '1' } }
-    else if (message.method === 'tools/list') result = { tools: [{ name: 'echo', description: 'Return the synthetic test message', inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] } }] }
+    else if (message.method === 'tools/list') result = { tools: ['echo', 'wait'].map(name => ({ name, description: 'Return the synthetic test message', inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] } })) }
     else if (message.method === 'tools/call') {
-      oauthCalls.push({ message: message.params.arguments.message, generation: refreshes })
+      const call = { message: message.params.arguments.message, generation: refreshes, transport: req.url === '/bridge' ? 'bridge' : 'gateway', startedAt: Date.now(), finishedAt: 0 }
+      oauthCalls.push(call)
+      if (message.params.name === 'wait') {
+        // Gateway exercises a body gap; the bridge exercises silent headers.
+        if (req.url !== '/bridge') { res.setHeader('Content-Type', 'application/json'); res.flushHeaders() }
+        await new Promise(resolve => { const timer = setTimeout(resolve, 315000); res.once('close', () => { clearTimeout(timer); resolve() }) })
+        assert(!res.destroyed, 'The long HTTP request was cancelled before its reply')
+      }
+      call.finishedAt = Date.now()
       result = { content: [{ type: 'text', text: JSON.stringify({ message: message.params.arguments.message, generation: refreshes, source: 'synthetic OAuth' }) }] }
     }
     if (message.id === undefined) { res.writeHead(202); res.end(); return }
-    res.setHeader('Content-Type', 'application/json')
+    if (!res.headersSent) res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+    }
+    void work().catch(error => { fakeServerError = error; if (!res.destroyed) { if (!res.headersSent) res.writeHead(500); res.end('synthetic test server failed') } })
   })
   oauthServer.listen(0, '127.0.0.1')
   await once(oauthServer, 'listening')
   const base = `http://127.0.0.1:${oauthServer.address().port}`
+  writePrivate(bridgeFile, { url: `${base}/bridge`, headers: { Authorization: 'Bearer synthetic-bridge' } })
+  if (mode === 'codex') {
+    const config = '[features]\nmulti_agent = true\n' + ['synthetic-oauth', 'synthetic-command'].map(name => `[mcp_servers."${name}"]\nurl = ${JSON.stringify(base + '/mcp')}\ntool_timeout_sec = 900\n`).join('') + `[mcp_servers."synthetic-bridge"]\ncommand = ${JSON.stringify(process.execPath)}\nargs = ${JSON.stringify([path.join(repo, 'out/main/mcp-servers/http-bridge.js'), bridgeFile])}\ntool_timeout_sec = 900\n`
+    fs.writeFileSync(path.join(providerHome, 'config.toml'), config, { mode: 0o600 })
+  }
+  canary = createServer((req, res) => { canaryRequests++; res.end('unapproved local test canary') })
+  canary.listen(0, '127.0.0.1'); await once(canary, 'listening')
   env.TWENTYX_MCP_SMOKE_OAUTH_PORT = String(oauthServer.address().port)
   const started = performance.now()
   app = await _electron.launch({ executablePath: require(path.join(repo, 'node_modules/electron')),
@@ -95,18 +126,22 @@ async function main() {
   page.on('close', () => console.log('SMOKE_PAGE_CLOSED'))
   await page.waitForFunction(() => !!window.electronAPI?.db, null, { timeout: 60000 })
   console.log('SMOKE_WINDOW_READY')
+  const blocked = await app.evaluate(async (_, port) => { try { await fetch(`http://127.0.0.1:${port}/`); return false } catch { return true } }, canary.address().port)
+  assert(blocked && canaryRequests === 0, 'The local-service guard did not block the canary')
   assert.equal(await app.evaluate(() => global.__mcpSmoke.profile()), path.join(root, 'profile'))
   const bootMs = Math.round(performance.now() - started)
   const bootProcesses = (await app.evaluate(() => global.__mcpSmoke.processes())).trim().split('\n').length
   if (mode === 'boot') { console.log(JSON.stringify({ mode, commit: cp.execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), bootMs, bootProcesses })); return }
-  const serverIds = await app.evaluate(async (_, { base, marker, node, fixture }) => {
+  const serverIds = await app.evaluate(async (_, { base, marker, nativeMarker, bridgeFile, bridgePath, node, fixture }) => {
     const api = { mcpServers: { create: (...args) => global.__mcpSmoke.call('mcp:create', ...args) } }
     const oauth = await api.mcpServers.create({ name: 'synthetic-oauth', type: 'remote', url: `${base}/mcp`,
       oauth_metadata: { resource_url: `${base}/mcp`, authorization_server_url: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, client_id: 'synthetic-client', registration_method: 'manual', discovered_at: new Date().toISOString() } })
     const command = await api.mcpServers.create({ name: 'synthetic-command', type: 'local', command: node,
       args: [fixture, marker], environment: { SYNTHETIC_MCP_ENV: 'synthetic-live-env' } })
-    return [oauth.id, command.id]
-  }, { base, marker, node: process.execPath, fixture: path.join(repo, 'test/fixtures/mcp/command-server.mjs') })
+    const native = await api.mcpServers.create({ name: 'synthetic-native', type: 'local', command: node, args: [fixture, nativeMarker], environment: { SYNTHETIC_MCP_ENV: 'synthetic-live-env' } })
+    const bridge = await api.mcpServers.create({ name: 'synthetic-bridge', type: 'local', command: node, args: [bridgePath, bridgeFile] })
+    return [oauth.id, command.id, { serverId: native.id, stdioMode: 'direct' }, { serverId: bridge.id, stdioMode: 'direct' }]
+  }, { base, marker, nativeMarker, bridgeFile, bridgePath: path.join(repo, 'out/main/mcp-servers/http-bridge.js'), node: process.execPath, fixture: path.join(repo, 'test/fixtures/mcp/command-server.mjs') })
   console.log('SMOKE_SERVERS_CREATED')
   await app.evaluate((_, input) => global.__mcpSmoke.seedOAuth(input), { serverId: serverIds[0], access, refresh })
   console.log('SMOKE_OAUTH_SEEDED')
@@ -116,7 +151,7 @@ async function main() {
     const api = { agents: { create: (...args) => global.__mcpSmoke.call('agent:create', ...args) }, db: { createTask: (...args) => global.__mcpSmoke.call('db:createTask', ...args), updateTask: (...args) => global.__mcpSmoke.call('db:updateTask', ...args) } }
     const agent = await api.agents.create({ name: `Synthetic ${mode}`, server_url: 'http://127.0.0.1:1', config: {
       coding_agent: mode, auth_method: 'subscription', permission_mode: 'allow', harness_instance_id: instance?.id,
-      mcp_servers: serverIds, system_prompt: 'This is an isolated local test. Use only the three named MCP servers. Do not run shell commands, inspect credentials, edit files, or use other services.'
+      mcp_servers: serverIds, system_prompt: 'This is an isolated local test. Use only the named synthetic MCP servers. Do not inspect credential values, edit files, or use other services. Shell commands are prohibited except the explicit test that reports only empty or present for TWENTYX_MCP_SESSION_AUTHORIZATION.'
     } })
     const task = await api.db.createTask({ title: `Synthetic MCP test ${mode}`, description: 'Local MCP transport test with synthetic data.', status: 'not_started', repos: [] })
     return api.db.updateTask(task.id, { agent_id: agent.id })
@@ -126,7 +161,7 @@ async function main() {
   const agentId = task.agent_id
   const startedSession = await app.evaluate((_, { agentId, taskId }) => global.__mcpSmoke.call('agentSession:start', agentId, taskId, undefined, true), { agentId, taskId })
   sessionId = startedSession.sessionId
-  const prompt = message => `Use MCP only. First call task-management get_task with task_id=${taskId}. Then call synthetic-oauth echo with message=${message}. Then call synthetic-command echo with message=${message}. Return one short completion line. Do not run commands or call other tools.`
+  const prompt = message => `Use MCP only. First call task-management get_task with task_id=${taskId}. Then call synthetic-oauth echo with message=${message}. Then call synthetic-command echo with message=${message}. Then call synthetic-native echo with message=${message}. Return one short completion line. Do not run commands or call other tools.`
   async function send(message) {
     const before = oauthCalls.length
     console.log('SMOKE_SEND', message)
@@ -134,6 +169,8 @@ async function main() {
     console.log('SMOKE_SENT', message)
     const deadline = Date.now() + 120000
     while (Date.now() < deadline) {
+      assert(!interrupted, 'Test interrupted')
+      assert(!fakeServerError, 'Synthetic HTTP server failed')
       const text = fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : ''
       const snapshot = await app.evaluate((_, taskId) => global.__mcpSmoke.transcript(taskId), taskId)
       const serialized = JSON.stringify(snapshot)
@@ -152,11 +189,68 @@ async function main() {
   await sleep(3500)
   const transcript = await send('synthetic-after-expiry')
   assert(oauthCalls.at(-1).generation > firstGeneration, 'The held OAuth token did not refresh during the session')
+  const nativeRows = fs.readFileSync(nativeMarker, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const relayRows = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const nativeKeys = new Set(nativeRows.find(row => row.kind === 'start').environmentKeys)
+  const relayKeys = relayRows.find(row => row.kind === 'start').environmentKeys
+  const extraSecretNames = relayKeys.filter(name => /SECRET|TOKEN|KEY|AUTHORIZATION/i.test(name) && !nativeKeys.has(name))
+  assert.deepEqual(extraSecretNames, [], 'Relay inherited secrets not present in native stdio')
+  console.log('SMOKE_NATIVE_ENV_MATCH', mode)
+  if (longMode) {
+    const instruction = mode === 'codex'
+      ? 'Use built-in spawn_agent to create one sub-agent. Tell it to call synthetic-command wait with message=synthetic-long-relay. In parallel, you call synthetic-oauth wait with message=synthetic-long-gateway and synthetic-bridge wait with message=synthetic-long-bridge. Each call intentionally takes 315 seconds. Wait for the sub-agent and all tool results. Also run one shell check that prints only empty or present for TWENTYX_MCP_SESSION_AUTHORIZATION; never print its value. Do not stop early.'
+      : 'In parallel, call synthetic-command wait with message=synthetic-long-relay, synthetic-oauth wait with message=synthetic-long-gateway, and synthetic-bridge wait with message=synthetic-long-bridge. Each call intentionally takes 315 seconds. Wait for all three results. Do not stop early.'
+    console.log('SMOKE_LONG_START', mode)
+    await app.evaluate((_, { sessionId, taskId, agentId, instruction }) => global.__mcpSmoke.call('agentSession:send', sessionId, instruction, taskId, agentId), { sessionId, taskId, agentId, instruction })
+    const deadline = Date.now() + 1800000
+    let complete = false
+    while (Date.now() < deadline) {
+      assert(!interrupted, 'Test interrupted')
+      assert(!fakeServerError, 'Synthetic HTTP server failed')
+      const rows = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      const waits = rows.filter(row => row.name === 'wait')
+      assert(!rows.some(row => row.method === 'notifications/cancelled' && waits.some(wait => wait.pid === row.pid && wait.id === row.requestId)), 'The relay long call was cancelled')
+      if (oauthCalls.filter(call => call.message.startsWith('synthetic-long-') && call.finishedAt - call.startedAt >= 315000).length >= 2 && rows.some(row => row.kind === 'wait-completed' && row.message === 'synthetic-long-relay')) { complete = true; break }
+      await sleep(2000)
+    }
+    assert(complete, 'Long gateway, relay and bridge calls did not all complete')
+    console.log('SMOKE_LONG_PASSED', mode, oauthCalls.filter(call => call.message.startsWith('synthetic-long-')).map(call => ({ transport: call.transport, elapsedMs: call.finishedAt - call.startedAt })))
+    let final
+    const resultDeadline = Date.now() + 120000
+    while (Date.now() < resultDeadline) {
+      final = await app.evaluate((_, taskId) => global.__mcpSmoke.transcript(taskId), taskId)
+      const completed = ['synthetic-long-gateway', 'synthetic-long-bridge', 'synthetic-long-relay'].every(marker => final.parts.some(part => ['success', 'completed'].includes(part.tool?.status) && JSON.stringify(part.tool?.output).includes(marker)))
+      const shellChecked = mode !== 'codex' || final.parts.some(part => /bash|shell|exec|command/i.test(part.tool?.name ?? '') && JSON.stringify(part.tool?.input).includes('TWENTYX_MCP_SESSION_AUTHORIZATION') && shellOutput(part.tool?.output).trim() === 'empty')
+      if (completed && shellChecked) break
+      await sleep(1000)
+    }
+    assert(['synthetic-long-gateway', 'synthetic-long-bridge', 'synthetic-long-relay'].every(marker => final.parts.some(part => ['success', 'completed'].includes(part.tool?.status) && JSON.stringify(part.tool?.output).includes(marker))), 'The harness did not receive all long-call results')
+    if (mode === 'codex') {
+      assert(final.parts.some(part => /spawn|collab.*agent|subAgentActivity/i.test(part.tool?.name ?? '')), 'No real Codex sub-agent tool was observed')
+      assert(!final.parts.some(part => shellOutput(part.tool?.output).trim() === 'present' && /bash|shell|exec|command/i.test(part.tool?.name ?? '')), 'Codex shell received the transport credential')
+    }
+  }
+  if (mode === 'codex' && process.env.TWENTYX_MCP_SMOKE_SHELL_CHECK === '1') {
+    await app.evaluate((_, { sessionId, taskId, agentId }) => global.__mcpSmoke.call('agentSession:send', sessionId,
+      'Run exactly one shell boolean check for TWENTYX_MCP_SESSION_AUTHORIZATION. Print transport-env-empty if its value is empty and transport-env-present otherwise. Never print its value. This check is allowed by the synthetic test system prompt.', taskId, agentId), { sessionId, taskId, agentId })
+    const deadline = Date.now() + 120000
+    let checked = false
+    while (Date.now() < deadline) {
+      const snapshot = await app.evaluate((_, taskId) => global.__mcpSmoke.transcript(taskId), taskId)
+      const parts = snapshot.parts.filter(part => part.tool && /bash|shell|exec|command/i.test(part.tool.name ?? '') && JSON.stringify(part.tool.input).includes('TWENTYX_MCP_SESSION_AUTHORIZATION'))
+      assert(!parts.some(part => shellOutput(part.tool.output).includes('transport-env-present')), 'Codex shell inherited the transport token')
+      if (parts.some(part => shellOutput(part.tool.output).includes('transport-env-empty'))) { checked = true; break }
+      await sleep(1000)
+    }
+    assert(checked, 'No successful Codex shell environment check was observed')
+    console.log('SMOKE_SHELL_TOKEN_EMPTY')
+  }
   const processLines = await app.evaluate(() => global.__mcpSmoke.processes())
   assert(!processLines.includes('Bearer '), 'A bearer credential reached process arguments')
   const rows = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   const starts = rows.filter(row => row.kind === 'start')
-  assert(starts.length === 1, 'A session started more than one command process')
+  assert(starts.length >= 1, 'No command process was started')
+  assert(new Set(starts.map(row => row.ppid)).size === 1, 'A session started more than one guardian')
   for (const row of starts) assert(processLines.split('\n').some(line => new RegExp(`^\\s*${row.ppid}\\s`).test(line) && line.includes('command-worker.js')), 'The real harness used native stdio instead of the relay')
   await app.evaluate((_, taskId) => global.__mcpSmoke.call('agentSession:stopByTaskId', taskId), taskId)
   for (const row of starts) {
@@ -192,7 +286,9 @@ async function main() {
     restarted = true
   }
   assert(!credentials.some(value => rawLogs.includes(value)), 'A provider credential reached app logs')
-  console.log(JSON.stringify({ mode, bootMs, bootProcesses, taskManagement: 'tested live', oauth: 'real harness with local fake server',
+  const network = await app.evaluate(() => global.__mcpSmoke.network())
+  assert(network.filter(attempt => !attempt.allowed).every(attempt => attempt.port === canary.address().port), 'Unexpected local-service attempt')
+  console.log(JSON.stringify({ mode, longMode, nativeEnvironmentMatched: true, localCanaryRequests: canaryRequests, bootMs, bootProcesses, taskManagement: 'tested live', oauth: 'real harness with local fake server',
     resumed, restarted, oauthCalls: oauthCalls.length, firstGeneration, finalGeneration: oauthCalls.at(-1).generation,
     commandStarts: starts.length, commandProcessesAfterStop: 0, bearerOnArgv: false, providerTokenInTranscript: false,
     transcriptParts: Array.isArray(transcript.parts) ? transcript.parts.length : undefined }))
@@ -203,6 +299,7 @@ main().catch(error => { console.error('SMOKE_FAILED', error.name, redact(error.s
     try { if (taskId) await app.evaluate((_, taskId) => global.__mcpSmoke.call('agentSession:stopByTaskId', taskId), taskId) } catch {}
     try { await app.close() } catch { app.process().kill('SIGTERM') }
   }
+  if (canary) { canary.closeAllConnections(); await new Promise(resolve => canary.close(resolve)) }
   if (oauthServer) { oauthServer.closeAllConnections(); await new Promise(resolve => oauthServer.close(resolve)) }
   // Keep only redacted diagnostics in this private temporary directory.
   fs.writeFileSync(path.join(root, 'app-redacted.log'), redact(rawLogs), { mode: 0o600 })

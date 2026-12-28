@@ -1613,7 +1613,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
   private convertMcpServers(servers: Record<string, McpServerConfig> | undefined, session: AcpSession): AcpV1McpServer[] {
     if (!servers) return []
     const result: AcpV1McpServer[] = []
-    for (const [name, config] of Object.entries(routeMcpCommands(servers, session.mcpEnvironment ?? this.buildEnv(session.config), session.config.workspaceDir)!)) {
+    for (const [name, config] of Object.entries(routeMcpCommands(Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, { ...server, stdioMode: 'direct' as const }])), session.mcpEnvironment ?? this.buildEnv(session.config), session.config.workspaceDir)!)) {
       if (config.type === 'stdio') {
         const envArray = config.env ? Object.entries(config.env).map(([k, v]) => ({ name: k, value: v })) : []
         result.push({ name, command: config.command ?? '', args: config.args || [], env: envArray } as AcpV1McpServer)

@@ -1,5 +1,5 @@
 // Test entry only. It does not ship in the application build.
-const { app, safeStorage, ipcMain, BrowserWindow } = require('electron')
+const { app, safeStorage, ipcMain, BrowserWindow, session } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const cp = require('node:child_process')
@@ -18,13 +18,38 @@ app.commandLine.appendSwitch('user-data-dir', profile)
 
 // Keep the real mobile listener's code path, but allocate a separate test port.
 const allowedPorts = new Set([Number(process.env.TWENTYX_MCP_SMOKE_OAUTH_PORT)])
+const networkAttempts = []
+function checkLocal(host, port) {
+  if (['localhost', '127.0.0.1', '::1', '[::1]', '::ffff:127.0.0.1'].includes(host)) {
+    const allowed = allowedPorts.has(Number(port))
+    networkAttempts.push({ port: Number(port), allowed })
+    if (!allowed) throw new Error('Isolated test refused an existing local service')
+  }
+}
+const originalFetch = global.fetch
+global.fetch = function (input, init) {
+  const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+  checkLocal(url.hostname, url.port || (url.protocol === 'https:' ? 443 : 80))
+  return originalFetch(input, init)
+}
+app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest((details, done) => {
+  try { const url = new URL(details.url); if (/^https?:$|^wss?:$/.test(url.protocol)) checkLocal(url.hostname, url.port || 80); done({}) }
+  catch { done({ cancel: true }) }
+}))
+const serverEmit = require('node:http').Server.prototype.emit
+require('node:http').Server.prototype.emit = function (event, ...args) {
+  if (event === 'request') {
+    const [request, response] = args
+    response.once('finish', () => console.log('SMOKE_HTTP', request.method, request.url.split('?')[0], response.statusCode))
+  }
+  return serverEmit.call(this, event, ...args)
+}
 const connect = net.Socket.prototype.connect
 net.Socket.prototype.connect = function (...args) {
-  const options = typeof args[0] === 'object' ? args[0] : { port: args[0], host: typeof args[1] === 'string' ? args[1] : 'localhost' }
+  const first = Array.isArray(args[0]) ? args[0][0] : args[0]
+  const options = typeof first === 'object' ? first : { port: args[0], host: typeof args[1] === 'string' ? args[1] : 'localhost' }
   const host = options.host ?? 'localhost'
-  if (['localhost', '127.0.0.1', '::1'].includes(host) && options.port && !allowedPorts.has(Number(options.port))) {
-    throw new Error('Isolated test refused an existing local service')
-  }
+  if (options.port) checkLocal(host, options.port)
   return connect.apply(this, args)
 }
 // The test covers task agents. Do not start the unrelated default Mastermind.
@@ -75,6 +100,7 @@ global.__mcpSmoke = {
     assert(!args.includes('mastermind-session'))
     return handlers.get(channel)({ sender: BrowserWindow.getAllWindows()[0].webContents }, ...args)
   },
+  network: () => networkAttempts,
   profile: () => app.getPath('userData'),
   processes: ownedProcessLines,
   transcript(taskId) {

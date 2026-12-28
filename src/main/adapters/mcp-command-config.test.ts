@@ -20,7 +20,7 @@ it.skipIf(process.platform === 'win32')('preserves command, args, cwd, inherited
   const result = routeMcpCommands(servers, { PATH: '/inherited/bin', INHERITED: 'synthetic' }, '/synthetic/workspace')!
   expect(registerMcpCommandTarget).toHaveBeenCalledWith(credential.sessionId, 'synthetic', {
     command: 'synthetic-command', args: ['literal argument'], cwd: '/synthetic/workspace',
-    env: { PATH: '/synthetic/bin', INHERITED: 'synthetic', SYNTHETIC_SECRET: 'synthetic-secret' }
+    env: { PATH: '/synthetic/bin', INHERITED: 'synthetic', SYNTHETIC_SECRET: 'synthetic-secret' }, redactions: [credential.authorization, credential.authorization.slice(7)]
   }, expect.any(Object))
   expect(result.synthetic).toEqual({ type: 'http', url: 'http://127.0.0.1:1234/command', headers: { Authorization: credential.authorization } })
   expect(JSON.stringify(result)).not.toContain('synthetic-secret')

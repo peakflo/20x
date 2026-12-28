@@ -152,7 +152,7 @@ export function registerMcpProxyTarget(
 /** Register a lazy command transport on this same authenticated gateway. */
 export function registerMcpCommandTarget(
   sessionId: string, serverKey: string, spec: McpCommandSpec,
-  options: { workerPath?: string; idleMs?: number; isAllowed?: () => boolean } = {}
+  options: { workerPath?: string; idleMs?: number; maxConnections?: number; isAllowed?: () => boolean } = {}
 ): string | null {
   if (!port) return null
   const signature = createHash('sha256').update(JSON.stringify({ ...spec, env: Object.fromEntries(Object.entries(spec.env).sort(([a], [b]) => a.localeCompare(b))) })).digest('hex')
@@ -171,7 +171,7 @@ export function registerMcpCommandTarget(
   sessionOwners.set(id, sessionId)
   upstreamSessions.set(id, new Set())
   if (options.isAllowed) routePolicies.set(id, options.isAllowed)
-  commandRoutes.set(id, new McpCommandRelay(supervisor, spec, options.idleMs))
+  commandRoutes.set(id, new McpCommandRelay(supervisor, spec, options.idleMs, options.maxConnections))
   return `http://127.0.0.1:${port}/${id}`
 }
 
@@ -371,6 +371,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       }), body)
     }
     const forwarded: Record<string, string> = {}
+    if (command) for (const key of ownedSessions) if (!command.sessionIds().has(key)) ownedSessions.delete(key)
     for (const [key, value] of Object.entries(req.headers)) {
       if (!hopHeaders.has(key) && value !== undefined) forwarded[key] = Array.isArray(value) ? value.join(', ') : value
     }

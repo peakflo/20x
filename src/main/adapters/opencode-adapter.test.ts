@@ -1186,6 +1186,7 @@ it.skipIf(process.platform === 'win32')('registers assigned command servers as s
     const adapter = new OpencodeAdapter() as unknown as {
       registerMcpServers(client: unknown, servers: unknown, directory: string): Promise<unknown>
     }
+    Object.assign(adapter, { serverInstance: {} })
     await adapter.registerMcpServers({ mcp: { add } }, {
       'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
       synthetic: { type: 'stdio', command: 'synthetic-command', args: [] }
@@ -1193,5 +1194,20 @@ it.skipIf(process.platform === 'win32')('registers assigned command servers as s
     expect(add).toHaveBeenCalledWith({ body: { name: 'synthetic', config: { type: 'remote',
       url: 'http://127.0.0.1:1234/command', headers: { Authorization: credential.authorization } } }, query: { directory: '/synthetic' } })
     expect(add).toHaveBeenCalledTimes(2)
+  } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
+})
+
+it('leaves command launch with an adopted OpenCode server instead of sending the host environment', async () => {
+  const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: 'synthetic', scope: { taskId: 'synthetic', parentTaskId: null, artifactTaskId: 'synthetic' } })
+  const relay = vi.spyOn(gateway, 'registerMcpCommandTarget')
+  const add = vi.fn(async ({ body }) => ({ data: { [body.name]: { status: 'connected' } } }))
+  const adapter = new OpencodeAdapter() as unknown as { registerMcpServers(client: unknown, servers: unknown, directory: string): Promise<unknown> }
+  try {
+    await adapter.registerMcpServers({ mcp: { add } }, {
+      'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
+      synthetic: { type: 'stdio', command: 'synthetic-native', args: [], env: { EXPLICIT: 'synthetic' } }
+    }, '/synthetic')
+    expect(add).toHaveBeenCalledWith({ body: { name: 'synthetic', config: { type: 'local', command: ['synthetic-native'], environment: { EXPLICIT: 'synthetic' } } }, query: { directory: '/synthetic' } })
+    expect(relay).not.toHaveBeenCalled()
   } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
 })

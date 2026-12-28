@@ -1,3 +1,4 @@
+vi.mock('./mcp-worker-runtime', () => ({ primeMcpWorkerRuntime: async () => null, mcpWorkerRuntime: () => null }))
 import { registerMcpProxyTarget, getMcpAuthProxyPort } from './mcp-auth-proxy'
 import { mcpSessionRegistry } from './mcp-session-registry'
 /* eslint-disable @typescript-eslint/no-explicit-any */

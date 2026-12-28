@@ -1,10 +1,11 @@
+import { McpStderrTail, mcpDiagnosticSecrets } from '../mcp-command-diagnostics'
 /** One guardian per agent session. IPC disconnect also runs cleanup after a host crash. */
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import type { McpCommandHostMessage, McpCommandWorkerMessage } from '../mcp-command-protocol'
 
-type Entry = { child: ChildProcessByStdio<Writable, Readable, null>; closing?: Promise<void> }
+type Entry = { child: ChildProcessByStdio<Writable, Readable, Readable>; tail: McpStderrTail; closing?: Promise<void> }
 const children = new Map<string, Entry>()
 let shuttingDown = false
 
@@ -35,8 +36,9 @@ function stopChild(key: string): Promise<void> {
       await new Promise(resolve => setTimeout(resolve, 20))
     }
     if (groupExists(entry.child.pid)) signalGroup(entry.child.pid, 'SIGKILL')
+    await new Promise<void>(resolve => setImmediate(resolve))
     children.delete(key)
-    reply({ kind: 'closed', key })
+    reply({ kind: 'closed', key, diagnostic: entry.tail.read() })
   })()
   return entry.closing
 }
@@ -65,9 +67,14 @@ process.on('message', (input: McpCommandHostMessage) => {
   const { spec, key } = input
   const child = spawn(spec.command, spec.args, {
     cwd: spec.cwd, env: spec.env, detached: true,
-    stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true
+    stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true
   })
-  children.set(key, { child })
+  const secrets = mcpDiagnosticSecrets(spec.env, spec.args, spec.redactions)
+  const tail = new McpStderrTail(secrets)
+  children.set(key, { child, tail })
+  const stderrDecoder = new StringDecoder('utf8')
+  child.stderr.on('data', (chunk: Buffer) => tail.append(stderrDecoder.write(chunk)))
+  child.stderr.on('error', () => undefined)
   child.stdin.on('error', () => { void stopChild(key) })
   child.stdout.on('error', () => { void stopChild(key) })
   child.once('spawn', () => { if (child.pid) reply({ kind: 'started', key, pid: child.pid }) })

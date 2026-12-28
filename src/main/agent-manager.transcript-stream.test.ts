@@ -1,3 +1,4 @@
+vi.mock('./mcp-worker-runtime', () => ({ primeMcpWorkerRuntime: async () => null, mcpWorkerRuntime: () => null }))
 /**
  * Sender side of the transcript delta stream, through the REAL AgentManager
  * write-through path and a real (in-memory) transcript store.

@@ -1,3 +1,4 @@
+import { primeMcpWorkerRuntime } from './mcp-worker-runtime'
 import { sessionErrorClass, type FreshSessionIntent } from '../shared/session-lifecycle'
 import { isEnterpriseApiUrl } from './enterprise-url'
 import { finishSessionFeedback, updateTaskFromUser } from './session-feedback'
@@ -1617,6 +1618,7 @@ export class AgentManager extends EventEmitter {
   private async buildMcpServersForAdapter(agentId: string, opts?: { sessionTaskId?: string; ensureTaskManagement?: boolean; taskScope?: { taskId: string; parentTaskId: string }; artifactTaskId?: string }): Promise<Record<string, McpServerConfig>> {
     const agent = this.db.getAgent(agentId)
     const mcpEntries = agent?.config?.mcp_servers || []
+    await primeMcpWorkerRuntime()
     const result: Record<string, McpServerConfig> = {}
     // Ensure the task API server is ready before building MCP configs
     // (startTaskApiServer is fire-and-forget during DB init, may not be done yet)

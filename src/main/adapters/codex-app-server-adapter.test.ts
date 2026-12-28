@@ -41,6 +41,7 @@ interface AppServerAdapterPrivate {
     summary: string
   }
   buildConfigOverrides(config: {
+    authMethod?: 'api_key' | 'subscription'
     workspaceDir: string
     reasoningEffort?: string
     sandboxMode?: 'read-only' | 'workspace-write' | 'danger-full-access'
@@ -1499,7 +1500,9 @@ it.skipIf(isWindows)('keeps the session bearer in an environment reference and r
   } })
   const relay = vi.spyOn(gateway, 'registerMcpCommandTarget').mockReturnValue('http://127.0.0.1:1234/command')
   try {
-    const config = adapterPrivate(new CodexAppServerAdapter()).buildConfigOverrides({ workspaceDir: '/synthetic',
+    const adapter = adapterPrivate(new CodexAppServerAdapter())
+    const buildEnv = vi.spyOn(adapter, 'buildEnvironment')
+    const config = adapter.buildConfigOverrides({ authMethod: 'api_key', workspaceDir: '/synthetic',
       mcpServers: {
         'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
         synthetic: { type: 'stdio', command: 'synthetic-command', args: ['synthetic-argument'] }
@@ -1513,5 +1516,7 @@ it.skipIf(isWindows)('keeps the session bearer in an environment reference and r
       synthetic: { url: 'http://127.0.0.1:1234/command', env_http_headers: { Authorization: 'TWENTYX_MCP_SESSION_AUTHORIZATION' } }
     })
     expect(relay).toHaveBeenCalledTimes(1)
+    expect(buildEnv).not.toHaveBeenCalled()
+    expect(config['shell_environment_policy.set.TWENTYX_MCP_SESSION_AUTHORIZATION']).toBe('')
   } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
 })

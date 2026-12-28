@@ -1,3 +1,4 @@
+vi.mock('./mcp-worker-runtime', () => ({ primeMcpWorkerRuntime: async () => null, mcpWorkerRuntime: () => null }))
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 vi.mock('child_process', () => ({ spawn: vi.fn(), execFile: vi.fn() }))

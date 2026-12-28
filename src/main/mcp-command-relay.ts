@@ -7,9 +7,10 @@ type RpcMessage = Parameters<WebStandardStreamableHTTPServerTransport['send']>[0
 type RpcId = string | number
 
 /** A transparent MCP transport. It does not interpret or combine tool catalogs. */
-export class McpCommandRelay {
+class McpCommandConnection {
   private transport?: WebStandardStreamableHTTPServerTransport
   private key?: string
+  private used = false
   private pending = new Set<RpcId>()
   private clientPending = new Set<RpcId>()
   private progress = new Map<string | number, RpcId>()
@@ -23,24 +24,25 @@ export class McpCommandRelay {
   constructor(
     private readonly supervisor: McpCommandSupervisor,
     private readonly spec: McpCommandSpec,
-    private readonly idleMs = 5 * 60 * 1000
+    private readonly idleMs = 5 * 60 * 1000,
+    private readonly onClosed: () => void = () => undefined
   ) {}
 
   private armIdle(): void {
     clearTimeout(this.idleTimer)
-    if (!this.pending.size && !this.clientPending.size && this.transport) {
+    if (!this.used && !this.pending.size && !this.clientPending.size && this.transport) {
       this.idleTimer = setTimeout(() => { void this.reset() }, this.idleMs)
       this.idleTimer.unref()
     }
   }
 
-  private reset(failed = false): Promise<void> {
+  private reset(failed = false, diagnostic = ''): Promise<void> {
     if (this.resetting) return this.resetting
-    this.resetting = this.performReset(failed).finally(() => { this.resetting = undefined })
+    this.resetting = this.performReset(failed, diagnostic).finally(() => { this.resetting = undefined })
     return this.resetting
   }
 
-  private async performReset(failed: boolean): Promise<void> {
+  private async performReset(failed: boolean, diagnostic = ''): Promise<void> {
     clearTimeout(this.idleTimer)
     const transport = this.transport
     const key = this.key
@@ -55,12 +57,13 @@ export class McpCommandRelay {
     this.eventSignal = undefined
     if (failed && transport) {
       await Promise.all(pending.map(id => transport.send({ jsonrpc: '2.0', id,
-        error: { code: -32000, message: 'MCP command stopped. Start a new MCP connection before trying again.' }
+        error: { code: -32000, message: 'MCP command stopped. Start a new MCP connection before trying again.' + (diagnostic ? `\nServer stderr:\n${diagnostic}` : '') }
       }).catch(() => undefined)))
     }
     const stopped = key ? this.supervisor.stop(key) : undefined
     await transport?.close()
     await stopped
+    this.onClosed()
   }
 
   close(): Promise<void> { this.ended = true; return this.reset() }
@@ -76,6 +79,7 @@ export class McpCommandRelay {
     this.transport = transport
     this.key = key
     transport.onmessage = (message) => {
+      if ('id' in message && 'method' in message && !['initialize', 'ping', 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list'].includes(message.method)) this.used = true
       if ('id' in message && !('method' in message)) this.clientPending.delete(message.id!)
       if ('id' in message && 'method' in message) {
         this.pending.add(message.id)
@@ -112,7 +116,7 @@ export class McpCommandRelay {
           }
           this.armIdle()
         },
-        closed: () => { if (this.transport === transport) void this.reset(true) }
+        closed: diagnostic => { if (this.transport === transport) void this.reset(true, diagnostic) }
       }).then(() => {
         if (this.transport === transport) { this.supervisor.send(key, message); this.armIdle() }
       }).catch(() => { if (this.transport === transport) void this.reset(true) })
@@ -157,5 +161,48 @@ export class McpCommandRelay {
       for (const message of queued) await transport.send(message)
     }
     return response
+  }
+}
+
+/** A route can have several clients, for example a harness and its sub-agents. */
+export class McpCommandRelay {
+  private sessions = new Map<string, McpCommandConnection>()
+  private opening = new Set<McpCommandConnection>()
+  private ended = false
+  constructor(private supervisor: McpCommandSupervisor, private spec: McpCommandSpec,
+    private idleMs = 5 * 60 * 1000, private cap = 16) {}
+  sessionIds(): Set<string> { return new Set(this.sessions.keys()) }
+  async close(): Promise<void> {
+    this.ended = true
+    await Promise.all([...new Set([...this.sessions.values(), ...this.opening])].map(connection => connection.close()))
+    this.sessions.clear()
+    this.opening.clear()
+  }
+  async handle(request: Request, body?: Buffer): Promise<Response> {
+    if (this.ended) return Response.json({ error: 'mcp_session_ended' }, { status: 401 })
+    const id = request.headers.get('mcp-session-id')
+    if (id) {
+      const connection = this.sessions.get(id)
+      if (!connection) return Response.json({ error: 'mcp_session_expired' }, { status: 404 })
+      const response = await connection.handle(request, body)
+      if (request.method === 'DELETE' && response.ok) { this.sessions.delete(id); await connection.close() }
+      return response
+    }
+    let method: string | undefined
+    try { method = body?.length ? JSON.parse(body.toString()).method : undefined } catch { /* invalid */ }
+    if (method !== 'initialize') return Response.json({ error: 'mcp_initialize_required' }, { status: 404 })
+    if (this.sessions.size + this.opening.size >= this.cap) return Response.json({ error: 'mcp_connection_limit' }, { status: 429 })
+    const connection: McpCommandConnection = new McpCommandConnection(this.supervisor, this.spec, this.idleMs, () => {
+      for (const [key, value] of this.sessions) if (value === connection) this.sessions.delete(key)
+      this.opening.delete(connection)
+    })
+    this.opening.add(connection)
+    try {
+      const response = await connection.handle(request, body)
+      const session = response.headers.get('mcp-session-id')
+      if (response.ok && session && !this.ended) this.sessions.set(session, connection)
+      else await connection.close()
+      return response
+    } finally { this.opening.delete(connection) }
   }
 }

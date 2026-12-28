@@ -23,14 +23,16 @@ it.skipIf(process.platform === 'win32')('writes named gateway entries with the P
   const file = adapter.buildMcpConfig({ agentId: 'synthetic', taskId: 'synthetic', workspaceDir: home.path,
     mcpServers: {
       'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
-      synthetic: { type: 'stdio', command: 'synthetic-command', args: [] }
+      synthetic: { type: 'stdio', command: 'synthetic-command', args: [] },
+      expansion: { type: 'stdio', command: 'node', args: ['${HOME}/server.js'] }
     }
   }, { PATH: '/synthetic/bin' })
   expect(file.startsWith(home.path)).toBe(true)
   const document = JSON.parse(readFileSync(file, 'utf8'))
   expect(document.settings.directTools).toBe(false)
   expect(document.mcpServers.synthetic).toMatchObject({ url: 'http://127.0.0.1:1234/command', headers: { Authorization: credential.authorization } })
-  expect(Object.keys(document.mcpServers)).toHaveLength(2)
+  expect(Object.keys(document.mcpServers)).toHaveLength(3)
   expect(statSync(file).mode & 0o777).toBe(0o600)
   expect(readFileSync(file, 'utf8')).not.toContain('synthetic-command')
+  expect(document.mcpServers.expansion).toMatchObject({ command: 'node', args: ['${HOME}/server.js'] })
 })

@@ -93,6 +93,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
   onDataAvailable?: (sessionId: string) => void
   private sdkLoading: Promise<void> | null = null
   private serverInstance: unknown = null
+  private serverEnvironment?: NodeJS.ProcessEnv
   private serverUrl: string | null = null
   private serverStarting: Promise<void> | null = null
   /** The shared V2 SDK client created alongside the server via createOpencode */
@@ -323,7 +324,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
     const attached: string[] = []
     const failed: string[] = []
 
-    for (const [name, mcpConfig] of Object.entries(routeMcpCommands(mcpServers, process.env, workspaceDir ?? process.cwd())!)) {
+    for (const [name, mcpConfig] of Object.entries(routeMcpCommands(this.serverInstance ? mcpServers : Object.fromEntries(Object.entries(mcpServers).map(([name, server]) => [name, { ...server, stdioMode: 'direct' as const }])), { ...(this.serverEnvironment ?? process.env), NODE_NO_WARNINGS: '1' }, workspaceDir ?? process.cwd())!)) {
       try {
         const mcpAddConfig = mcpConfig.type === 'http'
           ? { type: 'remote' as const, url: mcpConfig.url ?? '', headers: mcpConfig.headers }
@@ -911,6 +912,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         if (accessibleUrl) {
           this.serverUrl = accessibleUrl
           this.serverInstance = null
+          this.serverEnvironment = undefined
           // Create a V2 client for the existing server (has global.health())
           this.sharedClient = OpenCodeV2Client!.createOpencodeClient({
             baseUrl: accessibleUrl
@@ -957,6 +959,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         const mergedConfig = buildMergedOpencodeConfig(extraConfig, this.db)
 
         console.log(`[OpencodeAdapter] Creating opencode instance at ${hostname}:${port} via SDK v2 createOpencode`)
+        const serverEnvironment = { ...process.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(mergedConfig) }
         const { client, server } = await OpenCodeV2!.createOpencode({
           hostname,
           port,
@@ -965,6 +968,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         })
 
         this.serverInstance = server
+        this.serverEnvironment = serverEnvironment
         this.serverUrl = server.url
         this.sharedClient = client
         // Create a separate client with bounded timeout for quick operations
