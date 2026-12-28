@@ -156,7 +156,7 @@ describe('EnterpriseLoginModal — 2FA code challenge', () => {
       status: 'error',
       code: 'MFA_LOCKED',
       message: 'Too many attempts.',
-      lockedUntil: '2026-12-27T12:15:00.000Z'
+      lockedUntil: new Date(Date.now() + 60_000).toISOString()
     })
 
     render(<EnterpriseLoginModal open onClose={vi.fn()} />)
@@ -169,6 +169,45 @@ describe('EnterpriseLoginModal — 2FA code challenge', () => {
     expect(input).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Verify' })).toBeDisabled()
     expect(useEnterpriseStore.getState().authStep?.step).toBe('mfa_code')
+  })
+
+  it('re-enables the code field and clears the lockout alert after the pause ends', async () => {
+    vi.useFakeTimers()
+    try {
+      setStep({
+        step: 'mfa_code',
+        factors: [{ id: 'factor-1', friendlyName: null }]
+      })
+      const pending = deferred<{ status: 'error'; code: string; message: string; lockedUntil: string }>()
+      const lockedUntil = new Date(Date.now() + 60_000).toISOString()
+      api.verifyMfaCode.mockReturnValueOnce(pending.promise)
+
+      render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+      const input = screen.getByLabelText('6-digit code')
+      fireEvent.change(input, { target: { value: '000000' } })
+
+      await act(async () =>
+        pending.resolve({
+          status: 'error',
+          code: 'MFA_LOCKED',
+          message: 'Too many attempts.',
+          lockedUntil
+        })
+      )
+      expect(input).toBeDisabled()
+      expect(screen.getByText(/Too many attempts/)).toBeInTheDocument()
+
+      await act(async () => {
+        vi.advanceTimersByTime(60_001)
+      })
+      expect(input).not.toBeDisabled()
+      expect(screen.queryByText(/Too many attempts/)).not.toBeInTheDocument()
+
+      fireEvent.change(input, { target: { value: '123456' } })
+      expect(input).toHaveValue('123456')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('cancelling midway clears the step and signs the fresh sign-in out', async () => {

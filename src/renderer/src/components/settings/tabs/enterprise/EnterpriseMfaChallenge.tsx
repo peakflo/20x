@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
@@ -38,14 +38,39 @@ export function EnterpriseMfaChallenge({
   const [recoveryCode, setRecoveryCode] = useState('')
   const [error, setError] = useState<EnterpriseSecurityError | null>(null)
   const [lockedUntil, setLockedUntil] = useState<string | null>(null)
+  const [lockoutExpiresAt, setLockoutExpiresAt] = useState<number | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
-  const locked = Boolean(lockedUntil) || isMfaLocked(error)
+  const locked = lockoutExpiresAt !== null ? Date.now() < lockoutExpiresAt : isMfaLocked(error)
+
+  const startLockout = (result: EnterpriseSecurityError) => {
+    const parsed = result.lockedUntil ? Date.parse(result.lockedUntil) : NaN
+    const expiresAt = Number.isNaN(parsed) ? Date.now() + 15 * 60 * 1000 : parsed
+    setLockedUntil(result.lockedUntil ?? null)
+    setLockoutExpiresAt(expiresAt)
+  }
+
+  useEffect(() => {
+    if (lockoutExpiresAt === null) return
+    const clearLockout = () => {
+      setLockoutExpiresAt(null)
+      setLockedUntil(null)
+      setError((current) => (current && isMfaLocked(current) ? null : current))
+    }
+    const delay = lockoutExpiresAt - Date.now()
+    if (delay <= 0) {
+      clearLockout()
+      return
+    }
+    const timer = setTimeout(clearLockout, delay)
+    return () => clearTimeout(timer)
+  }, [lockoutExpiresAt])
 
   const switchMode = (next: ChallengeMode) => {
     if (submitting) return
     setError(null)
     setLockedUntil(null)
+    setLockoutExpiresAt(null)
     setMode(next)
   }
 
@@ -60,7 +85,7 @@ export function EnterpriseMfaChallenge({
     try {
       const result = await verifyMfaCode(value, factorId)
       if (result.status === 'error') {
-        if (isMfaLocked(result)) setLockedUntil(result.lockedUntil ?? null)
+        if (isMfaLocked(result)) startLockout(result)
         setError(result)
         setCode('')
         return
@@ -84,6 +109,7 @@ export function EnterpriseMfaChallenge({
     setCode(next)
     setError(null)
     setLockedUntil(null)
+    setLockoutExpiresAt(null)
     // 6-digit codes submit automatically.
     if (isCompleteMfaCode(next) && !submitting && !locked) {
       void submitCode(next)
@@ -109,7 +135,7 @@ export function EnterpriseMfaChallenge({
     try {
       const result = await verifyRecoveryCode(value)
       if (result.status === 'error') {
-        if (isMfaLocked(result)) setLockedUntil(result.lockedUntil ?? null)
+        if (isMfaLocked(result)) startLockout(result)
         setError(result)
         return
       }
