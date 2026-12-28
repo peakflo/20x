@@ -420,7 +420,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     try { rpc = JSON.parse(body?.toString() ?? '') } catch { /* non-RPC request */ }
     const watched = !command && rpc?.id !== undefined && rpc?.id !== null
       && !/wait_for_(sibling_)?subtasks$/.test(rpc?.params?.name ?? '')
-    if (watched) releaseDeadline = watchRemoteMcpCall(activityKey, () => {
+    const remoteWatch = watched ? watchRemoteMcpCall(activityKey, () => {
       const message = 'Remote MCP server sent no response data or progress for 30 minutes. Try this tool again.'
       const result = rpc?.method === 'tools/call'
         ? { result: { isError: true, content: [{ type: 'text', text: message }] } }
@@ -432,9 +432,14 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       }
       finishCall()
       controller.abort()
-    })
+    }) : undefined
+    releaseDeadline = () => remoteWatch?.close()
+    const responseActivity = (): void => {
+      if (req.method === 'GET') noteRemoteMcpData(activityKey)
+      else remoteWatch?.renew()
+    }
     let response = commandResponse ?? await send(token)
-    if (!command) noteRemoteMcpData(activityKey)
+    if (!command) responseActivity()
     if (response.status === 401 && tokenProvider) {
       await response.body?.cancel()
       let refreshed: string | null | undefined
@@ -442,7 +447,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!refreshed || refreshed === token) { signInRequired(); return }
       if (!authorized() || targets.get(id) !== base || controller.signal.aborted) { refuse(res, 401, 'invalid_mcp_credential'); return }
       response = await send(refreshed)
-      noteRemoteMcpData(activityKey)
+      responseActivity()
       if (response.status === 401) { await response.body?.cancel(); signInRequired(); return }
     }
     if (response.status >= 300 && response.status < 400) {
@@ -465,7 +470,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!hopHeaders.has(key) && !['content-encoding', 'content-length', 'set-cookie', 'www-authenticate', 'cache-control'].includes(key)) responseHeaders[key] = value
     })
     if (!command) {
-      await forwardRemoteMcpResponse(response, res, activityKey, controller.signal, responseHeaders, !!watched, releaseDeadline)
+      await forwardRemoteMcpResponse(response, res, controller.signal, responseHeaders, !!watched, releaseDeadline, responseActivity)
       return
     }
     res.writeHead(response.status, responseHeaders)

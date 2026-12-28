@@ -10,7 +10,7 @@ import { pendingMcpCalls } from './mcp-pending-calls'
 it('uses one thirty-minute idle budget, renewed only within the same route/session', () => {
   vi.useFakeTimers()
   const expired = vi.fn()
-  const stop = watchRemoteMcpCall('route/session', expired)
+  const watch = watchRemoteMcpCall('route/session', expired)
   try {
     expect(REMOTE_MCP_INACTIVITY_TIMEOUT_MS).toBe(30 * 60_000)
     vi.advanceTimersByTime(29 * 60_000)
@@ -20,11 +20,24 @@ it('uses one thirty-minute idle budget, renewed only within the same route/sessi
     noteRemoteMcpData('different-route/session')
     vi.advanceTimersByTime(60_000)
     expect(expired).toHaveBeenCalledOnce()
-    stop()
+    watch.close()
     noteRemoteMcpData('route/session')
     vi.advanceTimersByTime(REMOTE_MCP_INACTIVITY_TIMEOUT_MS)
     expect(expired).toHaveBeenCalledOnce()
-  } finally { stop(); vi.useRealTimers() }
+  } finally { watch.close(); vi.useRealTimers() }
+})
+
+it('does not renew a different POST call from response bytes on the same session', () => {
+  vi.useFakeTimers()
+  const a = vi.fn(), b = vi.fn()
+  const first = watchRemoteMcpCall('shared', a), second = watchRemoteMcpCall('shared', b)
+  try {
+    vi.advanceTimersByTime(29 * 60_000)
+    first.renew()
+    vi.advanceTimersByTime(60_000)
+    expect(a).not.toHaveBeenCalled()
+    expect(b).toHaveBeenCalledOnce()
+  } finally { first.close(); second.close(); vi.useRealTimers() }
 })
 
 describe('remote-only call deadline through the real HTTP gateway', () => {
@@ -101,6 +114,24 @@ describe('remote-only call deadline through the real HTTP gateway', () => {
     expect(mcpSessionRegistry.resolve(target.credential.authorization, target.credential.sessionId)).not.toBeNull()
     target.setMode('ok')
     expect(JSON.parse((await target.post('next')).text).result.content[0].text).toBe('still usable')
+  })
+
+  it('keeps concurrent POST deadlines independent on the same route/session', async () => {
+    const target = await setup()
+    const deadlines = captureDeadlines()
+    target.setMode('hang')
+    const hung = target.post('hung')
+    await target.arrived()
+    const hungDeadline = deadlines.at(-1)!
+    target.setMode('partial-json')
+    const active = target.post('active')
+    await target.arrived()
+    await vi.waitFor(() => expect(deadlines.length).toBeGreaterThan(3))
+    hungDeadline()
+    expect(JSON.parse((await hung).text).result.isError).toBe(true)
+    expect(pendingMcpCalls.hasRemote(target.credential.sessionId)).toBe(true)
+    deadlines.at(-1)!()
+    expect(JSON.parse((await active).text).result.isError).toBe(true)
   })
 
   it('renews a pending POST from GET progress on the same upstream session', async () => {

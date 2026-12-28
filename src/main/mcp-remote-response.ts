@@ -11,16 +11,17 @@ export const REMOTE_MCP_INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000
 
 const calls = new Map<string, Set<() => void>>()
 
-/** GET notifications and POST replies share activity within one upstream MCP session. */
+/** GET notifications renew calls within the same route and upstream MCP session. */
 export function noteRemoteMcpData(key: string): void {
   for (const renew of calls.get(key) ?? []) renew()
 }
 
-export function watchRemoteMcpCall(key: string, expired: () => void): () => void {
+export function watchRemoteMcpCall(key: string, expired: () => void): { renew: () => void; close: () => void } {
   let timer: ReturnType<typeof setTimeout>
   let generation = 0
   let closed = false
   const renew = (): void => {
+    if (closed) return
     clearTimeout(timer)
     const current = ++generation
     timer = setTimeout(() => {
@@ -32,12 +33,12 @@ export function watchRemoteMcpCall(key: string, expired: () => void): () => void
   calls.set(key, group)
   group.add(renew)
   renew()
-  return () => {
+  return { renew, close: () => {
     closed = true
     clearTimeout(timer)
     group.delete(renew)
     if (!group.size && calls.get(key) === group) calls.delete(key)
-  }
+  } }
 }
 
 /**
@@ -46,8 +47,8 @@ export function watchRemoteMcpCall(key: string, expired: () => void): () => void
  * memory buffer. SSE remains streamed with backpressure.
  */
 export async function forwardRemoteMcpResponse(
-  response: Response, res: ServerResponse, key: string, signal: AbortSignal,
-  headers: Record<string, string>, watched: boolean, releaseDeadline: () => void
+  response: Response, res: ServerResponse, signal: AbortSignal,
+  headers: Record<string, string>, watched: boolean, releaseDeadline: () => void, responseActivity: () => void
 ): Promise<void> {
   const json = /application\/json/i.test(response.headers.get('content-type') ?? '')
   const writeHeaders = (): void => { res.writeHead(response.status, headers) }
@@ -55,7 +56,7 @@ export async function forwardRemoteMcpResponse(
   if (!json || !watched) {
     writeHeaders()
     for await (const chunk of Readable.fromWeb(response.body as never)) {
-      noteRemoteMcpData(key)
+      responseActivity()
       if (!res.write(chunk)) await once(res, 'drain', { signal })
     }
     releaseDeadline()
@@ -66,7 +67,7 @@ export async function forwardRemoteMcpResponse(
   const file = join(directory, 'reply.json')
   try {
     await pipeline(Readable.fromWeb(response.body as never), new Transform({
-      transform(chunk, _encoding, done) { noteRemoteMcpData(key); done(null, chunk) }
+      transform(chunk, _encoding, done) { responseActivity(); done(null, chunk) }
     }), createWriteStream(file, { mode: 0o600 }), { signal })
     releaseDeadline()
     writeHeaders()
