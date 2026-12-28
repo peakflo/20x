@@ -2361,3 +2361,63 @@ describe('EnterpriseLoginModal — continuing after setup is complete', () => {
     expect(api.enrollMfa).not.toHaveBeenCalled()
   })
 })
+
+describe('EnterpriseLoginModal — switching organizations with 2FA', () => {
+  it('keeps the modal open after the code and shows the companies for switching', async () => {
+    const onClose = vi.fn()
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      userEmail: 'user@peakflo.co',
+      userId: 'user-1',
+      currentTenant: { id: 'tenant-alpha', name: 'Alpha Studio' },
+      availableTenants: null,
+      authStep: {
+        step: 'mfa_code',
+        message: 'Enter the code from your authenticator app.',
+        factors: [{ id: 'factor-1', friendlyName: 'Phone' }],
+        tenantId: 'tenant-alpha',
+        origin: 'list_companies',
+        source: 'login'
+      }
+    })
+    const pending = deferred<{ status: 'ok' }>()
+    api.verifyMfaCode.mockReturnValueOnce(pending.promise)
+    api.listCompanies.mockResolvedValueOnce([
+      { id: 'tenant-alpha', name: 'Alpha Studio', isPrimary: true },
+      { id: 'tenant-beta', name: 'Beta Labs', isPrimary: false }
+    ])
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-beta', name: 'Beta Labs' }
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+    expect(api.verifyMfaCode).toHaveBeenCalledWith('123456', 'factor-1')
+    expect(onClose).not.toHaveBeenCalled()
+
+    await act(async () => pending.resolve({ status: 'ok' }))
+
+    await waitFor(() => expect(screen.getByText('Switch Organization')).toBeInTheDocument())
+    expect(screen.getByText('Alpha Studio')).toBeInTheDocument()
+    expect(screen.getByText('Beta Labs')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.listCompanies).toHaveBeenCalledTimes(1)
+    expect(api.selectTenant).not.toHaveBeenCalled()
+    expect(useEnterpriseStore.getState().currentTenant).toEqual({
+      id: 'tenant-alpha',
+      name: 'Alpha Studio'
+    })
+
+    fireEvent.click(screen.getByText('Beta Labs'))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.selectTenant).toHaveBeenCalledWith('tenant-beta')
+    expect(useEnterpriseStore.getState().currentTenant).toEqual({
+      id: 'tenant-beta',
+      name: 'Beta Labs'
+    })
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+})

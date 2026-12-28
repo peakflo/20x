@@ -97,9 +97,16 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
   }, [selectTenant, onClose])
 
   const handleStepFinished = useCallback(() => {
-    const { isAuthenticated: authed, error: stepError, authStep: requiredStep } =
-      useEnterpriseStore.getState()
-    if (authed && !stepError && !requiredStep) {
+    const {
+      isAuthenticated: authed,
+      error: stepError,
+      authStep: requiredStep,
+      availableTenants: tenants
+    } = useEnterpriseStore.getState()
+    // A switch-org step finishes into the company list while the current
+    // session stays authenticated — keep the modal open so the user can pick
+    // the organization they came to switch to.
+    if (authed && !stepError && !requiredStep && !(tenants && tenants.length > 0)) {
       onClose()
     }
   }, [onClose])
