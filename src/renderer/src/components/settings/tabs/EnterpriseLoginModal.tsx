@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -14,6 +14,7 @@ import { useEnterpriseStore } from '@/stores/enterprise-store'
 import { ExternalLink } from 'lucide-react'
 import { EnterpriseAuthStepContent, enterpriseAuthStepHeader } from './enterprise/EnterpriseAuthStepContent'
 import { EnterpriseAuthAlert } from './enterprise/EnterpriseAuthAlert'
+import { EnterpriseRecoveryCodesLeaveConfirm } from './enterprise/EnterpriseRecoveryCodesLeaveConfirm'
 
 interface EnterpriseLoginModalProps {
   open: boolean
@@ -40,6 +41,8 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [leaveRecoveryConfirmOpen, setLeaveRecoveryConfirmOpen] = useState(false)
+  const pendingLeaveRef = useRef<(() => void) | null>(null)
 
   // Track open login modals so Dashboard does not auto-open a second one.
   useEffect(() => {
@@ -101,25 +104,30 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
     }
   }, [onClose])
 
-  const handleStepCancel = useCallback(async () => {
+  const needsRecoveryCodesConfirmation = useCallback(() => {
+    const state = useEnterpriseStore.getState()
+    return (
+      state.authStep?.step === 'mfa_setup' &&
+      state.recoveryCodes !== null &&
+      !state.recoveryCodesSaved
+    )
+  }, [])
+
+  const performStepCancel = useCallback(async () => {
     await cancelAuthStep()
     setEmail('')
     setPassword('')
     onClose()
   }, [cancelAuthStep, onClose])
 
-  const handleRetrySignIn = useCallback(async () => {
-    await retrySignInVerification()
-    closeIfSignedIn()
-  }, [retrySignInVerification, closeIfSignedIn])
-
-  const handleClose = useCallback(async () => {
-    if (authStep || authUnavailable) {
+  const performClose = useCallback(async () => {
+    const state = useEnterpriseStore.getState()
+    if (state.authStep || state.authUnavailable) {
       // Cancelling a required step or a 503 pause: fresh sign-ins are signed
       // out in main; refresh/switch-org flows keep the established session.
       await cancelAuthStep()
-    } else if (showTenantSelection) {
-      if (isAuthenticated) {
+    } else if (state.availableTenants && state.availableTenants.length > 0) {
+      if (state.isAuthenticated) {
         // Switch org flow — just clear the tenant list, keep user session
         useEnterpriseStore.setState({ availableTenants: null })
       } else {
@@ -132,10 +140,49 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
     setPassword('')
     clearError()
     onClose()
-  }, [authStep, authUnavailable, showTenantSelection, isAuthenticated, cancelAuthStep, logout, clearError, onClose])
+  }, [cancelAuthStep, logout, clearError, onClose])
+
+  const requestLeave = useCallback(
+    (action: () => void) => {
+      if (useEnterpriseStore.getState().authStepSubmitting) return
+      if (needsRecoveryCodesConfirmation()) {
+        pendingLeaveRef.current = action
+        setLeaveRecoveryConfirmOpen(true)
+        return
+      }
+      action()
+    },
+    [needsRecoveryCodesConfirmation]
+  )
+
+  const handleStepCancel = useCallback(() => {
+    requestLeave(() => void performStepCancel())
+  }, [requestLeave, performStepCancel])
+
+  const handleRetrySignIn = useCallback(async () => {
+    await retrySignInVerification()
+    closeIfSignedIn()
+  }, [retrySignInVerification, closeIfSignedIn])
+
+  const handleClose = useCallback(() => {
+    requestLeave(() => void performClose())
+  }, [requestLeave, performClose])
+
+  const confirmLeaveRecoveryCodes = useCallback(() => {
+    const action = pendingLeaveRef.current
+    pendingLeaveRef.current = null
+    setLeaveRecoveryConfirmOpen(false)
+    action?.()
+  }, [])
+
+  const cancelLeaveRecoveryCodes = useCallback(() => {
+    pendingLeaveRef.current = null
+    setLeaveRecoveryConfirmOpen(false)
+  }, [])
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && void handleClose()}>
+    <>
+      <Dialog open={open} onOpenChange={(o) => !o && handleClose()}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>
@@ -160,7 +207,7 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
             <EnterpriseAuthStepContent
               stepState={authStep}
               onFinished={handleStepFinished}
-              onCancel={() => void handleStepCancel()}
+              onCancel={handleStepCancel}
             />
           ) : authUnavailable ? (
             // ── Temporary 503 pause: retry without asking for password ──
@@ -342,6 +389,14 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
           )}
         </DialogBody>
       </DialogContent>
-    </Dialog>
+      </Dialog>
+      <EnterpriseRecoveryCodesLeaveConfirm
+        open={leaveRecoveryConfirmOpen}
+        onOpenChange={(next) => {
+          if (!next) cancelLeaveRecoveryCodes()
+        }}
+        onLeave={confirmLeaveRecoveryCodes}
+      />
+    </>
   )
 }

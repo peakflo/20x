@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { Check, Copy, Download } from 'lucide-react'
+import { Check, Copy, Download, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Checkbox } from '@/components/ui/Checkbox'
+import { useEnterpriseStore } from '@/stores/enterprise-store'
 import { EnterpriseAuthAlert } from './EnterpriseAuthAlert'
 
 /**
@@ -17,9 +18,26 @@ export function EnterpriseRecoveryCodes({
   onDone: () => void
   onCancel: () => void
 }) {
-  const [saved, setSaved] = useState(false)
+  const saved = useEnterpriseStore((s) => s.recoveryCodesSaved)
+  const setRecoveryCodesSaved = useEnterpriseStore((s) => s.setRecoveryCodesSaved)
+  const setAuthStepSubmitting = useEnterpriseStore((s) => s.setAuthStepSubmitting)
+  const completeMfaSetup = useEnterpriseStore((s) => s.completeMfaSetup)
   const [feedback, setFeedback] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
   const text = codes.join('\n')
+
+  const done = async () => {
+    if (!saved || submitting) return
+    setSubmitting(true)
+    setAuthStepSubmitting(true)
+    try {
+      await completeMfaSetup()
+      onDone()
+    } finally {
+      setSubmitting(false)
+      setAuthStepSubmitting(false)
+    }
+  }
 
   const copy = async () => {
     try {
@@ -78,17 +96,22 @@ export function EnterpriseRecoveryCodes({
       <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer">
         <Checkbox
           checked={saved}
-          onCheckedChange={(checked) => setSaved(checked === true)}
+          disabled={submitting}
+          onCheckedChange={(checked) => setRecoveryCodesSaved(checked === true)}
           aria-label="I saved these codes in a safe place"
         />
         I saved these codes in a safe place
       </label>
       <div className="flex items-center justify-between gap-2 pt-1">
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+        <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={submitting}>
           Cancel
         </Button>
-        <Button type="button" disabled={!saved} onClick={onDone}>
-          <Check className="mr-1 h-4 w-4" />
+        <Button type="button" disabled={!saved || submitting} onClick={() => void done()}>
+          {submitting ? (
+            <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+          ) : (
+            <Check className="mr-1 h-4 w-4" />
+          )}
           Done
         </Button>
       </div>

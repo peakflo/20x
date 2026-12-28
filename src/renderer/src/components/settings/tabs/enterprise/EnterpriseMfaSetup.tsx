@@ -37,17 +37,21 @@ export function EnterpriseMfaSetup({
   const recoveryCodes = useEnterpriseStore((s) => s.recoveryCodes)
   const startMfaEnrollment = useEnterpriseStore((s) => s.startMfaEnrollment)
   const verifyMfaEnrollment = useEnterpriseStore((s) => s.verifyMfaEnrollment)
-  const completeMfaSetup = useEnterpriseStore((s) => s.completeMfaSetup)
+  const setAuthStepSubmitting = useEnterpriseStore((s) => s.setAuthStepSubmitting)
 
   const [enrollment, setEnrollment] = useState<EnterpriseMfaEnrollment | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [copied, setCopied] = useState(false)
   const started = useRef(false)
 
   const start = async () => {
+    if (starting) return
+    setStarting(true)
+    setAuthStepSubmitting(true)
     setLoadError(null)
     setEnrollment(null)
     try {
@@ -59,15 +63,20 @@ export function EnterpriseMfaSetup({
       setEnrollment(result)
     } catch (caught) {
       setLoadError(caught instanceof Error ? caught.message : 'Could not start two-factor setup.')
+    } finally {
+      setStarting(false)
+      setAuthStepSubmitting(false)
     }
   }
 
   useEffect(() => {
+    // Recovery codes are shown after enrollment; there is nothing to start.
+    if (recoveryCodes !== null) return
     // Once per mount: a second enroll call would create a second factor.
     if (started.current) return
     started.current = true
     void start()
-  }, [])
+  }, [recoveryCodes])
 
   const verify = async (event: FormEvent) => {
     event.preventDefault()
@@ -77,6 +86,7 @@ export function EnterpriseMfaSetup({
       return
     }
     setSubmitting(true)
+    setAuthStepSubmitting(true)
     setError(null)
     try {
       const result = await verifyMfaEnrollment(enrollment.factorId, code)
@@ -93,6 +103,7 @@ export function EnterpriseMfaSetup({
       setCode('')
     } finally {
       setSubmitting(false)
+      setAuthStepSubmitting(false)
     }
   }
 
@@ -109,13 +120,7 @@ export function EnterpriseMfaSetup({
 
   if (recoveryCodes !== null) {
     return (
-      <EnterpriseRecoveryCodes
-        codes={recoveryCodes}
-        onDone={() => {
-          void completeMfaSetup().then(() => onFinished())
-        }}
-        onCancel={onCancel}
-      />
+      <EnterpriseRecoveryCodes codes={recoveryCodes} onDone={onFinished} onCancel={onCancel} />
     )
   }
 
@@ -143,10 +148,10 @@ export function EnterpriseMfaSetup({
         <div className="flex flex-col gap-2">
           <EnterpriseAuthAlert tone="error">{loadError}</EnterpriseAuthAlert>
           <div className="flex justify-between gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+            <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={starting}>
               Cancel
             </Button>
-            <Button type="button" variant="outline" onClick={() => void start()}>
+            <Button type="button" variant="outline" onClick={() => void start()} disabled={starting}>
               Try again
             </Button>
           </div>
@@ -158,7 +163,7 @@ export function EnterpriseMfaSetup({
             Preparing your QR code…
           </p>
           <div className="flex justify-start">
-            <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+            <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={starting}>
               Cancel
             </Button>
           </div>

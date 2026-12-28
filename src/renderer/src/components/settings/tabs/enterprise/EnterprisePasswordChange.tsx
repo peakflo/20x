@@ -28,6 +28,7 @@ export function EnterprisePasswordChange({
 }) {
   const changePassword = useEnterpriseStore((s) => s.changePassword)
   const completePasswordChange = useEnterpriseStore((s) => s.completePasswordChange)
+  const setAuthStepSubmitting = useEnterpriseStore((s) => s.setAuthStepSubmitting)
 
   const [fields, setFields] = useState<PasswordChangeFields>({
     currentPassword: '',
@@ -55,6 +56,7 @@ export function EnterprisePasswordChange({
     if (Object.keys(nextErrors).length > 0) return
 
     setSubmitting(true)
+    setAuthStepSubmitting(true)
     try {
       const result = await changePassword(fields.currentPassword, fields.newPassword)
       if (result.status === 'error') {
@@ -79,16 +81,19 @@ export function EnterprisePasswordChange({
       )
     } finally {
       setSubmitting(false)
+      setAuthStepSubmitting(false)
     }
   }
 
   const handleContinue = async () => {
     setSubmitting(true)
+    setAuthStepSubmitting(true)
     try {
       await completePasswordChange()
       onFinished()
     } finally {
       setSubmitting(false)
+      setAuthStepSubmitting(false)
     }
   }
 

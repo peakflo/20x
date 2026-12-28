@@ -30,6 +30,7 @@ export function EnterpriseMfaChallenge({
 }) {
   const verifyMfaCode = useEnterpriseStore((s) => s.verifyMfaCode)
   const verifyRecoveryCode = useEnterpriseStore((s) => s.verifyRecoveryCode)
+  const setAuthStepSubmitting = useEnterpriseStore((s) => s.setAuthStepSubmitting)
 
   const [mode, setMode] = useState<ChallengeMode>('code')
   const [factorId, setFactorId] = useState<string | undefined>(factors[0]?.id)
@@ -42,6 +43,7 @@ export function EnterpriseMfaChallenge({
   const locked = Boolean(lockedUntil) || isMfaLocked(error)
 
   const switchMode = (next: ChallengeMode) => {
+    if (submitting) return
     setError(null)
     setLockedUntil(null)
     setMode(next)
@@ -53,6 +55,7 @@ export function EnterpriseMfaChallenge({
       return
     }
     setSubmitting(true)
+    setAuthStepSubmitting(true)
     setError(null)
     try {
       const result = await verifyMfaCode(value, factorId)
@@ -72,6 +75,7 @@ export function EnterpriseMfaChallenge({
       setCode('')
     } finally {
       setSubmitting(false)
+      setAuthStepSubmitting(false)
     }
   }
 
@@ -100,6 +104,7 @@ export function EnterpriseMfaChallenge({
       return
     }
     setSubmitting(true)
+    setAuthStepSubmitting(true)
     setError(null)
     try {
       const result = await verifyRecoveryCode(value)
@@ -119,6 +124,7 @@ export function EnterpriseMfaChallenge({
       })
     } finally {
       setSubmitting(false)
+      setAuthStepSubmitting(false)
     }
   }
 
@@ -163,7 +169,13 @@ export function EnterpriseMfaChallenge({
             </Button>
           </div>
         </form>
-        <Button type="button" variant="link" onClick={() => switchMode('code')} className="self-start">
+        <Button
+          type="button"
+          variant="link"
+          onClick={() => switchMode('code')}
+          disabled={submitting}
+          className="self-start"
+        >
           Back to authenticator code
         </Button>
       </div>
@@ -243,6 +255,7 @@ export function EnterpriseMfaChallenge({
         type="button"
         variant="link"
         onClick={() => switchMode('recovery')}
+        disabled={submitting}
         className="self-center"
       >
         Use a recovery code

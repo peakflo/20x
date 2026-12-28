@@ -50,6 +50,8 @@ function resetStore() {
     authUnavailable: null,
     stepPromptOpen: false,
     recoveryCodes: null,
+    recoveryCodesSaved: false,
+    authStepSubmitting: false,
     activeLoginModals: 0,
     lastSyncStats: null,
     lastSyncMs: null
@@ -657,5 +659,151 @@ describe('EnterpriseLoginModal — new server /verify refusals', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
     expect(useEnterpriseStore.getState().authStep).toBeNull()
     expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('EnterpriseLoginModal — leave guards while a step is busy', () => {
+  it('ignores the window X and Escape while a code verification is submitting', async () => {
+    const onClose = vi.fn()
+    const pending = deferred<{ status: 'ok' }>()
+    setStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyMfaCode.mockReturnValueOnce(pending.promise)
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+    await waitFor(() => expect(api.verifyMfaCode).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+
+    expect(screen.getByText('Two-factor authentication')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(api.dismissStepPrompt).not.toHaveBeenCalled()
+
+    await act(async () => pending.resolve({ status: 'ok' }))
+    await waitFor(() => expect(api.selectTenant).toHaveBeenCalledTimes(1))
+  })
+
+  it('ignores the window X and Escape while the background-refresh prompt is submitting', async () => {
+    const pending = deferred<{ status: 'ok' }>()
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' },
+      authStep: {
+        step: 'mfa_code',
+        message: '',
+        factors: [{ id: 'factor-1', friendlyName: null }],
+        tenantId: 'tenant-1',
+        source: 'refresh'
+      },
+      stepPromptOpen: true
+    })
+    api.verifyMfaCode.mockReturnValueOnce(pending.promise)
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+    await waitFor(() => expect(api.verifyMfaCode).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+
+    expect(screen.getByText('Two-factor authentication')).toBeInTheDocument()
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.dismissStepPrompt).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+
+    await act(async () => pending.resolve({ status: 'ok' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().authStep).toBeNull())
+  })
+})
+
+describe('EnterpriseLoginModal — recovery codes leave confirmation', () => {
+  function setRecoveryCodesScreen(source: 'login' | 'refresh' = 'login') {
+    useEnterpriseStore.setState({
+      isAuthenticated: source === 'refresh',
+      currentTenant: source === 'refresh' ? { id: 'tenant-1', name: 'Peakflo' } : null,
+      authStep: {
+        step: 'mfa_setup',
+        message: '',
+        factors: [],
+        tenantId: source === 'refresh' ? 'tenant-1' : null,
+        source
+      },
+      stepPromptOpen: source === 'refresh',
+      recoveryCodes: ['abcd-1234', 'efgh-5678']
+    })
+  }
+
+  it('confirms before the login window leaves unsaved recovery codes', async () => {
+    const onClose = vi.fn()
+    setRecoveryCodesScreen()
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.getByText('Leave without saving your recovery codes?')).toBeInTheDocument()
+    expect(screen.getByText(/will not be shown again/i)).toBeInTheDocument()
+    expect(screen.getByText('abcd-1234')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stay here' }))
+    expect(screen.queryByText('Leave without saving your recovery codes?')).not.toBeInTheDocument()
+    expect(screen.getByText('abcd-1234')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText('Leave without saving your recovery codes?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Leave anyway' }))
+
+    await waitFor(() => expect(api.logout).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().recoveryCodes).toBeNull()
+  })
+
+  it('does not ask again after the user confirms the codes are saved', async () => {
+    const onClose = vi.fn()
+    setRecoveryCodesScreen()
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I saved these codes in a safe place' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('Leave without saving your recovery codes?')).not.toBeInTheDocument()
+    expect(api.logout).toHaveBeenCalledTimes(1)
+  })
+
+  it('confirms before the refresh prompt leaves unsaved codes and keeps the session', async () => {
+    setRecoveryCodesScreen('refresh')
+    render(<EnterpriseStepPrompt />)
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByText('Leave without saving your recovery codes?')).toBeInTheDocument()
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave anyway' }))
+
+    await waitFor(() => expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(useEnterpriseStore.getState().recoveryCodes).toBeNull()
   })
 })

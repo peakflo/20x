@@ -46,11 +46,17 @@ export function EnterpriseAuthStepContent({
   const error = useEnterpriseStore((s) => s.error)
   const isLoading = useEnterpriseStore((s) => s.isLoading)
   const continueAfterStep = useEnterpriseStore((s) => s.continueAfterStep)
+  const setAuthStepSubmitting = useEnterpriseStore((s) => s.setAuthStepSubmitting)
   const userEmail = useEnterpriseStore((s) => s.userEmail)
 
   const retry = async () => {
-    await continueAfterStep()
-    onFinished()
+    setAuthStepSubmitting(true)
+    try {
+      await continueAfterStep()
+      onFinished()
+    } finally {
+      setAuthStepSubmitting(false)
+    }
   }
 
   return (
