@@ -241,6 +241,14 @@ export class EnterpriseAuth {
     })
 
     if (error) {
+      // With Supabase Auth CAPTCHA on, a password grant without a Turnstile
+      // token is refused. The desktop app has no CAPTCHA widget, so send the
+      // user to the browser sign-in, which shows one.
+      if (error.code === 'captcha_failed' || /captcha/i.test(error.message)) {
+        throw new Error(
+          'Password sign-in is not available in the desktop app. Click "Sign in via browser instead".'
+        )
+      }
       throw new Error(error.message)
     }
 
