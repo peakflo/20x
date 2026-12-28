@@ -350,6 +350,11 @@ export class EnterpriseAuth {
         refresh_token: refreshToken
       })
 
+      if (op.generation !== this.sessionGeneration) {
+        await this.discardLateSupabaseSession()
+        throw new Error('Session expired — please sign in again')
+      }
+
       if (error) {
         throw new Error(error.message)
       }
@@ -403,6 +408,11 @@ export class EnterpriseAuth {
         email,
         password
       })
+
+      if (op.generation !== this.sessionGeneration) {
+        await this.discardLateSupabaseSession()
+        throw new Error('Session expired — please sign in again')
+      }
 
       if (error) {
         throw new Error(error.message)
@@ -1658,6 +1668,20 @@ export class EnterpriseAuth {
 
     const result = await this.readJsonBody(response)
     return Array.isArray(result.companies) ? (result.companies as EnterpriseCompany[]) : []
+  }
+
+  /**
+   * A sign-in request answered after logout or a newer sign-in must not keep
+   * its session in the Supabase client. Local scope only drops the in-memory
+   * session without revoking anything on the server (a newer session may use
+   * the same refresh token family).
+   */
+  private async discardLateSupabaseSession(): Promise<void> {
+    try {
+      await this.supabase.auth.signOut({ scope: 'local' })
+    } catch {
+      // Best-effort — stored state was already cleared or replaced
+    }
   }
 
   private storeSupabaseSession(session: Session): void {

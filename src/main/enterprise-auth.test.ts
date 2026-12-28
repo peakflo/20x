@@ -5,6 +5,7 @@ import { readEnterpriseAiGatewayConfig, storeEnterpriseAiGatewayConfig } from '.
 
 const authMock = {
   signOut: vi.fn(async () => ({})),
+  setSession: vi.fn(async () => ({ data: null, error: null })),
   refreshSession: vi.fn(async (): Promise<{
     data: { session: { access_token: string; refresh_token: string } | null }
     error: { message: string; status?: number; code?: string; name?: string } | null
@@ -2057,6 +2058,166 @@ describe('EnterpriseAuth — session lock and generation', () => {
     }))
     await expect(selectPromise).rejects.toThrow(/Session expired|sign in again/)
     expect(db.getSetting('enterprise_pending_sign_in')).toBeNull()
+  })
+
+  it('logout while Supabase sign-in is pending leaves nothing stored when the answer arrives late', async () => {
+    const signInGate = deferred<{ data: unknown; error: unknown }>()
+    ;(authMock.signInWithPassword as unknown as {
+      mockImplementation: (fn: () => Promise<unknown>) => void
+    }).mockImplementation(() => signInGate.promise)
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('fetch must not run after logout')
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const loginPromise = auth.login('user@peakflo.co', 'password')
+    await Promise.resolve()
+    await auth.logout()
+    signInGate.resolve({
+      data: {
+        session: { access_token: 'late-access', refresh_token: 'late-refresh' },
+        user: { id: 'user-1', email: 'user@peakflo.co' }
+      },
+      error: null
+    })
+
+    await expect(loginPromise).rejects.toThrow(/Session expired|sign in again/)
+    expect(db.getSetting('enterprise_supabase_access_token')).toBeNull()
+    expect(db.getSetting('enterprise_supabase_refresh_token')).toBeNull()
+    expect(db.getSetting('enterprise_user_id')).toBeNull()
+    expect(db.getSetting('enterprise_pending_sign_in')).toBeNull()
+    expect((await auth.getSession()).isAuthenticated).toBe(false)
+    expect(authMock.signOut).toHaveBeenCalledWith({ scope: 'local' })
+  })
+
+  it('logout while Supabase setSession is pending leaves nothing stored when the answer arrives late', async () => {
+    const setSessionGate = deferred<{ data: unknown; error: unknown }>()
+    ;(authMock.setSession as unknown as {
+      mockImplementation: (fn: () => Promise<unknown>) => void
+    }).mockImplementation(() => setSessionGate.promise)
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('fetch must not run after logout')
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const loginPromise = auth.loginWithTokens('late-access', 'late-refresh')
+    await Promise.resolve()
+    await auth.logout()
+    setSessionGate.resolve({
+      data: {
+        session: { access_token: 'late-access', refresh_token: 'late-refresh' },
+        user: { id: 'user-1', email: 'user@peakflo.co' }
+      },
+      error: null
+    })
+
+    await expect(loginPromise).rejects.toThrow(/Session expired|sign in again/)
+    expect(db.getSetting('enterprise_supabase_access_token')).toBeNull()
+    expect(db.getSetting('enterprise_supabase_refresh_token')).toBeNull()
+    expect(db.getSetting('enterprise_user_id')).toBeNull()
+    expect(db.getSetting('enterprise_pending_sign_in')).toBeNull()
+    expect((await auth.getSession()).isAuthenticated).toBe(false)
+    expect(authMock.signOut).toHaveBeenCalledWith({ scope: 'local' })
+  })
+
+  it('two overlapping logins store the newer session and discard the older late answer', async () => {
+    const firstGate = deferred<{ data: unknown; error: unknown }>()
+    const secondGate = deferred<{ data: unknown; error: unknown }>()
+    let call = 0
+    ;(authMock.signInWithPassword as unknown as {
+      mockImplementation: (fn: () => Promise<unknown>) => void
+    }).mockImplementation(() => {
+      call += 1
+      return call === 1 ? firstGate.promise : secondGate.promise
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/api/20x/auth/verify')) {
+        return response(200, {
+          companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }]
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const firstLogin = auth.login('first@peakflo.co', 'password')
+    const secondLogin = auth.login('second@peakflo.co', 'password')
+    firstGate.resolve({
+      data: {
+        session: { access_token: 'first-access', refresh_token: 'first-refresh' },
+        user: { id: 'user-1', email: 'first@peakflo.co' }
+      },
+      error: null
+    })
+    await expect(firstLogin).rejects.toThrow(/Session expired|sign in again/)
+    secondGate.resolve({
+      data: {
+        session: { access_token: 'second-access', refresh_token: 'second-refresh' },
+        user: { id: 'user-2', email: 'second@peakflo.co' }
+      },
+      error: null
+    })
+
+    const outcome = await secondLogin
+    expect(outcome).toEqual({
+      userId: 'user-2',
+      email: 'second@peakflo.co',
+      companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }]
+    })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('second-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('second-refresh')
+    expect(db.getSetting('enterprise_user_id')).toBe('user-2')
+    expect(db.getSetting('enterprise_user_email')).toBe('second@peakflo.co')
+  })
+
+  it('two overlapping token logins store the newer session and discard the older late answer', async () => {
+    const firstGate = deferred<{ data: unknown; error: unknown }>()
+    const secondGate = deferred<{ data: unknown; error: unknown }>()
+    let call = 0
+    ;(authMock.setSession as unknown as {
+      mockImplementation: (fn: () => Promise<unknown>) => void
+    }).mockImplementation(() => {
+      call += 1
+      return call === 1 ? firstGate.promise : secondGate.promise
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/api/20x/auth/verify')) {
+        return response(200, {
+          companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }]
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`)
+    }))
+
+    const auth = new EnterpriseAuth(db as never)
+    const firstLogin = auth.loginWithTokens('first-access', 'first-refresh')
+    const secondLogin = auth.loginWithTokens('second-access', 'second-refresh')
+    firstGate.resolve({
+      data: {
+        session: { access_token: 'first-access', refresh_token: 'first-refresh' },
+        user: { id: 'user-1', email: 'first@peakflo.co' }
+      },
+      error: null
+    })
+    await expect(firstLogin).rejects.toThrow(/Session expired|sign in again/)
+    secondGate.resolve({
+      data: {
+        session: { access_token: 'second-access', refresh_token: 'second-refresh' },
+        user: { id: 'user-2', email: 'second@peakflo.co' }
+      },
+      error: null
+    })
+
+    const outcome = await secondLogin
+    expect(outcome).toEqual({
+      userId: 'user-2',
+      email: 'second@peakflo.co',
+      companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }]
+    })
+    expect(dec(db.getSetting('enterprise_supabase_access_token'))).toBe('second-access')
+    expect(dec(db.getSetting('enterprise_supabase_refresh_token'))).toBe('second-refresh')
+    expect(db.getSetting('enterprise_user_id')).toBe('user-2')
+    expect(db.getSetting('enterprise_user_email')).toBe('second@peakflo.co')
   })
 
   it('a stuck request cannot block sign-in beyond the lock timeout', async () => {
