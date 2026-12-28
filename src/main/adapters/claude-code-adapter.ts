@@ -19,6 +19,7 @@ import type {
 import type { AdapterPromptSuggestion, AdapterUsageLimitsEvent, AdapterUsageReport, UsageLimitStop } from './coding-agent-adapter'
 import { SessionStatusType, MessagePartType, MessageRole } from './coding-agent-adapter'
 import { pickWindowsWhichMatch, resolveWindowsClaudeShim } from './claude-executable'
+import { writePrivateMcpConfig } from './private-mcp-config'
 import { realHomeFor } from '../harness-instances'
 import { homedir } from 'os'
 import { open, writeFile, type FileHandle } from 'fs/promises'
@@ -113,6 +114,7 @@ interface BackgroundTask {
 }
 
 interface ClaudeSession {
+  privateMcpConfig?: ReturnType<typeof writePrivateMcpConfig>
   sessionId: string // Claude's internal session ID
   queryIterator: Query | null
   abortController: AbortController | null
@@ -979,6 +981,15 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       ...(config.suggestNextPrompt ? { promptSuggestions: true } : {}),
     }
 
+    // The SDK puts mcpServers JSON on argv. Use the CLI's file input when
+    // headers carry a credential; retain the file while this query can read it.
+    if (config.mcpServers && Object.values(config.mcpServers).some(server => Object.keys(server.headers ?? {}).length)) {
+      session.privateMcpConfig?.dispose()
+      session.privateMcpConfig = writePrivateMcpConfig({ mcpServers: config.mcpServers })
+      options.mcpServers = undefined
+      options.extraArgs = { ...options.extraArgs, 'mcp-config': session.privateMcpConfig.path }
+    }
+
     // Determine session continuation mode
     if (isFirstPrompt && session.isResumed) {
       // First prompt after resume: use resume to load persisted session
@@ -1244,6 +1255,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       }
     }
 
+    session.privateMcpConfig?.dispose()
+    session.privateMcpConfig = undefined
     for (const key of keysToDelete) {
       this.sessions.delete(key)
       this.sessionMcpAttachFailures.delete(key)

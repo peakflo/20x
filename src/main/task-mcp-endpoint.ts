@@ -16,14 +16,10 @@
  *   /mcp?task=<id>&parent=<id>                  subtask set, parent + siblings only
  *   /mcp?...&artifact=<id>                      pins artifact writes to one task
  *
- * The parameters are an address, not a credential. The credential is the
- * per-launch bearer token the Task API server requires on every request (sent
- * as an Authorization header from the session's MCP config); the server also
- * listens only on 127.0.0.1 and rejects foreign Host / Origin headers.
- *
- * Each request is handled statelessly: one transport and one Server per request.
- * That needs no session table, so a resumed agent keeps working with the same
- * URL, and nothing accumulates between calls.
+ * Agent scope comes from the authenticated session credential. URL parameters
+ * are diagnostic addresses only; the Task API refuses a conflicting address.
+ * Trusted internal app callers can still use an explicit URL scope.
+ * Each request has its own MCP transport. No upstream session state is shared.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Server, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server'
@@ -134,9 +130,10 @@ export async function handleTaskMcpRequest(
   res: ServerResponse,
   url: URL,
   body: string,
-  invoke: TaskApiInvoke
+  invoke: TaskApiInvoke,
+  authenticatedScope?: TaskMcpScope
 ): Promise<void> {
-  const scope = parseScopeFromUrl(url)
+  const scope = authenticatedScope ?? parseScopeFromUrl(url)
   const transport = new WebStandardStreamableHTTPServerTransport({
     // Stateless: no session table, so a resumed agent keeps the same URL.
     sessionIdGenerator: undefined,

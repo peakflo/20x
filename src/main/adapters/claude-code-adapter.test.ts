@@ -11,7 +11,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 
 // Mock child_process and fs to avoid real filesystem operations
 vi.mock('child_process', () => ({ execFile: vi.fn() }))
-vi.mock('fs', () => ({ existsSync: vi.fn(() => false) }))
+vi.mock('fs', async () => ({ ...await vi.importActual('fs'), existsSync: vi.fn(() => false) }))
 
 import { ClaudeCodeAdapter, ClaudeSystemSubtype } from './claude-code-adapter'
 import { MessagePartType } from './coding-agent-adapter'
@@ -44,6 +44,25 @@ function createAdapterWithSession(
   ;(adapter as any).sessions.set(sessionId, session)
   return { adapter, session }
 }
+
+it('keeps authenticated MCP config out of SDK argv and removes its private document on stop', async () => {
+  const { adapter, session } = createAdapterWithSession('s1', [])
+  await adapter.initialize()
+  ;(adapter as any).findClaudeExecutable = vi.fn().mockResolvedValue('/usr/local/bin/claude')
+  vi.mocked(query).mockImplementation(() => (async function* () {})() as any)
+  const servers = { synthetic: { type: 'http' as const, url: 'http://127.0.0.1:1234/mcp', headers: { Authorization: 'Bearer synthetic-session-secret' } } }
+  await adapter.sendPrompt('s1', [{ type: MessagePartType.TEXT, text: 'hello' }], {
+    agentId: 'a1', taskId: 't1', workspaceDir: '/tmp/workspace', mcpServers: servers
+  })
+  const options = vi.mocked(query).mock.lastCall?.[0].options
+  expect(JSON.stringify(options)).not.toContain('synthetic-session-secret')
+  const fs = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const path = options!.extraArgs!['mcp-config']!
+  expect(JSON.parse(fs.readFileSync(path, 'utf8'))).toEqual({ mcpServers: servers })
+  await session.streamTask
+  await adapter.destroySession('s1', {} as any)
+  expect(fs.existsSync(path)).toBe(false)
+})
 
 describe('ClaudeCodeAdapter speed mode', () => {
   it('enables fast mode for supported Opus sessions only', async () => {

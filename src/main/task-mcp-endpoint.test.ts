@@ -7,12 +7,14 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { execSync } from 'child_process'
+import { request } from 'node:http'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createTestDb } from '../../test/helpers/db-test-helper'
 import { makeTask } from '../../test/helpers/task-fixtures'
 import type { DatabaseManager } from './database'
 import { startTaskApiServer, stopTaskApiServer, setTaskApiNotifier, getTaskApiToken } from './task-api-server'
 import { buildTaskMcpUrl, parseScopeFromUrl } from './task-mcp-endpoint'
+import { mcpSessionRegistry } from './mcp-session-registry'
 
 let db: DatabaseManager
 
@@ -35,6 +37,49 @@ async function connect(url: string): Promise<Client> {
 
 const textOf = (result: unknown): string =>
   ((result as { content: Array<{ text: string }> }).content[0]?.text) ?? ''
+
+describe('authenticated session boundary over HTTP', () => {
+  it('rejects missing, wrong, other-session and revoked tokens and changed URL scope', async () => {
+    const parent = db.createTask(makeTask({ title: 'Synthetic parent' }))!
+    const child = db.createTask(makeTask({ title: 'Synthetic child', parent_task_id: parent.id }))!
+    const port = await startTaskApiServer(db)
+    const identity = { agentId: 'synthetic-agent', taskId: child.id, scope: {
+      taskId: child.id, parentTaskId: parent.id, artifactTaskId: child.id
+    } }
+    const a = mcpSessionRegistry.issue(identity)
+    const b = mcpSessionRegistry.issue(identity)
+    const url = `${buildTaskMcpUrl(port)}?session=${a.sessionId}`
+    const post = (target: string, authorization?: string, extra?: Record<string, string>) => fetch(target, {
+      method: 'POST', headers: {
+        'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+        ...(authorization ? { Authorization: authorization } : {}), ...extra
+      }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    })
+    expect((await post(url)).status).toBe(401)
+    expect((await post(url, 'Bearer wrong')).status).toBe(401)
+    expect((await post(url, b.authorization)).status).toBe(401)
+    for (const key of ['task', 'parent', 'artifact']) {
+      expect((await post(`${url}&${key}=other`, a.authorization)).status).toBe(401)
+    }
+    expect((await post(url, a.authorization, { Origin: 'https://example.invalid' })).status).toBe(403)
+    const wrongHostStatus = await new Promise<number | undefined>((resolve, reject) => {
+      const req = request(url, { method: 'POST', headers: {
+        Host: 'example.invalid', Authorization: a.authorization
+      } }, res => { res.resume(); resolve(res.statusCode) })
+      req.on('error', reject)
+      req.end('{}')
+    })
+    expect(wrongHostStatus).toBe(403)
+    const response = await post(url, a.authorization)
+    expect(response.status).toBe(200)
+    const body = await response.json() as { result: { tools: Array<{ name: string }> } }
+    expect(body.result.tools.map(tool => tool.name)).toContain('get_own_task')
+    expect(body.result.tools.map(tool => tool.name)).not.toContain('update_task')
+    expect((await post(`http://127.0.0.1:${port}/update_task?session=${a.sessionId}`, a.authorization)).status).toBe(403)
+    mcpSessionRegistry.revoke(a.sessionId)
+    expect((await post(url, a.authorization)).status).toBe(401)
+  })
+})
 
 describe('buildTaskMcpUrl and parseScopeFromUrl', () => {
   it('round-trips a full-access session', () => {

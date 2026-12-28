@@ -17,6 +17,7 @@ import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { CronExpressionParser } from 'cron-parser'
 import type { DatabaseManager } from './database'
+import { mcpSessionRegistry, matchesMcpSessionUrl } from './mcp-session-registry'
 import { TASK_MCP_PATH, handleTaskMcpRequest } from './task-mcp-endpoint'
 import { TaskStatus } from '../shared/constants'
 import { desktopBrandName } from './brand'
@@ -233,11 +234,12 @@ export function getTaskApiPort(): number | null {
 }
 
 /**
- * Per-launch secret that every Task API / MCP request must present as
+ * Internal app credential. Never deliver this credential to an agent harness.
+ * Non-agent callers of the Task API / MCP endpoint present it as
  * `Authorization: Bearer <token>`. Without it, any local process or any web page
  * in the user's browser (via a cross-origin POST or DNS rebinding) could create
  * and start agent tasks, approve checkpoints and drive the browser panels.
- * It is handed only to the agent sessions and MCP servers this app starts.
+ * It is used by the Settings probe and internal app services only.
  */
 const apiToken = randomBytes(32).toString('hex')
 
@@ -257,7 +259,13 @@ export function checkTaskApiRequest(req: IncomingMessage, listeningPort: number 
   const auth = req.headers.authorization
   const given = typeof auth === 'string' && auth.startsWith('Bearer ') ? Buffer.from(auth.slice(7)) : null
   const expected = Buffer.from(apiToken)
-  if (!given || given.length !== expected.length || !timingSafeEqual(given, expected)) return 'Unauthorized'
+  if (given && given.length === expected.length && timingSafeEqual(given, expected)) return null
+  let url: URL
+  try { url = new URL(req.url || '/', 'http://localhost') } catch { return 'Unauthorized' }
+  const identity = mcpSessionRegistry.resolve(auth, url.searchParams.get('session'))
+  if (!identity || !matchesMcpSessionUrl(identity, url)) return 'Unauthorized'
+  // Agent capabilities apply only through the checked MCP tool dispatcher.
+  if (url.pathname !== TASK_MCP_PATH) return 'Agent credentials require the MCP endpoint'
   return null
 }
 
@@ -323,14 +331,16 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
       if (refusal) {
         res.writeHead(refusal === 'Unauthorized' ? 401 : 403, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: refusal }))
-        req.destroy()
+        req.resume()
         return
       }
-      let body = ''
+      const bodyChunks: Buffer[] = []
+      let bodyBytes = 0
       let tooLarge = false
       req.on('data', (chunk) => {
-        body += chunk
-        if (body.length > MAX_REQUEST_BYTES && !tooLarge) {
+        bodyBytes += Buffer.byteLength(chunk)
+        if (!tooLarge && bodyBytes <= MAX_REQUEST_BYTES) bodyChunks.push(Buffer.from(chunk))
+        if (bodyBytes > MAX_REQUEST_BYTES && !tooLarge) {
           tooLarge = true
           if (!res.headersSent) {
             res.writeHead(413, { 'Content-Type': 'application/json' })
@@ -341,7 +351,15 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
       })
       req.on('end', async () => {
         if (tooLarge) return
+        const body = Buffer.concat(bodyChunks, bodyBytes).toString('utf8')
         try {
+          // A session can end while a large request body is still arriving.
+          const refusal = checkTaskApiRequest(req, port)
+          if (refusal) {
+            res.writeHead(refusal === 'Unauthorized' ? 401 : 403, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: refusal }))
+            return
+          }
           const url = new URL(req.url || '/', `http://localhost`)
           const route = url.pathname
 
@@ -350,7 +368,8 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
           // It replaces the per-session task-management-mcp.js child process.
           if (route === TASK_MCP_PATH) {
             await handleTaskMcpRequest(req, res, url, body, (mcpRoute, params) =>
-              handleRoute(db, mcpRoute, params)
+              handleRoute(db, mcpRoute, params),
+              mcpSessionRegistry.resolve(req.headers.authorization, url.searchParams.get('session'))?.scope
             )
             return
           }
@@ -406,6 +425,7 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
 }
 
 export function stopTaskApiServer(): void {
+  mcpSessionRegistry.revokeAll()
   if (server) {
     server.close()
     server = null

@@ -1,3 +1,4 @@
+import { mcpSessionRegistry } from './mcp-session-registry'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { join } from 'path'
@@ -1464,6 +1465,7 @@ describe('AgentManager MCP server routing', () => {
 
   function makeTaskManagementDb(): ConstructorParameters<typeof AgentManager>[0] {
     return {
+      getTask: vi.fn((id: string) => ({ id, parent_task_id: id === 'task-child' ? 'task-parent' : null })),
       getAgent: vi.fn(() => ({ id: 'agent-1', name: 'Agent', config: { mcp_servers: ['task-management-id'] } })),
       getMcpServer: vi.fn(() => ({
         id: 'task-management-id',
@@ -1489,6 +1491,7 @@ describe('AgentManager MCP server routing', () => {
     const manager = new AgentManager(makeTaskManagementDb())
 
     const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', {
+      sessionTaskId: 'task-current',
       artifactTaskId: 'task-current'
     })
 
@@ -1499,23 +1502,27 @@ describe('AgentManager MCP server routing', () => {
     expect(entry.command).toBeUndefined()
     const url = new URL(entry.url)
     expect(url.pathname).toBe('/mcp')
-    expect(url.searchParams.get('artifact')).toBe('task-current')
+    expect(url.searchParams.get('artifact')).toBeNull()
+    expect(url.searchParams.get('session')).toBeTruthy()
+    expect(entry.headers.Authorization).not.toBe('Bearer test-task-api-token')
     expect(url.searchParams.get('task')).toBeNull()
     expect(url.searchParams.get('parent')).toBeNull()
   })
 
-  it('puts the subtask scope in the URL of a scoped session', async () => {
+  it('keeps the subtask scope in the token registry, outside the URL', async () => {
     vi.mocked(getTaskApiPort).mockReturnValue(4321)
     const manager = new AgentManager(makeTaskManagementDb())
 
     const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', {
+      sessionTaskId: 'task-child',
       taskScope: { taskId: 'task-child', parentTaskId: 'task-parent' },
       artifactTaskId: 'task-child'
     })
 
     const url = new URL(mcpServers['task-management'].url)
-    expect(url.searchParams.get('task')).toBe('task-child')
-    expect(url.searchParams.get('parent')).toBe('task-parent')
+    expect(url.searchParams.get('task')).toBeNull()
+    expect(url.searchParams.get('session')).toBeTruthy()
+    expect(url.searchParams.get('parent')).toBeNull()
     // Redundant when it equals the task, so it is left out.
     expect(url.searchParams.get('artifact')).toBeNull()
   })
@@ -1576,7 +1583,7 @@ describe('AgentManager MCP server routing', () => {
   it('builds the identical config on every call, so a resume does not change it', async () => {
     vi.mocked(getTaskApiPort).mockReturnValue(4321)
     const manager = new AgentManager(makeTaskManagementDb())
-    const opts = { taskScope: { taskId: 'task-child', parentTaskId: 'task-parent' } }
+    const opts = { sessionTaskId: 'task-child', taskScope: { taskId: 'task-child', parentTaskId: 'task-parent' } }
 
     const first = await (manager as any).buildMcpServersForAdapter('agent-1', opts)
     const second = await (manager as any).buildMcpServersForAdapter('agent-1', opts)
@@ -2465,7 +2472,10 @@ describe('AgentManager session ID re-keying redirect', () => {
     vi.spyOn(mgr as any, 'stopAdapterPolling').mockImplementation(() => undefined)
     vi.spyOn(mgr as any, 'getAdapter').mockReturnValue(null)
 
+    const credential = (mgr as any).mcpCredential('agent-1', session.taskId)
+    expect(mcpSessionRegistry.resolve(credential.authorization, credential.sessionId)).not.toBeNull()
     await mgr.stopSession('real-id')
+    expect(mcpSessionRegistry.resolve(credential.authorization, credential.sessionId)).toBeNull()
 
     // Redirect should be cleaned up
     expect((mgr as any).sessionIdRedirects.has('temp-id')).toBe(false)
@@ -2500,7 +2510,7 @@ describe('AgentManager session ID re-keying redirect', () => {
 
     await mgr.cleanupHeartbeatSession('task-1')
 
-    expect(destroySession).toHaveBeenCalledWith('real-id', {})
+    expect(destroySession).toHaveBeenCalledWith('real-id', expect.objectContaining({ taskId: 'heartbeat-task-1', workspaceDir: '/tmp/workspace/task-1' }))
     expect(unregisterSecretSession).toHaveBeenCalledWith('secret-token')
     expect((mgr as any).sessionIdRedirects.has('temp-id')).toBe(false)
     expect((mgr as any).sessions.has('real-id')).toBe(false)
