@@ -1,3 +1,5 @@
+import { SessionSecretExports } from './session-secret-exports'
+import { routeMcpCommands } from './mcp-command-config'
 import { Agent as UndiciAgent } from 'undici'
 import { mkdirSync, writeFileSync, rmSync, existsSync, unlinkSync, readFileSync } from 'fs'
 import { join, delimiter } from 'path'
@@ -88,10 +90,12 @@ type McpAttachResult = { attached: string[]; failed: string[] }
  * Adapter for OpenCode backend
  */
 export class OpencodeAdapter implements CodingAgentAdapter {
+  private secretExports = new SessionSecretExports()
   /** Callback set by agent-manager to trigger an immediate poll cycle */
   onDataAvailable?: (sessionId: string) => void
   private sdkLoading: Promise<void> | null = null
   private serverInstance: unknown = null
+  private serverEnvironment?: NodeJS.ProcessEnv
   private serverUrl: string | null = null
   private serverStarting: Promise<void> | null = null
   /** The shared V2 SDK client created alongside the server via createOpencode */
@@ -213,11 +217,11 @@ export class OpencodeAdapter implements CodingAgentAdapter {
           } else if (serverStatus.status === 'failed') {
             states.set(name, 'failed')
             pending.delete(name)
-            console.error(`[OpencodeAdapter] MCP server '${name}' status: failed${serverStatus.error ? ` - ${serverStatus.error}` : ''}`)
+            console.error(`[OpencodeAdapter] MCP server '${name}' status: failed`)
           }
         }
-      } catch (statusErr) {
-        console.warn('[OpencodeAdapter] Failed to query MCP status:', statusErr)
+      } catch {
+        console.warn('[OpencodeAdapter] Failed to query MCP status')
       }
 
       if (pending.size > 0 && attempt < maxAttempts - 1 && delayMs > 0) {
@@ -322,12 +326,12 @@ export class OpencodeAdapter implements CodingAgentAdapter {
     const attached: string[] = []
     const failed: string[] = []
 
-    for (const [name, mcpConfig] of Object.entries(mcpServers)) {
+    for (const [name, mcpConfig] of Object.entries(routeMcpCommands(this.serverInstance ? mcpServers : Object.fromEntries(Object.entries(mcpServers).map(([name, server]) => [name, { ...server, stdioMode: 'direct' as const }])), { ...(this.serverEnvironment ?? process.env), NODE_NO_WARNINGS: '1' }, workspaceDir ?? process.cwd())!)) {
       try {
         const mcpAddConfig = mcpConfig.type === 'http'
           ? { type: 'remote' as const, url: mcpConfig.url ?? '', headers: mcpConfig.headers }
           : { type: 'local' as const, command: [mcpConfig.command ?? '', ...(mcpConfig.args ?? [])], environment: mcpConfig.env }
-        console.log(`[OpencodeAdapter] Registering MCP server: ${name}`, JSON.stringify(mcpAddConfig))
+        console.log(`[OpencodeAdapter] Registering MCP server: ${name} (${mcpAddConfig.type})`)
 
         // Add MCP server
         const addResult = await ocClient.mcp.add({
@@ -336,7 +340,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         })
 
         if (addResult.error) {
-          console.error(`[OpencodeAdapter] mcp.add error for ${name}:`, addResult.error)
+          console.error(`[OpencodeAdapter] MCP registration failed for ${name}`)
           failed.push(name)
           continue
         }
@@ -344,9 +348,9 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         // Check the add response for immediate server status
         const addStatus = addResult.data?.[name] as { status: string; error?: string } | undefined
         if (addStatus) {
-          console.log(`[OpencodeAdapter] mcp.add status for '${name}': ${addStatus.status}${addStatus.error ? ` - ${addStatus.error}` : ''}`)
+          console.log(`[OpencodeAdapter] mcp.add status for '${name}': ${addStatus.status}`)
           if (addStatus.status === 'failed') {
-            console.error(`[OpencodeAdapter] MCP server '${name}' failed immediately after add: ${addStatus.error}`)
+            console.error(`[OpencodeAdapter] MCP server '${name}' failed immediately after add`)
             failed.push(name)
             continue
           }
@@ -364,7 +368,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         })
 
         if (connectResult.error) {
-          console.error(`[OpencodeAdapter] mcp.connect error for ${name}:`, connectResult.error)
+          console.error(`[OpencodeAdapter] mcp.connect failed for ${name}`)
           failed.push(name)
           continue
         }
@@ -376,8 +380,8 @@ export class OpencodeAdapter implements CodingAgentAdapter {
           continue
         }
         connectCandidates.push(name)
-      } catch (mcpError) {
-        console.error(`[OpencodeAdapter] Failed to register MCP server ${name}:`, mcpError)
+      } catch {
+        console.error(`[OpencodeAdapter] Failed to register MCP server ${name}`)
         failed.push(name)
       }
     }
@@ -497,12 +501,12 @@ export class OpencodeAdapter implements CodingAgentAdapter {
           ...(workspaceDir && { query: { directory: workspaceDir } })
         })
         if (result?.error) {
-          console.warn(`[OpencodeAdapter] mcp.disconnect error for ${name}:`, result.error)
+          console.warn(`[OpencodeAdapter] mcp.disconnect failed for ${name}`)
         } else {
           console.log(`[OpencodeAdapter] Disconnected MCP server '${name}' for session ${sessionId}`)
         }
-      } catch (err) {
-        console.warn(`[OpencodeAdapter] mcp.disconnect failed for ${name}:`, err instanceof Error ? err.message : err)
+      } catch {
+        console.warn(`[OpencodeAdapter] mcp.disconnect failed for ${name}`)
       }
     }
   }
@@ -910,6 +914,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         if (accessibleUrl) {
           this.serverUrl = accessibleUrl
           this.serverInstance = null
+          this.serverEnvironment = undefined
           // Create a V2 client for the existing server (has global.health())
           this.sharedClient = OpenCodeV2Client!.createOpencodeClient({
             baseUrl: accessibleUrl
@@ -956,6 +961,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         const mergedConfig = buildMergedOpencodeConfig(extraConfig, this.db)
 
         console.log(`[OpencodeAdapter] Creating opencode instance at ${hostname}:${port} via SDK v2 createOpencode`)
+        const serverEnvironment = { ...process.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(mergedConfig) }
         const { client, server } = await OpenCodeV2!.createOpencode({
           hostname,
           port,
@@ -964,6 +970,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         })
 
         this.serverInstance = server
+        this.serverEnvironment = serverEnvironment
         this.serverUrl = server.url
         this.sharedClient = client
         // Create a separate client with bounded timeout for quick operations
@@ -1778,6 +1785,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
   }
 
   async destroySession(sessionId: string, _config: SessionConfig): Promise<void> {
+    this.secretExports.clear(_config)
     await this.abortPrompt(sessionId, _config)
     // Release the stdio MCP children of this session before dropping the client.
     // They are children of the long-lived `opencode serve` process, so nothing
@@ -1874,9 +1882,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
 
     // 1. Write pre-formatted export commands to a secrets file.
     //    The plugin reads this file on every bash invocation so updates take effect immediately.
-    const exportLines = Object.entries(config.secretEnvVars)
-      .map(([k, v]) => 'export ' + k + "='" + v.replace(/'/g, "'\\''" ) + "'")
-      .join('\n')
+    const exportLines = this.secretExports.build(config)
 
     const secretsPath = join(openCodeDir, '.20x-secrets')
     writeFileSync(secretsPath, exportLines, 'utf-8')

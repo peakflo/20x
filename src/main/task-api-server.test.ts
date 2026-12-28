@@ -6,7 +6,7 @@ import { join } from 'path'
 import { createTestDb } from '../../test/helpers/db-test-helper'
 import { makeTask, makeAgent } from '../../test/helpers/task-fixtures'
 import type { DatabaseManager } from './database'
-import { handleRoute, setTaskApiAgentController, setTaskApiNotifier, setTaskAutomationTrigger, startTaskApiServer, stopTaskApiServer } from './task-api-server'
+import { getTaskApiToken, handleRoute, setTaskApiAgentController, setTaskApiNotifier, setTaskAutomationTrigger, startTaskApiServer, stopTaskApiServer } from './task-api-server'
 import { TaskStatus } from '../shared/constants'
 import { HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MAX_LENGTH, HTML_RENDER_MAX_TITLE_LENGTH } from '../shared/html-render'
 
@@ -53,7 +53,7 @@ describe('explicit artifact workpiece routes', () => {
     const post = async <T>(route: string, body: Record<string, unknown>): Promise<T> => {
       const response = await fetch(`http://127.0.0.1:${apiPort}${route}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getTaskApiToken()}` },
         body: JSON.stringify(body)
       })
       return response.json() as Promise<T>
@@ -531,7 +531,7 @@ describe('/start_task', () => {
     const port = await startTaskApiServer(db)
     const response = await fetch(`http://127.0.0.1:${port}/start_task`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getTaskApiToken()}` },
       body: JSON.stringify({ task_id: task.id })
     })
     const result = await response.json() as Record<string, unknown>
@@ -561,7 +561,7 @@ describe('/wait_for_subtasks', () => {
     const port = await startTaskApiServer(db)
     const response = await fetch(`http://127.0.0.1:${port}/wait_for_subtasks`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getTaskApiToken()}` },
       body: JSON.stringify({ parent_task_id: parent.id, subtask_ids: [subtask.id], timeout_ms: 5_000 })
     })
     const result = await response.json() as Record<string, unknown>
@@ -585,7 +585,7 @@ describe('/wait_for_subtasks', () => {
     const port = await startTaskApiServer(db)
     const response = await fetch(`http://127.0.0.1:${port}/wait_for_subtasks`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getTaskApiToken()}` },
       // No terminal_statuses override — exercises the default list.
       body: JSON.stringify({ parent_task_id: parent.id, subtask_ids: [subtask.id], timeout_ms: 5_000 })
     })
@@ -968,7 +968,7 @@ describe('auto_start_agent over the task API', () => {
   const post = async <T>(port: number, route: string, body: Record<string, unknown>): Promise<T> => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getTaskApiToken()}` },
       body: JSON.stringify(body)
     })
     return (await response.json()) as T
@@ -1048,7 +1048,7 @@ describe('/create_subtask automation inheritance', () => {
   const post = async <T>(port: number, route: string, body: Record<string, unknown>): Promise<T> => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getTaskApiToken()}` },
       body: JSON.stringify(body)
     })
     return (await response.json()) as T
@@ -1134,5 +1134,39 @@ describe('session anchor on API reassignment', () => {
     await handleRoute(db, '/update_task', { task_id: task.id, agent_id: to.id })
     expect(db.getTask(task.id)?.session_id).toBe('old-thread')
     expect(JSON.parse(db.getSetting(`context-handoff:${task.id}`)!)).toMatchObject({ fromAgentId: from.id })
+  })
+})
+
+describe('task API request authentication', () => {
+  let authDb: DatabaseManager
+  beforeEach(() => { authDb = createTestDb().db })
+  afterEach(async () => { await stopTaskApiServer() })
+
+  const call = (port: number, headers: Record<string, string>) =>
+    fetch(`http://127.0.0.1:${port}/list_tasks`, { method: 'POST', headers: { 'Content-Type': 'text/plain', ...headers }, body: '{}' })
+
+  it('rejects requests without the per-launch token', async () => {
+    const port = await startTaskApiServer(authDb)
+    expect((await call(port, {})).status).toBe(401)
+    expect((await call(port, { Authorization: 'Bearer wrong' })).status).toBe(401)
+  })
+
+  it('accepts the token and rejects browser-style cross-origin requests even with it', async () => {
+    const port = await startTaskApiServer(authDb)
+    const auth = { Authorization: `Bearer ${getTaskApiToken()}` }
+    const ok = (await call(port, auth)).status
+    expect([401, 403]).not.toContain(ok)
+    expect((await call(port, { ...auth, Origin: 'https://evil.example' })).status).toBe(403)
+  })
+
+  it('rejects a rebound Host header', async () => {
+    const port = await startTaskApiServer(authDb)
+    const { request } = await import('http')
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, method: 'POST', path: '/list_tasks', headers: { Host: 'evil.example', Authorization: `Bearer ${getTaskApiToken()}` } }, (res) => resolve(res.statusCode ?? 0))
+      req.on('error', reject)
+      req.end('{}')
+    })
+    expect(status).toBe(403)
   })
 })

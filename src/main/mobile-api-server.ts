@@ -149,9 +149,12 @@ export function startMobileApiServer(
       }
     })
 
-    listener.listen(port, '0.0.0.0', () => {
+    // The pairing UI advertises a LAN address. Keep that address reachable;
+    // pairing codes and mobile-session authentication still gate access.
+    const bindHost = '0.0.0.0'
+    listener.listen(port, bindHost, () => {
       const boundPort = (listener.address() as AddressInfo).port
-      console.log(`[MobileAPI] Started on port ${boundPort} — http://0.0.0.0:${boundPort}`)
+      console.log(`[MobileAPI] Started on port ${boundPort} — http://${bindHost}:${boundPort}`)
       resolve(boundPort)
     })
 

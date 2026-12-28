@@ -6,7 +6,7 @@ import {
   callToolForScope,
   type TaskApiInvoke
 } from './mcp-servers/task-management-core'
-import { getTaskApiPort } from './task-api-server'
+import { getTaskApiPort, getTaskApiToken } from './task-api-server'
 
 export interface McpToolCallResult {
   success: boolean
@@ -146,7 +146,7 @@ export class McpToolCaller {
         ...server.environment,
         // Inject TASK_API_URL for task-management MCP server
         ...(server.name === 'task-management' && getTaskApiPort()
-          ? { TASK_API_URL: `http://127.0.0.1:${getTaskApiPort()}` }
+          ? { TASK_API_URL: `http://127.0.0.1:${getTaskApiPort()}`, TASK_API_TOKEN: getTaskApiToken() }
           : {})
       }
     })

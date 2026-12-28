@@ -1,4 +1,5 @@
 import type { FreshSessionIntent } from '../shared/session-lifecycle'
+import { isEnterpriseApiUrl } from './enterprise-url'
 import { updateTaskFromUser } from './session-feedback'
 import { ipcMain, dialog, shell, Notification, app, session, BrowserWindow, nativeTheme, clipboard as electronClipboard, ClipboardItem } from 'electron'
 import * as childProcess from 'child_process'
@@ -1203,7 +1204,7 @@ export function registerIpcHandlers(
       if (server) {
         try {
           const apiUrl = enterpriseAuth.getApiUrl()
-          if (server.url && server.url.startsWith(apiUrl)) {
+          if (isEnterpriseApiUrl(server.url, apiUrl)) {
             const session = await enterpriseAuth.getSession()
             return { connected: session.isAuthenticated }
           }
@@ -1227,7 +1228,7 @@ export function registerIpcHandlers(
     if (enterpriseAuth) {
       try {
         const apiUrl = enterpriseAuth.getApiUrl()
-        if (serverUrl.startsWith(apiUrl)) {
+        if (isEnterpriseApiUrl(serverUrl, apiUrl)) {
           return { requiresAuth: false }
         }
       } catch { /* fall through to normal probe */ }
@@ -1939,7 +1940,7 @@ export function registerIpcHandlers(
         }
 
         // ── Enterprise auth injection (only for API URL) ──
-        if (iframeAuthEnabled && enterpriseAuth && enterpriseApiUrl && details.url.startsWith(enterpriseApiUrl)) {
+        if (iframeAuthEnabled && enterpriseAuth && enterpriseApiUrl && isEnterpriseApiUrl(details.url, enterpriseApiUrl)) {
           try {
             const jwt = await enterpriseAuth.getJwt()
             headers['Authorization'] = `Bearer ${jwt}`

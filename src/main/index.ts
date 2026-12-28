@@ -1,3 +1,4 @@
+import { startMcpGatewaySafely } from './mcp-gateway-startup'
 import { execSync } from 'child_process'
 import { readdirSync } from 'fs'
 import { app, BrowserWindow, dialog, net, protocol, session, shell, Tray, Menu, nativeImage } from 'electron'
@@ -44,6 +45,7 @@ import { UI_COMMAND_CHANNEL } from '../shared/ui-commands'
 import { handleRoute, setTaskApiAgentController, setTaskApiNotifier, setTaskApiUiCommandSender, setTaskApiUiState, setTaskAutomationTrigger, setTranscriptProvider, stopTaskApiServer } from './task-api-server'
 import { startSecretBroker, stopSecretBroker, writeSecretShellWrapper } from './secret-broker'
 import { startMcpAuthProxy, stopMcpAuthProxy } from './mcp-auth-proxy'
+import { isAppUrl as isAppUrlCheck, isPermissionAllowed } from './app-url'
 import { startMobileApiServer, stopMobileApiServer, broadcastToMobileClients, setMobileApiNotifier, setMobileApiTaskAutomationTrigger } from './mobile-api-server'
 import { registerUpdaterIpc, initAutoUpdater, isUpdateDownloaded, getPendingVersion } from './auto-updater'
 import { initCrashLogger } from './crash-logger'
@@ -332,7 +334,7 @@ async function shutdownAppServices(): Promise<void> {
   mcpToolCaller?.destroy()
   oauthManager?.destroy()
   stopSecretBroker()
-  stopMcpAuthProxy()
+  await stopMcpAuthProxy()
   stopMobileApiServer()
   stopTaskApiServer()
 
@@ -495,11 +497,19 @@ function createWindow(): void {
   // but if anything ever drives the main window off-app, block it here.
   //
   // Layer 1: will-navigate (catches user-initiated navigations — NOT CDP)
+  const devServerUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] ?? null : null
+  const rendererDirFileUrl = pathToFileURL(join(__dirname, '../renderer')).href
+  const isAppUrl = (url: string): boolean => isAppUrlCheck(url, { devServerUrl, rendererDirFileUrl })
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    const appOrigins = ['http://localhost:', 'file://']
-    const isAppUrl = appOrigins.some((origin) => url.startsWith(origin))
-    if (!isAppUrl) {
+    if (!isAppUrl(url)) {
       console.warn(`[Main] Blocked navigation of main window to: ${url}`)
+      event.preventDefault()
+    }
+  })
+
+  mainWindow.webContents.on('will-redirect', (event, url) => {
+    if (event.isMainFrame && !isAppUrl(url)) {
+      console.warn(`[Main] Blocked redirect of main window to: ${url}`)
       event.preventDefault()
     }
   })
@@ -511,9 +521,7 @@ function createWindow(): void {
     : null // file:// URL set after loadFile
   const mw = mainWindow // capture non-null reference for closure
   mw.webContents.on('did-navigate', (_event, url) => {
-    const appOrigins = ['http://localhost:', 'file://']
-    const isAppUrl = appOrigins.some((origin) => url.startsWith(origin))
-    if (!isAppUrl) {
+    if (!isAppUrl(url)) {
       console.warn(`[Main] Main window navigated to non-app URL: ${url} — recovering...`)
       if (appUrl) {
         mw.loadURL(appUrl)
@@ -950,6 +958,9 @@ if (!app.commandLine.hasSwitch('force-gpu-mem-available-mb')) {
 installProcessStreamErrorHandlers()
 
 app.whenReady().then(async () => {
+  // OAuth and static-header MCP servers need the gateway even without enterprise sign-in.
+  await startMcpGatewaySafely(() => startMcpAuthProxy())
+
   stopSwapWatchdog = startMacosSwapWatchdog()
   // Opt-in event-loop/DB timing (TWENTYX_PERF=1); no-op otherwise.
   startMainThreadPerf()
@@ -1171,7 +1182,7 @@ app.whenReady().then(async () => {
           const proxyPort = await startMcpAuthProxy(enterpriseAuth)
           console.log(`[Main] MCP auth proxy started on port ${proxyPort}`)
         } catch (proxyErr) {
-          console.warn('[Main] MCP auth proxy failed to start (MCP JWT will use static headers):', proxyErr)
+          console.warn('[Main] MCP credential gateway is unavailable:', proxyErr)
         }
 
         syncManager.setEnterpriseConnection(apiClient, enterpriseSyncMgr, session.userId, enterpriseStateSyncInstance)
@@ -1221,10 +1232,13 @@ app.whenReady().then(async () => {
   // Every other media request (camera, screen, and any embedded web content) is
   // refused. This is the single permission handler for the default session.
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const isAppWindow = mainWindow != null && contents === mainWindow.webContents
     if (permission !== 'media') {
-      // Everything else keeps the behaviour this app had before the handler
-      // existed, so no embedded content loses a permission it already used.
-      callback(true)
+      // Deny by default. Only a short allowlist is granted: the app window gets
+      // clipboard/notifications/fullscreen; embedded web content gets only
+      // sanitized clipboard writes and fullscreen. Geolocation, MIDI, USB,
+      // serial, HID, clipboard-read for pages, etc. are refused.
+      callback(isPermissionAllowed(permission, isAppWindow))
       return
     }
     const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes ?? []
@@ -1232,8 +1246,11 @@ app.whenReady().then(async () => {
       callback(false)
       return
     }
-    const isAppWindow = mainWindow != null && contents === mainWindow.webContents
     callback(isAppWindow && voiceSessionManager?.isEnabled() === true)
+  })
+  session.defaultSession.setPermissionCheckHandler((contents, permission) => {
+    if (permission === 'media') return false
+    return isPermissionAllowed(permission, mainWindow != null && contents === mainWindow.webContents)
   })
   // Agent webviews have separate storage and receive no privileged permissions.
   getAgentBrowserSession().setPermissionRequestHandler((_contents, _permission, callback) => callback(false))

@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync } from 'fs'
 import { resolve } from 'path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
-import type { PluginOption } from 'vite'
+import { build as buildVite, type PluginOption } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
@@ -32,6 +32,20 @@ function copyVoiceWorker(): PluginOption {
   }
 }
 
+/** A single file is needed because external Node cannot load chunks from asar. */
+function buildMcpBridge(): PluginOption {
+  return {
+    name: 'build-mcp-http-bridge',
+    async closeBundle() {
+      await buildVite({ configFile: false, ssr: { noExternal: true }, build: {
+        ssr: resolve(__dirname, 'src/main/mcp-servers/http-bridge.ts'), target: 'node22',
+        outDir: resolve(__dirname, 'out/main/mcp-servers'), emptyOutDir: false,
+        minify: false, rollupOptions: { output: { format: 'cjs', entryFileNames: 'http-bridge.js', inlineDynamicImports: true } }
+      } })
+    }
+  }
+}
+
 export default defineConfig({
   main: {
     define: {
@@ -41,7 +55,7 @@ export default defineConfig({
       __TELEMETRY_FLUSH_BATCH_SIZE__: defineEnv('TELEMETRY_FLUSH_BATCH_SIZE'),
       __TELEMETRY_MAX_BUFFERED_EVENTS__: defineEnv('TELEMETRY_MAX_BUFFERED_EVENTS')
     },
-    plugins: [externalizeDepsPlugin({
+    plugins: [buildMcpBridge(), externalizeDepsPlugin({
       exclude: [
         '@electron-toolkit/utils',
         '@paralleldrive/cuid2',
@@ -69,6 +83,7 @@ export default defineConfig({
           // Built from the TypeScript entry, which shares every tool definition
           // with the in-process endpoint. A duplicate hand-maintained .js copy
           // used to be the build input, and the two copies could drift apart.
+          'mcp-servers/command-worker': resolve(__dirname, 'src/main/mcp-servers/command-worker.ts'),
           'mcp-servers/task-management-mcp': resolve(__dirname, 'src/main/mcp-servers/task-management-mcp.ts')
         },
         output: {

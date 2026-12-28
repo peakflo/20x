@@ -1,3 +1,5 @@
+import { mcpWorkerRuntime } from '../mcp-worker-runtime'
+vi.mock('../mcp-worker-runtime', () => ({ mcpWorkerRuntime: vi.fn(() => ({ execPath: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } })), unpackedMcpWorkerPath: (path: string) => path }))
 /**
  * Tests for the generic ACP client/adapter.
  *
@@ -12,7 +14,7 @@
 
 import { ChildProcess } from 'child_process'
 import { EventEmitter } from 'events'
-import { mkdtempSync, symlinkSync, writeFileSync } from 'fs'
+import { mkdtempSync, symlinkSync, writeFileSync, readFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -541,21 +543,42 @@ describe('AcpAgentAdapter - mcpServers passthrough', () => {
     })
   })
 
-  it('skips an http MCP server when the agent does not advertise http transport support', async () => {
+  it('bridges an HTTP MCP server when the agent has no HTTP transport, without putting headers on argv', async () => {
     const adapter = new AcpAgentAdapter({ command: 'fake-agent', args: [] })
     const sessionNewSpy = vi.fn(() => ({ sessionId: 'mcp-2' }))
     const { proc } = createFakeProcess({ initialize: () => v1InitResponse, 'session/new': sessionNewSpy })
     spawnMock.mockReturnValue(proc)
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    await adapter.createSession({
+    const sessionId = await adapter.createSession({
       agentId: 'a', taskId: 'mcp-task-2', workspaceDir: '/tmp',
-      mcpServers: { remote: { type: 'http', url: 'https://example.com/mcp' } }
+      mcpServers: { remote: { type: 'http', url: 'https://example.com/mcp', headers: { Authorization: 'Bearer synthetic-bridge-secret' } } }
     } as SessionConfig)
 
+    expect(sessionNewSpy).toHaveBeenCalledWith({ cwd: '/tmp', mcpServers: [expect.objectContaining({
+      name: 'remote', command: process.execPath,
+      args: [expect.stringContaining('http-bridge.js'), expect.any(String)],
+      env: [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }]
+    })] })
+    const [payload] = sessionNewSpy.mock.calls[0] as unknown as [{ mcpServers: Array<{ args: string[] }> }]
+    expect(JSON.stringify(payload)).not.toContain('synthetic-bridge-secret')
+    const path = payload.mcpServers[0].args[1]
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ headers: { Authorization: 'Bearer synthetic-bridge-secret' } })
+    await adapter.destroySession(sessionId, {} as SessionConfig)
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it('keeps an ACP agent usable when no runtime can bridge HTTP', async () => {
+    const adapter = new AcpAgentAdapter({ command: 'fake-agent', args: [] })
+    const sessionNewSpy = vi.fn(() => ({ sessionId: 'synthetic-no-node' }))
+    const { proc } = createFakeProcess({ initialize: () => v1InitResponse, 'session/new': sessionNewSpy })
+    spawnMock.mockReturnValue(proc)
+    vi.mocked(mcpWorkerRuntime).mockReturnValueOnce(null)
+    const sessionId = await adapter.createSession({
+      agentId: 'a', taskId: 'synthetic-no-node', workspaceDir: '/tmp',
+      mcpServers: { remote: { type: 'http', url: 'https://example.com/mcp' } }
+    } as SessionConfig)
     expect(sessionNewSpy).toHaveBeenCalledWith({ cwd: '/tmp', mcpServers: [] })
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Skipping MCP server "remote"'))
-    warnSpy.mockRestore()
+    await adapter.destroySession(sessionId, {} as SessionConfig)
   })
 
   it('injects an http MCP server when the agent advertises http transport support', async () => {
@@ -863,4 +886,40 @@ describe('ACP resume error classification', () => {
     await expect(adapter.resumeSession('saved-session', { agentId: 'a', taskId: 'task-1', workspaceDir: '/tmp' } as SessionConfig)).rejects.toThrow(expected)
     expect(create).not.toHaveBeenCalled()
   })
+})
+
+it('exposes foreground ACP calls to the bounded tool watchdog until completion', async () => {
+  const adapter = new AcpAgentAdapter({ command: 'fake-agent', args: [] })
+  const session = createMockSession('foreground')
+  ;(adapter as unknown as { sessions: Map<string, unknown> }).sessions.set('foreground', session)
+  const update = (status: string) => (adapter as unknown as { updateSessionStatus(s: unknown, n: unknown): void }).updateSessionStatus(session, { method: 'session/update', params: { update: { sessionUpdate: 'tool_call_update', toolCallId: 'call', title: 'wait_for_sibling_subtasks', status } } })
+  update('in_progress')
+  expect(await adapter.getRunningTools('foreground')).toEqual([expect.objectContaining({ toolName: 'wait_for_sibling_subtasks', foreground: true, startTime: expect.any(Number) })])
+  update('completed')
+  expect(await adapter.getRunningTools('foreground')).toEqual([])
+})
+
+it('refreshes tool inactivity on approval and clears foreground calls on error and a new prompt', async () => {
+  const adapter = new AcpAgentAdapter({ command: 'fake-agent', args: [] })
+  const session = createMockSession('approval')
+  const internal = adapter as unknown as { sessions: Map<string, unknown>; sendRpcResponse: (...args: unknown[]) => void; sendRpcRequestNoWait: (...args: unknown[]) => void; handleRpcMessage(s: unknown, n: unknown): void; updateSessionStatus(s: unknown, n: unknown): void }
+  internal.sessions.set('approval', session)
+  vi.spyOn(internal, 'sendRpcResponse').mockImplementation(() => undefined)
+  vi.spyOn(internal, 'sendRpcRequestNoWait').mockImplementation(() => undefined)
+  const old = Date.now() - 31 * 60_000
+  const tools = new Map([['call', { partId: 'call', toolName: 'execute', foreground: true as const, startTime: old, lastActivityTime: old }]])
+  Object.assign(session, { foregroundTools: tools, status: SessionStatusType.BUSY, pendingApproval: { requestId: 1, toolCallId: 'call', question: 'Synthetic approval', options: [{ optionId: 'approved', label: 'Approve' }] } })
+  await adapter.respondToApproval('approval', true, 'approved')
+  expect((await adapter.getRunningTools('approval'))[0].lastActivityTime).toBeGreaterThan(old)
+  tools.get('call')!.lastActivityTime = old
+  internal.handleRpcMessage(session, { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Still working' } } } })
+  expect(tools.get('call')!.lastActivityTime).toBeGreaterThan(old)
+  internal.updateSessionStatus(session, { method: 'session/update', params: { update: { sessionUpdate: 'error' } } })
+  expect(tools.size).toBe(0)
+  tools.set('failed', { partId: 'failed', toolName: 'execute', foreground: true, startTime: old, lastActivityTime: old })
+  internal.handleRpcMessage(session, { jsonrpc: '2.0', id: 99, error: { code: -32603, message: 'Synthetic unclassified failure' } })
+  expect(tools.size).toBe(0)
+  tools.set('stale', { partId: 'stale', toolName: 'execute', foreground: true, startTime: old, lastActivityTime: old })
+  await adapter.sendPrompt('approval', [{ type: MessagePartType.TEXT, text: 'new synthetic turn' }], {} as SessionConfig)
+  expect(tools.size).toBe(0)
 })

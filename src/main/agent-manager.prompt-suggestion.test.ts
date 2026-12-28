@@ -1,3 +1,4 @@
+vi.mock('./mcp-worker-runtime', () => ({ primeMcpWorkerRuntime: async () => null, mcpWorkerRuntime: () => null }))
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 

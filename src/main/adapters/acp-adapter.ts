@@ -1,3 +1,9 @@
+import { updateForegroundTool, type ForegroundTool } from './foreground-tools'
+import { mcpWorkerRuntime, unpackedMcpWorkerPath } from '../mcp-worker-runtime'
+import { routeMcpCommands } from './mcp-command-config'
+import { writePrivateMcpConfig } from './private-mcp-config'
+import { stopMcpProcessGroup } from '../mcp-process-group'
+import { join } from 'node:path'
 import { sessionErrorClass } from '../../shared/session-lifecycle'
 /**
  * Generic ACP (Agent Client Protocol) client for ACP-compatible coding agent
@@ -183,6 +189,9 @@ interface AcpTerminalProcess {
 }
 
 interface AcpSession {
+  foregroundTools?: Map<string, ForegroundTool>
+  mcpEnvironment?: NodeJS.ProcessEnv
+  mcpBridgeFiles?: Map<string, { signature: string; file: ReturnType<typeof writePrivateMcpConfig> }>
   sessionId: string
   acpSessionId: string | null
   process: ChildProcess
@@ -378,6 +387,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       console.log(`[AcpAgentAdapter] Session loaded successfully: ${sessionId}`)
       const messages = await this.getAllMessages(sessionId, config)
       session.messageBuffer = []
+      session.foregroundTools?.clear()
       return messages
     } catch (error: unknown) {
       const message = errMsg(error)
@@ -410,13 +420,16 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     const acpProcess = spawn(this.processConfig.command, this.processConfig.args, {
       cwd: config.workspaceDir,
       env,
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
       ...(needsShell ? { shell: true } : {})
     })
     const session = this.initSessionState(sessionId, acpProcess, config, createdInApp)
+    session.mcpEnvironment = { ...env }
     acpProcess.on('error', (error: NodeJS.ErrnoException) => {
       const message = this.describeSpawnError(error, config.workspaceDir, env)
       session.status = SessionStatusType.ERROR
+      session.foregroundTools?.clear()
       session.lastError = message
       for (const pending of session.pendingRequests.values()) pending.reject(new Error(message))
       session.pendingRequests.clear()
@@ -506,6 +519,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     })
     acpProcess.on('exit', (code, signal) => {
       console.log(`[AcpAgentAdapter] Process exited: code=${code}, signal=${signal}`)
+      session.foregroundTools?.clear()
       session.status = code === 0 ? SessionStatusType.IDLE : SessionStatusType.ERROR
     })
   }
@@ -577,6 +591,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     // Clear stale buffered events from the previous turn (see historical
     // comment in getAllMessages for why this matters for dedup).
     session.messageBuffer = []
+    session.foregroundTools?.clear()
 
     this.addToPermanentMessages(session, {
       jsonrpc: '2.0',
@@ -664,10 +679,9 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     const session = this.sessions.get(sessionId)
     if (!session) return
     console.log(`[AcpAgentAdapter] Destroying session ${sessionId}`)
-    session.process.kill('SIGTERM')
-    setTimeout(() => {
-      if (!session.process.killed) session.process.kill('SIGKILL')
-    }, 1000)
+    await stopMcpProcessGroup(session.process)
+    for (const entry of session.mcpBridgeFiles?.values() ?? []) entry.file.dispose()
+    session.mcpBridgeFiles?.clear()
     for (const terminal of session.terminals.values()) {
       try { terminal.process.kill('SIGTERM') } catch { /* already gone */ }
     }
@@ -839,6 +853,8 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       result: { outcome: { outcome: 'selected', optionId: selectedOptionId } }
     })
     session.pendingApproval = null
+    const approvedAt = Date.now()
+    for (const tool of session.foregroundTools?.values() ?? []) tool.lastActivityTime = approvedAt
   }
 
   // ==========================================================================
@@ -1061,8 +1077,9 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
   }
 
   private handleRpcMessage(session: AcpSession, message: JsonRpcMessage): void {
+    for (const tool of session.foregroundTools?.values() ?? []) tool.lastActivityTime = Date.now()
     if (this.debugRpcLogs) {
-      console.log('[AcpAgentAdapter] Received RPC message:', JSON.stringify(message))
+      console.log('[AcpAgentAdapter] Received RPC message:', 'method' in message ? message.method : 'response')
     }
 
     // Responses to our own requests
@@ -1073,6 +1090,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       if (pending) {
         session.pendingRequests.delete(message.id)
         if ('error' in response && response.error) {
+          session.foregroundTools?.clear()
           this.handlePossibleProviderError(session, response.error)
           pending.reject(new Error(response.error.message))
         } else if ('result' in response) {
@@ -1082,6 +1100,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       }
 
       if ('error' in response && response.error) {
+        session.foregroundTools?.clear()
         if (this.handlePossibleProviderError(session, response.error)) return
         console.error('[AcpAgentAdapter] Unexpected error response:', response.error)
         const errorEvent = { _isError: true, message: response.error.message, data: response.error.data }
@@ -1097,6 +1116,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
           console.log(`[AcpAgentAdapter] Prompt completed with stopReason: ${result.stopReason}`)
           this.reportPromptUsage(session, result)
           session.status = SessionStatusType.IDLE
+          session.foregroundTools?.clear()
           session.activeTurnId = null
         }
         return
@@ -1232,6 +1252,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
 
     console.warn(`[AcpAgentAdapter] Provider error (${classification}):`, userMessage)
     session.status = SessionStatusType.ERROR
+    session.foregroundTools?.clear()
     session.lastError = userMessage
     session.activeTurnId = null
     if (classification === 'rate-limit' || classification === 'usage-limit') {
@@ -1247,21 +1268,32 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     return true
   }
 
+  async getRunningTools(sessionId: string): Promise<ForegroundTool[]> {
+    const session = this.sessions.get(sessionId)
+    return session?.status === SessionStatusType.BUSY ? [...(session.foregroundTools?.values() ?? [])] : []
+  }
+
   private updateSessionStatus(session: AcpSession, notification: JsonRpcNotification): void {
     if (notification.method === 'session/update') {
       const update = (notification.params as { update?: SessionUpdate })?.update
       if (!update) return
       if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        session.foregroundTools ??= new Map()
+        if (update.toolCallId) updateForegroundTool(session.foregroundTools, update.toolCallId, update.title ?? update.kind ?? 'tool', update.status === 'completed' || update.status === 'failed', update.rawInput as Record<string, unknown> | undefined)
         session.status = SessionStatusType.BUSY
       } else if (update.sessionUpdate === 'error' || update.sessionUpdate === 'failed') {
         session.status = SessionStatusType.ERROR
+        session.foregroundTools?.clear()
       } else if (update.sessionUpdate === 'completed' || update.sessionUpdate === 'finished') {
         session.status = SessionStatusType.IDLE
+        session.foregroundTools?.clear()
       }
     } else if (notification.method.includes('completed') || notification.method.includes('finished')) {
       session.status = SessionStatusType.IDLE
+      session.foregroundTools?.clear()
     } else if (notification.method.includes('error') || notification.method.includes('failed')) {
       session.status = SessionStatusType.ERROR
+      session.foregroundTools?.clear()
     } else if (notification.method.includes('started') || notification.method.includes('working')) {
       session.status = SessionStatusType.BUSY
     }
@@ -1600,19 +1632,35 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
    * array. `stdio` entries are always injected (every ACP agent must support
    * stdio). `http`/`sse` entries are injected only when the negotiated
    * agent capabilities advertise that transport; otherwise that one entry
-   * is skipped (with a warning) rather than failing the whole session.
+   * uses a private stdio bridge when the agent has no HTTP transport.
    */
   private convertMcpServers(servers: Record<string, McpServerConfig> | undefined, session: AcpSession): AcpV1McpServer[] {
     if (!servers) return []
     const result: AcpV1McpServer[] = []
-    for (const [name, config] of Object.entries(servers)) {
+    for (const [name, config] of Object.entries(routeMcpCommands(Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, { ...server, stdioMode: 'direct' as const }])), session.mcpEnvironment ?? this.buildEnv(session.config), session.config.workspaceDir)!)) {
       if (config.type === 'stdio') {
         const envArray = config.env ? Object.entries(config.env).map(([k, v]) => ({ name: k, value: v })) : []
         result.push({ name, command: config.command ?? '', args: config.args || [], env: envArray } as AcpV1McpServer)
         continue
       }
       if (config.type === 'http' && !session.capabilities.mcpHttp) {
-        console.warn(`[AcpAgentAdapter] Skipping MCP server "${name}": agent does not advertise http MCP transport support`)
+        const runtime = mcpWorkerRuntime()
+        if (!runtime) {
+          console.warn('[AcpAgentAdapter] MCP HTTP bridge is unavailable. Install Node.js 22.13 or newer (23.x requires 23.4) in Settings.')
+          continue
+        }
+        const signature = JSON.stringify([config.url, config.headers])
+        const files = session.mcpBridgeFiles ??= new Map()
+        let entry = files.get(name)
+        if (entry?.signature !== signature) {
+          entry?.file.dispose()
+          entry = { signature, file: writePrivateMcpConfig({ url: config.url, headers: config.headers }) }
+          files.set(name, entry)
+        }
+        result.push({ name, command: runtime.execPath,
+          args: [unpackedMcpWorkerPath(join(__dirname, 'mcp-servers', 'http-bridge.js')), entry.file.path],
+          env: runtime.env.ELECTRON_RUN_AS_NODE ? [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }] : []
+        } as AcpV1McpServer)
         continue
       }
       if (config.type === 'sse' && !session.capabilities.mcpSse) {

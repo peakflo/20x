@@ -1,3 +1,5 @@
+import * as mcpGateway from '../mcp-auth-proxy'
+import { mcpSessionRegistry } from '../mcp-session-registry'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi } from 'vitest'
 
@@ -11,7 +13,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 
 // Mock child_process and fs to avoid real filesystem operations
 vi.mock('child_process', () => ({ execFile: vi.fn() }))
-vi.mock('fs', () => ({ existsSync: vi.fn(() => false) }))
+vi.mock('fs', async () => ({ ...await vi.importActual('fs'), existsSync: vi.fn(() => false) }))
 
 import { ClaudeCodeAdapter, ClaudeSystemSubtype } from './claude-code-adapter'
 import { MessagePartType } from './coding-agent-adapter'
@@ -44,6 +46,62 @@ function createAdapterWithSession(
   ;(adapter as any).sessions.set(sessionId, session)
   return { adapter, session }
 }
+
+it('keeps authenticated MCP config out of SDK argv and removes its private document on stop', async () => {
+  const { adapter, session } = createAdapterWithSession('s1', [])
+  await adapter.initialize()
+  ;(adapter as any).findClaudeExecutable = vi.fn().mockResolvedValue('/usr/local/bin/claude')
+  vi.mocked(query).mockImplementation(() => (async function* () {})() as any)
+  const servers = { synthetic: { type: 'http' as const, url: 'http://127.0.0.1:1234/mcp', headers: { Authorization: 'Bearer synthetic-session-secret' } } }
+  await adapter.sendPrompt('s1', [{ type: MessagePartType.TEXT, text: 'hello' }], {
+    agentId: 'a1', taskId: 't1', workspaceDir: '/tmp/workspace', mcpServers: servers
+  })
+  const options = vi.mocked(query).mock.lastCall?.[0].options
+  expect(JSON.stringify(options)).not.toContain('synthetic-session-secret')
+  const fs = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const path = options!.extraArgs!['mcp-config']!
+  expect(JSON.parse(fs.readFileSync(path, 'utf8'))).toEqual({ mcpServers: servers })
+  await session.streamTask
+  await adapter.destroySession('s1', {} as any)
+  expect(fs.existsSync(path)).toBe(false)
+})
+
+it('writes the native HTTP tool budget and closes clients when the harness process ends', async () => {
+  const { adapter, session } = createAdapterWithSession('synthetic-exit', [])
+  await adapter.initialize()
+  ;(adapter as any).findClaudeExecutable = vi.fn().mockResolvedValue('/usr/local/bin/claude')
+  vi.mocked(query).mockImplementation(() => (async function* () {})() as any)
+  const credential = mcpSessionRegistry.issue({ agentId: 'a', taskId: 't', scope: { taskId: 't', parentTaskId: null, artifactTaskId: null } })
+  let releaseCleanup!: () => void
+  const blockedCleanup = new Promise<void>(resolve => { releaseCleanup = resolve })
+  const closed = vi.spyOn(mcpGateway, 'closeMcpCommandClients').mockResolvedValue().mockImplementationOnce(() => blockedCleanup)
+  try {
+    const config = {
+      agentId: 'a', taskId: 't', workspaceDir: '/tmp/workspace', mcpServers: {
+        'task-management': { type: 'http' as const, url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
+        relay: { type: 'http' as const, url: 'http://127.0.0.1:1234/relay', headers: { Authorization: credential.authorization } }
+      }
+    }
+    session.config = config
+    await adapter.sendPrompt('synthetic-exit', [{ type: MessagePartType.TEXT, text: 'hello' }], config)
+    const options = vi.mocked(query).mock.lastCall![0].options!
+    const fs = await vi.importActual<typeof import('node:fs')>('node:fs')
+    const document = JSON.parse(fs.readFileSync(options.extraArgs!['mcp-config']!, 'utf8'))
+    expect(document.mcpServers['task-management'].timeout).toBe(100_000_000)
+    expect(document.mcpServers.relay.timeout).toBe(100_000_000)
+    const oldStream = session.streamTask
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledWith(credential.sessionId))
+    expect(session.queryIterator).toBeNull()
+    expect((session as any).enqueuePrompt).toBeNull()
+    const before = vi.mocked(query).mock.calls.length
+    await adapter.sendPrompt('synthetic-exit', [{ type: MessagePartType.TEXT, text: 'new message after crash' }], config)
+    expect(vi.mocked(query).mock.calls.length).toBe(before + 1)
+    releaseCleanup(); await oldStream; await session.streamTask
+  } finally {
+    await adapter.destroySession('synthetic-exit', {} as any)
+    closed.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId)
+  }
+})
 
 describe('ClaudeCodeAdapter speed mode', () => {
   it('enables fast mode for supported Opus sessions only', async () => {
@@ -1502,4 +1560,45 @@ describe('ClaudeCodeAdapter abort classification (regression)', () => {
     expect(session.status).toBe('error')
     expect(session.lastError).toBe('socket hang up')
   })
+})
+
+it('counts foreground sub-agent output after 31 minutes as fresh tool activity', async () => {
+  const { adapter, session } = createAdapterWithSession('s1', [])
+  await adapter.initialize()
+  ;(adapter as any).findClaudeExecutable = vi.fn().mockResolvedValue('/usr/local/bin/claude')
+  const now = Date.now()
+  const clock = vi.spyOn(Date, 'now')
+  let finish!: () => void
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  vi.mocked(query).mockImplementation(() => (async function* () {
+    clock.mockReturnValue(now - 31 * 60_000)
+    yield { type: 'assistant', message: { id: 'start', content: [{ type: 'tool_use', id: 'foreground', name: 'Task', input: {} }] } }
+    clock.mockReturnValue(now)
+    yield { type: 'assistant', parent_tool_use_id: 'foreground', message: { id: 'child', content: [{ type: 'text', text: 'Synthetic child progress' }] } }
+    await gate
+  })() as any)
+  try {
+    await adapter.sendPrompt('s1', [{ type: MessagePartType.TEXT, text: 'synthetic' }], { agentId: 'a', taskId: 't', workspaceDir: '/tmp/workspace' })
+    await vi.waitFor(async () => expect((await adapter.getRunningTools('s1', {} as any))[0]).toMatchObject({ startTime: now - 31 * 60_000, lastActivityTime: now }))
+  } finally { clock.mockRestore(); finish(); await session.streamTask; await adapter.destroySession('s1', {} as any) }
+})
+
+it('skips unsafe legacy secrets in Claude hooks and warns once per session without values', async () => {
+  const adapter = new ClaudeCodeAdapter()
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const config = { agentId: 'a', taskId: 't', workspaceDir: '/tmp', secretEnvVars: { ENV: 'never-log-this-value', HOME: 'never-log-home', NODE_OPTIONS: 'never-log-options', API_KEY: 'safe-synthetic' } }
+  try {
+    const first = (adapter as any).buildSecretHooks(config)
+    ;(adapter as any).buildSecretHooks(config)
+    expect(warning).toHaveBeenCalledTimes(3)
+    expect(warning.mock.calls.flat().join(' ')).toContain('NODE_OPTIONS')
+    expect(warning.mock.calls.flat().join(' ')).not.toContain('never-log')
+    const result = await first.PreToolUse[0].hooks[0]({ tool_input: { command: 'echo ok' } })
+    const command = result.hookSpecificOutput.updatedInput.command
+    expect(command).toContain("export API_KEY='safe-synthetic'")
+    expect(command).not.toContain('never-log')
+    await adapter.destroySession('absent', config)
+    ;(adapter as any).buildSecretHooks(config)
+    expect(warning).toHaveBeenCalledTimes(6)
+  } finally { warning.mockRestore() }
 })

@@ -19,8 +19,9 @@ vi.mock('@/stores/harness-instance-store', () =>
 vi.mock('@/stores/acp-instance-store', () =>
   mockSelectorStore('useAcpInstanceStore', { instances: [], load: vi.fn() })
 )
+const mcpState = vi.hoisted(() => ({ servers: [] as Array<Record<string, unknown>>, fetchServers: vi.fn() }))
 vi.mock('@/stores/mcp-store', () =>
-  mockSelectorStore('useMcpStore', { servers: [], fetchServers: vi.fn() })
+  mockSelectorStore('useMcpStore', mcpState)
 )
 vi.mock('@/stores/skill-store', () =>
   mockSelectorStore('useSkillStore', { skills: [], fetchSkills: vi.fn() })
@@ -67,6 +68,7 @@ function selectModel(name: string): void {
 }
 
 beforeEach(() => {
+  mcpState.servers = []
   cleanup()
 })
 
@@ -213,4 +215,25 @@ describe('AgentForm speed mode', () => {
     expect(hint.textContent).not.toContain('4.8')
     expect((screen.getByRole('option', { name: 'Ultrafast' }) as HTMLOptionElement).disabled).toBe(true)
   })
+})
+
+ it('keeps the plain stdio choice and tool selection when an agent is saved', async () => {
+  mcpState.servers = [{ id: 'synthetic-local', name: 'Synthetic local', type: 'local', tools: [] }]
+  const onSubmit = vi.fn()
+  render(<AgentForm agent={makeAgent({ coding_agent: CodingAgentType.OPENCODE,
+    mcp_servers: [{ serverId: 'synthetic-local', enabledTools: ['echo'], stdioMode: 'direct' }]
+  })} onSubmit={onSubmit} onCancel={vi.fn()} />)
+  const fallback = screen.getByRole('checkbox', { name: 'Let the harness start this server (plain stdio)' })
+  expect(fallback).toHaveAttribute('aria-checked', 'true')
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+  expect(onSubmit.mock.calls[0][0].config.mcp_servers).toEqual([
+    { serverId: 'synthetic-local', enabledTools: ['echo'], stdioMode: 'direct' }
+  ])
+  fireEvent.click(fallback)
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2))
+  expect(onSubmit.mock.calls[1][0].config.mcp_servers).toEqual([
+    { serverId: 'synthetic-local', enabledTools: ['echo'] }
+  ])
 })

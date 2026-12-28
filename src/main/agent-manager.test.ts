@@ -1,3 +1,7 @@
+import { pendingMcpCalls } from './mcp-pending-calls'
+vi.mock('./mcp-worker-runtime', () => ({ primeMcpWorkerRuntime: async () => null, mcpWorkerRuntime: () => null }))
+import { registerMcpProxyTarget, getMcpAuthProxyPort } from './mcp-auth-proxy'
+import { mcpSessionRegistry } from './mcp-session-registry'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { join } from 'path'
@@ -82,7 +86,12 @@ vi.mock('./adapters/acp-adapter', () => ({ AcpAgentAdapter: vi.fn() }))
 vi.mock('./adapters/cursor-sdk-adapter', () => ({ CursorSdkAdapter: vi.fn() }))
 vi.mock('./adapters/codex-app-server-adapter', () => ({ CodexAppServerAdapter: vi.fn() }))
 vi.mock('./adapters/pi-adapter', () => ({ PiAdapter: vi.fn() }))
-vi.mock('./task-api-server', () => ({ getTaskApiPort: vi.fn(), waitForTaskApiServer: vi.fn() }))
+vi.mock('./mcp-auth-proxy', () => ({
+  getMcpAuthProxyPort: vi.fn(() => 4567),
+  waitForMcpSessionCleanup: vi.fn(async () => undefined),
+  registerMcpProxyTarget: vi.fn((key: string) => `http://127.0.0.1:4567/${key}`),
+}))
+vi.mock('./task-api-server', () => ({ getTaskApiPort: vi.fn(), getTaskApiToken: vi.fn(() => 'test-task-api-token'), waitForTaskApiServer: vi.fn() }))
 vi.mock('./secret-broker', () => ({
   registerSecretSession: vi.fn(),
   unregisterSecretSession: vi.fn(),
@@ -662,6 +671,17 @@ describe('AgentManager skill file paths', () => {
       }
     })
 
+    it('keeps memory documents unchanged when a resumed session gets a new route', () => {
+      manager = new AgentManager(makeMcpDb())
+      for (const method of ['generateAgentsMd', 'generateClaudeMd']) {
+        const generate = (session: string) => (manager as any)[method]([], [], '/tmp/ws', 'agent-1', {
+          'task-management': { type: 'http', url: `http://127.0.0.1:5555/mcp?session=${session}` }
+        })
+        expect(generate('first')).toBe(generate('resumed'))
+        expect(generate('first')).not.toContain('?session=')
+      }
+    })
+
     it('omits a configured server that is not attached to the session', () => {
       manager = new AgentManager(makeMcpDb())
 
@@ -693,7 +713,7 @@ describe('AgentManager skill file paths', () => {
       })
 
       expect(md).toContain('**Type:** Local (HTTP, in-process)')
-      expect(md).toContain('http://127.0.0.1:5555/mcp?task=t1&parent=p1')
+      expect(md).toContain('Provided through the session MCP configuration')
       expect(md).not.toContain('/bin/Electron')
       expect(md).not.toContain('**Command:**')
     })
@@ -1464,6 +1484,7 @@ describe('AgentManager MCP server routing', () => {
 
   function makeTaskManagementDb(): ConstructorParameters<typeof AgentManager>[0] {
     return {
+      getTask: vi.fn((id: string) => ({ id, parent_task_id: id === 'task-child' ? 'task-parent' : null })),
       getAgent: vi.fn(() => ({ id: 'agent-1', name: 'Agent', config: { mcp_servers: ['task-management-id'] } })),
       getMcpServer: vi.fn(() => ({
         id: 'task-management-id',
@@ -1489,6 +1510,7 @@ describe('AgentManager MCP server routing', () => {
     const manager = new AgentManager(makeTaskManagementDb())
 
     const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', {
+      sessionTaskId: 'task-current',
       artifactTaskId: 'task-current'
     })
 
@@ -1499,23 +1521,27 @@ describe('AgentManager MCP server routing', () => {
     expect(entry.command).toBeUndefined()
     const url = new URL(entry.url)
     expect(url.pathname).toBe('/mcp')
-    expect(url.searchParams.get('artifact')).toBe('task-current')
+    expect(url.searchParams.get('artifact')).toBeNull()
+    expect(url.searchParams.get('session')).toBeTruthy()
+    expect(entry.headers.Authorization).not.toBe('Bearer test-task-api-token')
     expect(url.searchParams.get('task')).toBeNull()
     expect(url.searchParams.get('parent')).toBeNull()
   })
 
-  it('puts the subtask scope in the URL of a scoped session', async () => {
+  it('keeps the subtask scope in the token registry, outside the URL', async () => {
     vi.mocked(getTaskApiPort).mockReturnValue(4321)
     const manager = new AgentManager(makeTaskManagementDb())
 
     const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', {
+      sessionTaskId: 'task-child',
       taskScope: { taskId: 'task-child', parentTaskId: 'task-parent' },
       artifactTaskId: 'task-child'
     })
 
     const url = new URL(mcpServers['task-management'].url)
-    expect(url.searchParams.get('task')).toBe('task-child')
-    expect(url.searchParams.get('parent')).toBe('task-parent')
+    expect(url.searchParams.get('task')).toBeNull()
+    expect(url.searchParams.get('session')).toBeTruthy()
+    expect(url.searchParams.get('parent')).toBeNull()
     // Redundant when it equals the task, so it is left out.
     expect(url.searchParams.get('artifact')).toBeNull()
   })
@@ -1576,7 +1602,7 @@ describe('AgentManager MCP server routing', () => {
   it('builds the identical config on every call, so a resume does not change it', async () => {
     vi.mocked(getTaskApiPort).mockReturnValue(4321)
     const manager = new AgentManager(makeTaskManagementDb())
-    const opts = { taskScope: { taskId: 'task-child', parentTaskId: 'task-parent' } }
+    const opts = { sessionTaskId: 'task-child', taskScope: { taskId: 'task-child', parentTaskId: 'task-parent' } }
 
     const first = await (manager as any).buildMcpServersForAdapter('agent-1', opts)
     const second = await (manager as any).buildMcpServersForAdapter('agent-1', opts)
@@ -1593,8 +1619,39 @@ describe('AgentManager MCP server routing', () => {
     expect(mcpServers['task-management']).toBeUndefined()
   })
 
+  it('gives OAuth and static-header servers only the session credential, with no direct fallback', async () => {
+    const db = makeTaskManagementDb() as any
+    const row = { id: 'oauth-row', name: 'Synthetic OAuth', type: 'remote', url: 'https://example.invalid/mcp',
+      headers: { Authorization: 'Bearer stale-real-token', 'X-Api-Key': 'synthetic-static-secret' }, oauth_metadata: { resource_url: 'https://example.invalid/mcp' } }
+    db.getAgent.mockReturnValue({ id: 'agent-1', config: { mcp_servers: [row.id] } })
+    db.getMcpServer.mockReturnValue(row)
+    const getToken = vi.fn(async () => 'synthetic-live-oauth-token')
+    const manager = new AgentManager(db)
+    manager.setOAuthManager({ getValidMcpServerToken: getToken } as any)
+    const servers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })
+    expect(servers['Synthetic OAuth'].url).toBe('http://127.0.0.1:4567/oauth-row')
+    expect(JSON.stringify(servers)).not.toMatch(/stale-real-token|synthetic-static-secret|synthetic-live-oauth-token/)
+    expect(getToken).not.toHaveBeenCalled()
+    const registration = vi.mocked(registerMcpProxyTarget).mock.lastCall!
+    expect(registration[4]).toEqual({ 'X-Api-Key': 'synthetic-static-secret' })
+    await registration[3]!('synthetic-rejected-token')
+    expect(getToken).toHaveBeenCalledWith('oauth-row', 'synthetic-rejected-token')
+    vi.mocked(getMcpAuthProxyPort).mockReturnValueOnce(null)
+    const output = vi.spyOn(manager as any, 'sendToRenderer')
+    expect(await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })).not.toHaveProperty('Synthetic OAuth')
+    vi.mocked(registerMcpProxyTarget).mockReturnValueOnce(null)
+    expect(await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })).not.toHaveProperty('Synthetic OAuth')
+    expect(output).toHaveBeenCalledWith('agent:output', expect.objectContaining({ taskId: 'task-current', data: expect.objectContaining({ content: expect.stringContaining('not attached') }) }))
+    expect(output.mock.calls.filter(([channel]) => channel === 'agent:output')).toHaveLength(1)
+    ;(manager as any).revokeMcpCredential('agent-1', 'task-current')
+    vi.mocked(registerMcpProxyTarget).mockReturnValueOnce(null)
+    await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })
+    expect(output.mock.calls.filter(([channel]) => channel === 'agent:output')).toHaveLength(2)
+  })
+
   it('canonicalizes [Workflo] server URLs with the flag off', async () => {
     const mockDb = {
+      getTask: vi.fn(() => ({ id: 'synthetic-task', parent_task_id: null })),
       getAgent: vi.fn(() => ({
         id: 'agent-1',
         name: 'OPS L2',
@@ -1616,16 +1673,17 @@ describe('AgentManager MCP server routing', () => {
       getJwt: vi.fn(async () => 'fresh-prod-jwt')
     } as any)
 
-    const servers = await (manager as any).buildMcpServersForAdapter('agent-1')
+    const servers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'synthetic-task' })
     expect(servers['[Workflo] Organisation Workspace']).toMatchObject({
       type: 'http',
-      url: 'https://api.peakflo.ai/api/mcp/dev/mcp',
-      headers: { Authorization: 'Bearer fresh-prod-jwt' }
+      url: 'http://127.0.0.1:4567/workflo-stage-server',
+      headers: { Authorization: expect.stringMatching(/^Bearer /) }
     })
   })
 
   it('keeps the workflo tool namespace after the enterprise MCP label becomes Spaces', async () => {
     const mockDb = {
+      getTask: vi.fn(() => ({ id: 'synthetic-task', parent_task_id: null })),
       getAgent: vi.fn(() => ({
         id: 'agent-1',
         name: 'OPS L2',
@@ -1650,12 +1708,12 @@ describe('AgentManager MCP server routing', () => {
       getJwt: vi.fn(async () => 'fresh-prod-jwt'),
     } as any)
 
-    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1')
+    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'synthetic-task' })
 
     expect(mcpServers['[Workflo] Organisation Workspace']).toMatchObject({
       type: 'http',
-      url: 'https://api.peakflo.ai/api/mcp/dev/mcp',
-      headers: { Authorization: 'Bearer fresh-prod-jwt' },
+      url: 'http://127.0.0.1:4567/workflo-stage-server',
+      headers: { Authorization: expect.stringMatching(/^Bearer /) },
     })
     expect(mcpServers['[Spaces] Organisation Workspace']).toBeUndefined()
   })
@@ -1667,6 +1725,7 @@ describe('AgentManager MCP server routing', () => {
     // name/path heuristic and any "*workflo*" name + /api/mcp/dev/mcp path
     // got auto-managed → tenant leak. Now identification is provenance-only.
     const mockDb = {
+      getTask: vi.fn(() => ({ id: 'synthetic-task', parent_task_id: null })),
       getAgent: vi.fn(() => ({
         id: 'agent-1',
         name: 'OPS L2',
@@ -1691,7 +1750,7 @@ describe('AgentManager MCP server routing', () => {
       getJwt: vi.fn(async () => 'fresh-prod-jwt-for-tenant-b'),
     } as any)
 
-    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1')
+    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'synthetic-task' })
 
     expect(mcpServers['[Workflo] Organisation Workspace']).toMatchObject({
       type: 'http',
@@ -1707,6 +1766,7 @@ describe('AgentManager MCP server routing', () => {
     // but the user/sync wrote an Authorization header, honour their explicit
     // credential and skip the auto-manage path.
     const mockDb = {
+      getTask: vi.fn(() => ({ id: 'synthetic-task', parent_task_id: null })),
       getAgent: vi.fn(() => ({
         id: 'agent-1',
         name: 'OPS L2',
@@ -1731,12 +1791,12 @@ describe('AgentManager MCP server routing', () => {
       getJwt: vi.fn(async () => 'fresh-prod-jwt-for-tenant-b'),
     } as any)
 
-    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1')
+    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'synthetic-task' })
 
     expect(mcpServers['Tan Insurance MCP workflo']).toMatchObject({
       type: 'http',
-      url: 'https://stage-api.peakflo.ai/api/mcp/dev/mcp',
-      headers: { Authorization: 'Bearer pfwf_tenant_a_key' },
+      url: 'http://127.0.0.1:4567/tan-insurance-workflo',
+      headers: { Authorization: expect.not.stringContaining('pfwf_tenant_a_key') },
     })
   })
 })
@@ -2465,7 +2525,10 @@ describe('AgentManager session ID re-keying redirect', () => {
     vi.spyOn(mgr as any, 'stopAdapterPolling').mockImplementation(() => undefined)
     vi.spyOn(mgr as any, 'getAdapter').mockReturnValue(null)
 
+    const credential = (mgr as any).mcpCredential('agent-1', session.taskId)
+    expect(mcpSessionRegistry.resolve(credential.authorization, credential.sessionId)).not.toBeNull()
     await mgr.stopSession('real-id')
+    expect(mcpSessionRegistry.resolve(credential.authorization, credential.sessionId)).toBeNull()
 
     // Redirect should be cleaned up
     expect((mgr as any).sessionIdRedirects.has('temp-id')).toBe(false)
@@ -2500,7 +2563,7 @@ describe('AgentManager session ID re-keying redirect', () => {
 
     await mgr.cleanupHeartbeatSession('task-1')
 
-    expect(destroySession).toHaveBeenCalledWith('real-id', {})
+    expect(destroySession).toHaveBeenCalledWith('real-id', expect.objectContaining({ taskId: 'heartbeat-task-1', workspaceDir: '/tmp/workspace/task-1' }))
     expect(unregisterSecretSession).toHaveBeenCalledWith('secret-token')
     expect((mgr as any).sessionIdRedirects.has('temp-id')).toBe(false)
     expect((mgr as any).sessions.has('real-id')).toBe(false)
@@ -3641,6 +3704,97 @@ describe('AgentManager delegation-aware watchdogs', () => {
     return { session, entry }
   }
 
+  // Main's measured result is the minimum: each of these active cases stays alive.
+  it.each([
+    ['Claude thinking tokens', 'claude', 'thinking', 8],
+    ['Claude silent Bash with tool_progress', 'claude', 'timer', 45],
+    ['ACP short commands with no output', 'acp', 'commands', 8],
+    ['ACP plan updates', 'acp', 'plan', 8],
+    ['ACP whole agent messages', 'acp', 'whole', 8],
+    ['Codex MCP progress', 'codex', 'progress', 35],
+    ['Cursor shell output', 'cursor', 'output', 35],
+    ['Pi empty tool updates', 'pi', 'empty', 8],
+    ['OpenCode thinking output', 'opencode', 'thinking', 8],
+    ['Pi silent command-server call', 'pi', 'silent-command', 45],
+    ['Pi silent task-management call', 'pi', 'silent-task', 45],
+    ['Codex wait with inactive child', 'codex', 'wait', 45],
+    ['Pi wait with inactive child', 'pi', 'wait', 45],
+  ])('keeps the main-compatible activity case alive: %s', async (_label, provider, kind, minutes) => {
+    const old = Date.now() - 60 * 60_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(old)
+    let adapter: any, state: any, emit: (n: number) => void
+    let pendingCredential: any
+    let finishPending = (): void => undefined
+    let childStatus = TaskStatus.NotStarted
+    const baseState = { sessionId: 'session-1', id: 'session-1', status: 'busy', config: {}, messageBuffer: [], messageCursor: 0, backgroundTasks: new Map(), foregroundTools: new Map(), permanentMessages: [], pendingRequests: new Map(), currentTurnId: 1, currentUserTurnId: 1, responseCounter: 0, lastChunkTime: null, lastSessionUpdateType: null, toolCallMetadata: new Map(), streamedTextByItemId: new Map(), assistantTextKeysByTurn: new Map(), runningTools: new Map(), toolParts: new Map(), parts: [], finalizedParts: new Map(), partOrder: [], toolAccum: new Map() }
+    try {
+      state = baseState
+      if (provider === 'claude') {
+        const { ClaudeCodeAdapter } = await vi.importActual<any>('./adapters/claude-code-adapter')
+        adapter = new ClaudeCodeAdapter()
+        if (kind === 'timer') state.foregroundTools.set('silent', { partId: 'silent', toolName: 'Bash', foreground: true, startTime: old, lastActivityTime: old })
+        emit = n => state.messageBuffer.push(kind === 'timer'
+          ? { type: 'tool_progress', uuid: `tick-${n}`, tool_use_id: 'silent', tool_name: 'Bash', elapsed_time_seconds: n * 30 }
+          : { type: 'system', subtype: 'thinking_tokens', uuid: `think-${n}`, estimated_tokens: n })
+      } else if (provider === 'acp') {
+        const { AcpAgentAdapter } = await vi.importActual<any>('./adapters/acp-adapter')
+        adapter = new AcpAgentAdapter({ command: 'synthetic', args: [] })
+        emit = n => {
+          const update = kind === 'plan' ? { sessionUpdate: 'plan', entries: [{ content: `step-${n}`, status: 'in_progress' }] }
+            : kind === 'whole' ? { sessionUpdate: 'agent_message', content: { type: 'text', text: `whole-${n}` } }
+            : { sessionUpdate: 'tool_call_update', toolCallId: `cmd-${n}`, title: 'Bash', kind: 'execute', status: 'completed', rawOutput: {} }
+          adapter.handleRpcMessage(state, { method: 'session/update', params: { update } })
+        }
+      } else if (provider === 'codex') {
+        const { CodexAppServerAdapter } = await vi.importActual<any>('./adapters/codex-app-server-adapter')
+        adapter = new CodexAppServerAdapter()
+        state.runningTools.set('tool-mcp', { partId: 'tool-mcp', toolName: kind === 'wait' ? 'wait_for_subtasks' : 'mcp_tool', startTime: old, lastActivityTime: old })
+        emit = kind === 'wait' ? () => undefined : n => state.messageBuffer.push({ method: 'item/mcpToolCall/progress', params: { itemId: 'mcp', message: `progress-${n}` } })
+      } else if (provider === 'cursor') {
+        const { CursorSdkAdapter } = await vi.importActual<any>('./adapters/cursor-sdk-adapter')
+        adapter = new CursorSdkAdapter({ db: { getSetting: () => null, setSetting: () => undefined, deleteSetting: () => undefined } })
+        state.toolAccum.set('c', { name: 'shell', output: '' })
+        state.runningTools.set('c', { toolName: 'shell', startTime: old, lastActivityTime: old })
+        emit = n => adapter.handleShellOutputDelta(state, { callId: 'c', stdout: `output-${n}` })
+      } else if (provider === 'pi') {
+        const { PiAdapter } = await vi.importActual<any>('./adapters/pi-adapter')
+        adapter = new PiAdapter({ getSetting: () => null })
+        if (kind === 'wait') adapter.handleToolEvent(state, { toolCallId: 'c', toolName: 'wait_for_subtasks', args: {} }, 'running')
+        state.parts = []
+        emit = kind === 'empty' ? () => adapter.handleToolEvent(state, { toolCallId: 'c', toolName: 'bash', args: {} }, 'running') : () => undefined
+      } else {
+        const { OpencodeAdapter } = await vi.importActual<any>('./adapters/opencode-adapter')
+        adapter = new OpencodeAdapter()
+        let text = ''
+        adapter.clients.set('session-1', { session: { messages: async () => ({ data: [{ info: { id: 'message', role: 'assistant' }, parts: [{ id: 'thinking', type: 'reasoning', text }] }] }) } })
+        emit = n => { text += `thinking-${n}` }
+      }
+      if (provider !== 'opencode') adapter.sessions.set('session-1', state)
+      const poll = adapter.pollMessages.bind(adapter)
+      // Keep provider connection/status out of this local event-to-watchdog test.
+      const tools = adapter.getRunningTools?.bind(adapter)
+      const abort = vi.spyOn(adapter, 'abortPrompt').mockResolvedValue(undefined)
+      const bridge = { pollMessages: poll, getRunningTools: tools, getStatus: async () => ({ type: SessionStatusType.BUSY }), abortPrompt: abort }
+      const { mgr } = buildManager({ getSubtasks: () => [{ id: 'inactive-child', status: childStatus }] })
+      const { entry, session } = buildBusySession(mgr, bridge)
+      if (kind === 'wait' || String(kind).startsWith('silent-')) {
+        pendingCredential = (mgr as any).mcpCredential('agent-1', 'task-1')
+        const name = kind === 'wait' ? 'wait_for_subtasks' : kind === 'silent-task' ? 'get_task' : 'echo'
+        finishPending = pendingMcpCalls.begin(pendingCredential.authorization, pendingCredential.sessionId, JSON.stringify({ id: 1, method: 'tools/call', params: { name } }))
+      }
+      entry.lastPartReceivedAt = old
+      entry.createdAt = old
+      if (kind === 'timer') session.seenPartIds.add('tool-silent')
+      for (let n = 1; n <= Number(minutes) * 2; n++) {
+        clock.mockReturnValue(old + n * 30_000)
+        childStatus = n % 2 ? TaskStatus.NotStarted : TaskStatus.ModelError
+        emit!(n)
+        await (mgr as any).pollSingleSession(entry)
+        expect(abort, `${_label} at ${n / 2} minutes; main stays alive`).not.toHaveBeenCalled()
+      }
+    } finally { finishPending(); if (pendingCredential) mcpSessionRegistry.revoke(pendingCredential.sessionId); clock.mockRestore() }
+  })
+
   it('classifies delegation tools correctly', () => {
     const isDelegation = (AgentManager as any).isDelegationTool.bind(AgentManager)
     // Subagent spawn tools
@@ -3812,6 +3966,82 @@ describe('AgentManager delegation-aware watchdogs', () => {
 
     expect(adapter.abortPrompt).not.toHaveBeenCalled()
     expect(entry.watchdogFired).toBeFalsy()
+  })
+
+  it('keeps an authenticated pending MCP call alive, then restores watchdog recovery', async () => {
+    const { mgr } = buildManager()
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), abortPrompt: vi.fn(async () => undefined) }
+    const { entry } = buildBusySession(mgr, adapter)
+    const credential = (mgr as any).mcpCredential('agent-1', 'task-1')
+    const done = pendingMcpCalls.begin(credential.authorization, credential.sessionId, JSON.stringify({ id: 1, method: 'tools/call' }))
+    entry.lastPartReceivedAt = Date.now() - 360000
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
+    done()
+    entry.lastPartReceivedAt = Date.now() - 360000
+    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
+    mcpSessionRegistry.revoke(credential.sessionId)
+  })
+
+  it.each(['ordinary MCP'])('bounds foreground %s calls to thirty minutes', async toolName => {
+    const { mgr } = buildManager()
+    const startTime = Date.now() - 31 * 60_000
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })),
+      getRunningTools: vi.fn(async () => [{ partId: 'foreground', toolName, startTime, foreground: true }]), abortPrompt: vi.fn(async () => undefined) }
+    const { entry } = buildBusySession(mgr, adapter)
+    entry.lastPartReceivedAt = Date.now() - 31 * 60_000
+    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a pending MCP call out of the stuck-tool detector when no adapter event exists', async () => {
+    const { mgr } = buildManager()
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), abortPrompt: vi.fn(async () => undefined) }
+    const { entry } = buildBusySession(mgr, adapter)
+    const credential = (mgr as any).mcpCredential('agent-1', 'task-1')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 31 * 60_000)
+    const done = pendingMcpCalls.begin(credential.authorization, credential.sessionId, JSON.stringify({ id: 1, method: 'tools/call' }))
+    clock.mockRestore()
+    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
+    done(); mcpSessionRegistry.revoke(credential.sessionId)
+  })
+
+  it('keeps a foreground sub-agent alive on fresh output after 31 minutes', async () => {
+    const { mgr } = buildManager()
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [{ partId: 'call', toolName: 'Task', foreground: true, startTime: Date.now() - 31 * 60_000 }]), abortPrompt: vi.fn() }
+    const { entry } = buildBusySession(mgr, adapter)
+    entry.lastPartReceivedAt = Date.now()
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
+  })
+
+  it.each(['agent_working', 'triaging'])('keeps a wait alive for %s and inactive children', async status => {
+    const { mgr } = buildManager({ getSubtasks: vi.fn(() => [{ id: 'selected', status }, { id: 'other', status: 'agent_working' }]) })
+    const tool = { partId: 'call', toolName: 'wait_for_subtasks', foreground: true, startTime: Date.now() - 31 * 60_000, input: { subtask_ids: ['selected'] } }
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [tool]), abortPrompt: vi.fn() }
+    const { entry } = buildBusySession(mgr, adapter)
+    entry.lastPartReceivedAt = Date.now() - 31 * 60_000
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
+    tool.input.subtask_ids = ['not-working']
+    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
+  })
+
+  it('keeps a selected working sibling alive during a foreground wait', async () => {
+    const getSubtasks = vi.fn(() => [{ id: 'sibling', status: 'agent_working' }])
+    const { mgr } = buildManager({ getTask: vi.fn(() => ({ id: 'task-1', parent_task_id: 'parent' })), getSubtasks })
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [{ partId: 'wait', toolName: 'wait_for_sibling_subtasks', foreground: true, startTime: Date.now() - 31 * 60_000, input: { task_ids: ['sibling'] } }]), abortPrompt: vi.fn() }
+    const { entry } = buildBusySession(mgr, adapter)
+    entry.lastPartReceivedAt = Date.now() - 31 * 60_000
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
   })
 
   it('stuck-session watchdog still aborts a truly silent session with no delegation', async () => {
@@ -5521,6 +5751,19 @@ describe('task session continuity invariant', () => {
       expect(adapter.createSession).not.toHaveBeenCalled()
       expect(task.session_id).toBe('saved-thread')
     }
+  })
+
+  it('revokes the candidate credential if durable registration fails after create', async () => {
+    const { manager, adapter, db } = setup('codex', null)
+    const credential = (manager as any).mcpCredential('agent-1', 'task-1')
+    const original = db.setSetting
+    db.setSetting = vi.fn((key: string, value: string) => {
+      if (key.startsWith('session-harness:')) throw new Error('synthetic registration failure')
+      return original(key, value)
+    })
+    await expect(manager.startSession('agent-1', 'task-1')).rejects.toThrow('synthetic registration failure')
+    expect(adapter.destroySession).toHaveBeenCalled()
+    expect(mcpSessionRegistry.resolve(credential.authorization, credential.sessionId)).toBeNull()
   })
 
   it('Start reuses a live session and sends no initial prompt', async () => {

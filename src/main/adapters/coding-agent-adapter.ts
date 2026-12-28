@@ -36,6 +36,9 @@ export enum MessagePartType {
 }
 
 export interface McpServerConfig {
+  stdioMode?: 'direct'
+  /** Host-only assignment check, removed before a config reaches a harness. */
+  isAllowed?: () => boolean
   name?: string
   type: 'stdio' | 'http' | 'sse'
   command?: string

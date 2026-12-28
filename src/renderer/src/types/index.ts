@@ -193,6 +193,7 @@ export interface McpServer {
 }
 
 export interface AgentMcpServerEntry {
+  stdioMode?: 'direct'
   serverId: string
   enabledTools?: string[]
 }

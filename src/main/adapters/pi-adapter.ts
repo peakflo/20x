@@ -1,3 +1,5 @@
+import { needsPiNativeExpansion } from './mcp-native-environment'
+import { routeMcpCommands } from './mcp-command-config'
 /**
  * Pi coding-agent adapter.
  *
@@ -404,7 +406,7 @@ export class PiAdapter implements CodingAgentAdapter {
     return { apiKey: gateway.apiKey, providerModels: gateway.models ?? [] }
   }
 
-  private buildMcpConfig(config: SessionConfig): string | undefined {
+  private buildMcpConfig(config: SessionConfig, env = this.processEnv(config, null)): string | undefined {
     if (!config.mcpServers || Object.keys(config.mcpServers).length === 0) return undefined
     const dir = join(homedir(), '.20x', 'pi-mcp')
     mkdirSync(dir, { recursive: true })
@@ -412,7 +414,7 @@ export class PiAdapter implements CodingAgentAdapter {
     // Pi forwards MCP tools to the model as <server>_<tool> names, which most
     // providers cap at 64 characters. Sanitize server keys so a long display
     // name (e.g. "[Workflo] Organisation Workspace") cannot overflow the limit.
-    const document = buildPiMcpConfigDocument(config.mcpServers, (name, slug) => {
+    const document = buildPiMcpConfigDocument(routeMcpCommands(Object.fromEntries(Object.entries(config.mcpServers).map(([name, server]) => [name, needsPiNativeExpansion(server) ? { ...server, stdioMode: 'direct' as const } : server])), env, config.workspaceDir)!, (name, slug) => {
       console.warn(`[PiAdapter] Renamed MCP server "${name}" to "${slug}" to fit the provider 64-char tool name limit`)
     })
     writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`, { mode: 0o600 })
@@ -594,7 +596,8 @@ export class PiAdapter implements CodingAgentAdapter {
   private async spawnSession(config: SessionConfig, resumeId?: string): Promise<PiSession> {
     const executable = await this.findPiExecutable()
     const gateway = this.installPeakfloGateway()
-    const mcpConfigPath = this.buildMcpConfig(config)
+    const mcpEnvironment = this.piInvocation(executable, [], this.processEnv(config, gateway)).env
+    const mcpConfigPath = this.buildMcpConfig(config, mcpEnvironment)
     const permissionExtension = this.installPermissionExtension()
 
     const args = ['--mode', 'rpc', '--approve', '--name', sanitizePiSessionName(config.taskId), '--extension', permissionExtension]

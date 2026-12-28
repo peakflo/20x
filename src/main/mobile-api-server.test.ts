@@ -420,3 +420,17 @@ describe('mobile API: all four feedback/source combinations', () => {
     db.close()
   })
 })
+
+describe('mobile LAN pairing listener', () => {
+  it('binds to the LAN address advertised by pairing while keeping API authentication', async () => {
+    const { Server } = await import('node:http')
+    const listen = vi.spyOn(Server.prototype, 'listen')
+    const { db } = createTestDb()
+    try {
+      const port = await startMobileApiServer(db, {} as never, {} as never, 0)
+      expect(listen).toHaveBeenCalledWith(0, '0.0.0.0', expect.any(Function))
+      const response = await fetch(`http://127.0.0.1:${port}/api/tasks/open`)
+      expect(response.status).toBe(401)
+    } finally { stopMobileApiServer(); listen.mockRestore(); db.close() }
+  })
+})

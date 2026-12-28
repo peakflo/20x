@@ -88,6 +88,9 @@ export function AgentForm({ agent, onSubmit, onCancel }: AgentFormProps) {
   const [mcpSelection, setMcpSelection] = useState<Map<string, string[] | undefined>>(
     () => parseMcpSelection(agent?.config.mcp_servers)
   )
+  const [directStdioServers, setDirectStdioServers] = useState<Set<string>>(() => new Set(
+    (agent?.config.mcp_servers ?? []).flatMap(entry => typeof entry !== 'string' && entry.stdioMode === 'direct' ? [entry.serverId] : [])
+  ))
   const [expandedServers, setExpandedServers] = useState<Set<string>>(new Set())
 
   // Auth method state (Claude Code and Codex)
@@ -298,7 +301,9 @@ export function AgentForm({ agent, onSubmit, onCancel }: AgentFormProps) {
     // Serialize mcp_servers selection
     const mcpServersConfig: Array<string | AgentMcpServerEntry> = []
     for (const [serverId, enabledTools] of mcpSelection) {
-      if (enabledTools === undefined) {
+      if (directStdioServers.has(serverId)) {
+        mcpServersConfig.push({ serverId, enabledTools, stdioMode: 'direct' })
+      } else if (enabledTools === undefined) {
         mcpServersConfig.push(serverId) // all tools
       } else {
         mcpServersConfig.push({ serverId, enabledTools })
@@ -849,6 +854,19 @@ export function AgentForm({ agent, onSubmit, onCancel }: AgentFormProps) {
                       </button>
                     )}
                   </label>
+                  {server.type === 'local' && server.name !== 'task-management' && isChecked && (
+                    <label className="flex items-center gap-2 border-t border-border/50 px-3 py-2 text-xs text-muted-foreground">
+                      <Checkbox checked={directStdioServers.has(server.id)} onCheckedChange={(direct) => {
+                        setDirectStdioServers(previous => {
+                          const next = new Set(previous)
+                          if (direct) next.add(server.id)
+                          else next.delete(server.id)
+                          return next
+                        })
+                      }} />
+                      Let the harness start this server (plain stdio)
+                    </label>
+                  )}
                   {hasTools && isChecked && isExpanded && (
                     <div className="border-t border-border/50 px-3 py-1.5 space-y-0.5 bg-muted/20">
                       {server.tools.map((tool) => (

@@ -26,6 +26,7 @@ export class OAuthManager {
   private pendingFlows: Map<string, PendingFlow>
   private refreshScheduler?: NodeJS.Timeout
   private notifiedOAuthFailures = new Set<string>()
+  private mcpRefreshes = new Map<string, Promise<void>>()
 
   constructor(db: DatabaseManager) {
     this.db = db
@@ -455,21 +456,26 @@ export class OAuthManager {
   /**
    * Get a valid access token for an MCP server, refreshing if needed.
    */
-  async getValidMcpServerToken(mcpServerId: string): Promise<string | null> {
+  async getValidMcpServerToken(mcpServerId: string, rejectedToken?: string): Promise<string | null> {
     const tokenRecord = this.db.getOAuthTokenByMcpServer(mcpServerId)
     if (!tokenRecord) return null
 
     const expiresAt = new Date(tokenRecord.expires_at).getTime()
-    const nowPlus5Min = Date.now() + 5 * 60 * 1000
+    // Keep short-lived providers usable without refreshing on every request.
+    const lifetime = Math.max(0, expiresAt - new Date(tokenRecord.updated_at).getTime())
+    const refreshAhead = Math.min(5 * 60 * 1000, Math.max(100, lifetime / 10))
+    const refreshAt = Date.now() + refreshAhead
 
-    if (expiresAt < nowPlus5Min) {
+    if (expiresAt <= refreshAt || rejectedToken === tokenRecord.access_token) {
       try {
         await this.refreshMcpServerToken(tokenRecord)
         const refreshed = this.db.getOAuthTokenByMcpServer(mcpServerId)
         return refreshed?.access_token || null
       } catch (error) {
+        const permanent = /invalid_grant|invalid_client|invalid refresh token|registration incomplete/i.test(String(error))
+        if (!permanent && !rejectedToken && Date.now() < expiresAt) return tokenRecord.access_token
         const serverName = this.db.getMcpServer(mcpServerId)?.name || mcpServerId
-        console.error(`[OAuthManager] Failed to refresh MCP server token for "${serverName}" (${mcpServerId}):`, error)
+        console.error(`[OAuthManager] MCP sign-in required for server ${mcpServerId}`)
 
         // If the refresh token is permanently invalid, clean up the stale record
         // so UI correctly shows "disconnected" instead of a false "connected" badge
@@ -500,7 +506,24 @@ export class OAuthManager {
   /**
    * Refresh an MCP server's OAuth token using credentials from oauth_metadata registration.
    */
-  private async refreshMcpServerToken(tokenRecord: import('../database').OAuthTokenRecord): Promise<void> {
+  private refreshMcpServerToken(tokenRecord: import('../database').OAuthTokenRecord): Promise<void> {
+    const serverId = tokenRecord.mcp_server_id
+    if (!serverId) return Promise.reject(new Error('No MCP server ID on token'))
+    const pending = this.mcpRefreshes.get(serverId)
+    if (pending) return pending
+    const refresh = Promise.resolve().then(async () => {
+      // A scheduler or another request may have rotated it while this caller waited.
+      const current = this.db.getOAuthTokenByMcpServer(serverId)
+      if (!current) throw new Error('MCP sign-in required')
+      if (current.access_token !== tokenRecord.access_token) return
+      await this.performMcpServerRefresh(current)
+      this.notifiedOAuthFailures.delete(serverId)
+    }).finally(() => { if (this.mcpRefreshes.get(serverId) === refresh) this.mcpRefreshes.delete(serverId) })
+    this.mcpRefreshes.set(serverId, refresh)
+    return refresh
+  }
+
+  private async performMcpServerRefresh(tokenRecord: import('../database').OAuthTokenRecord): Promise<void> {
     if (!tokenRecord.refresh_token) throw new Error('No refresh token available')
     if (!tokenRecord.mcp_server_id) throw new Error('No MCP server ID on token')
 
@@ -525,7 +548,7 @@ export class OAuthManager {
       tokenRecord.id,
       data.access_token,
       data.refresh_token || tokenRecord.refresh_token,
-      data.expires_in
+      data.expires_in ?? 3600
     )
   }
 

@@ -1,3 +1,5 @@
+import { cursorMcpEnvironment, needsCursorNativeLaunch } from './mcp-native-environment'
+import { routeMcpCommands } from './mcp-command-config'
 /**
  * Cursor Adapter — implements CodingAgentAdapter on the official `@cursor/sdk`
  * package (local runtime only; this app never sets `cloud` on any SDK call).
@@ -242,6 +244,14 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
    * Recomputed fresh on every call (never cached): a live MCP endpoint can
    * appear/disappear between a session's creation and a later send.
    */
+  private routeNativeMcp(config: SessionConfig) {
+    const nativeSandbox = this.mapPermissionMode(config).sandbox
+    const servers = config.mcpServers && Object.fromEntries(Object.entries(config.mcpServers).map(([name, server]) =>
+      [name, nativeSandbox || needsCursorNativeLaunch(server) ? { ...server, stdioMode: 'direct' as const } : server]))
+    // SDK stdio entries without cwd inherit this process's cwd, not the agent's.
+    return routeMcpCommands(servers, cursorMcpEnvironment(process.env), process.cwd())
+  }
+
   private convertMcpServers(servers: Record<string, McpServerConfig> | undefined): Record<string, SdkMcpServerConfig> | undefined {
     if (!servers || Object.keys(servers).length === 0) return undefined
     const result: Record<string, SdkMcpServerConfig> = {}
@@ -289,7 +299,7 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
       model: this.toModelSelection(config.model),
       apiKey,
       local: this.localAgentOptions(config),
-      mcpServers: this.convertMcpServers(config.mcpServers),
+      mcpServers: this.convertMcpServers(this.routeNativeMcp(config)),
       mode: 'agent'
     } satisfies AgentOptions)
     const session = this.initSession(agent.agentId, agent, config, false)
@@ -320,7 +330,7 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
         model: this.toModelSelection(config.model),
         apiKey,
         local: this.localAgentOptions(config),
-        mcpServers: this.convertMcpServers(config.mcpServers),
+        mcpServers: this.convertMcpServers(this.routeNativeMcp(config)),
         mode: 'agent'
       })
     } catch (error) {
@@ -390,7 +400,7 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
 
     const sendOptions: SendOptions = {
       model: this.toModelSelection(config.model),
-      mcpServers: this.convertMcpServers(config.mcpServers),
+      mcpServers: this.convertMcpServers(this.routeNativeMcp(config)),
       mode: 'agent',
       onDelta: ({ update }) => this.handleDelta(session, update)
     }

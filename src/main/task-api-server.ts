@@ -1,3 +1,4 @@
+import { pendingMcpCalls } from './mcp-pending-calls'
 /**
  * Lightweight HTTP API server for task-management tools.
  * Runs inside the Electron main process so it can use better-sqlite3.
@@ -10,12 +11,14 @@
  * only forwarded calls to this same server, so it was pure overhead, and one
  * copy per session stayed alive for as long as the agent CLI did.
  */
-import { createServer, type Server as HttpServer } from 'http'
+import { createServer, type Server as HttpServer, type IncomingMessage } from 'http'
+import { randomBytes, timingSafeEqual } from 'crypto'
 import { mkdirSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { CronExpressionParser } from 'cron-parser'
 import type { DatabaseManager } from './database'
+import { mcpSessionRegistry, matchesMcpSessionUrl } from './mcp-session-registry'
 import { TASK_MCP_PATH, handleTaskMcpRequest } from './task-mcp-endpoint'
 import { TaskStatus } from '../shared/constants'
 import { desktopBrandName } from './brand'
@@ -232,6 +235,46 @@ export function getTaskApiPort(): number | null {
 }
 
 /**
+ * Internal app credential. Never deliver this credential to an agent harness.
+ * Non-agent callers of the Task API / MCP endpoint present it as
+ * `Authorization: Bearer <token>`. Without it, any local process or any web page
+ * in the user's browser (via a cross-origin POST or DNS rebinding) could create
+ * and start agent tasks, approve checkpoints and drive the browser panels.
+ * It is used by the Settings probe and internal app services only.
+ */
+const apiToken = randomBytes(32).toString('hex')
+
+export function getTaskApiToken(): string {
+  return apiToken
+}
+
+const MAX_REQUEST_BYTES = 25 * 1024 * 1024
+
+function hasInternalTaskApiCredential(authorization: string | undefined): boolean {
+  const given = authorization?.startsWith('Bearer ') ? Buffer.from(authorization.slice(7)) : null
+  const expected = Buffer.from(apiToken)
+  return !!given && given.length === expected.length && timingSafeEqual(given, expected)
+}
+
+/** Returns an error message when the request must be refused, else null. */
+export function checkTaskApiRequest(req: IncomingMessage, listeningPort: number | null): string | null {
+  // Browsers always send Origin on cross-origin POSTs; our own clients never do.
+  if (req.headers.origin) return 'Cross-origin requests are not allowed'
+  // Blocks DNS rebinding: a rebound page still carries its own hostname here.
+  const host = String(req.headers.host || '')
+  if (host !== `127.0.0.1:${listeningPort}` && host !== `localhost:${listeningPort}`) return 'Invalid Host header'
+  const auth = req.headers.authorization
+  if (hasInternalTaskApiCredential(auth)) return null
+  let url: URL
+  try { url = new URL(req.url || '/', 'http://localhost') } catch { return 'Unauthorized' }
+  const identity = mcpSessionRegistry.resolve(auth, url.searchParams.get('session'))
+  if (!identity || !matchesMcpSessionUrl(identity, url)) return 'Unauthorized'
+  // Agent capabilities apply only through the checked MCP tool dispatcher.
+  if (url.pathname !== TASK_MCP_PATH) return 'Agent credentials require the MCP endpoint'
+  return null
+}
+
+/**
  * Waits for the task API server to finish starting.
  * Returns the port number once available.
  */
@@ -289,10 +332,39 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
 
   startupPromise = new Promise((resolve, reject) => {
     server = createServer((req, res) => {
-      let body = ''
-      req.on('data', (chunk) => { body += chunk })
+      const refusal = checkTaskApiRequest(req, port)
+      if (refusal) {
+        res.writeHead(refusal === 'Unauthorized' ? 401 : 403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: refusal }))
+        req.resume()
+        return
+      }
+      const bodyChunks: Buffer[] = []
+      let bodyBytes = 0
+      let tooLarge = false
+      req.on('data', (chunk) => {
+        bodyBytes += Buffer.byteLength(chunk)
+        if (!tooLarge && bodyBytes <= MAX_REQUEST_BYTES) bodyChunks.push(Buffer.from(chunk))
+        if (bodyBytes > MAX_REQUEST_BYTES && !tooLarge) {
+          tooLarge = true
+          if (!res.headersSent) {
+            res.writeHead(413, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Request body too large' }))
+          }
+          req.destroy()
+        }
+      })
       req.on('end', async () => {
+        if (tooLarge) return
+        const body = Buffer.concat(bodyChunks, bodyBytes).toString('utf8')
         try {
+          // A session can end while a large request body is still arriving.
+          const refusal = checkTaskApiRequest(req, port)
+          if (refusal) {
+            res.writeHead(refusal === 'Unauthorized' ? 401 : 403, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: refusal }))
+            return
+          }
           const url = new URL(req.url || '/', `http://localhost`)
           const route = url.pathname
 
@@ -300,13 +372,24 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
           // must be served before anything below assumes a plain JSON route.
           // It replaces the per-session task-management-mcp.js child process.
           if (route === TASK_MCP_PATH) {
+            const identity = mcpSessionRegistry.resolve(req.headers.authorization, url.searchParams.get('session'))
+            if (!identity && !hasInternalTaskApiCredential(req.headers.authorization)) {
+              res.writeHead(401, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: 'Unauthorized' }))
+              return
+            }
+            const finishCall = pendingMcpCalls.begin(req.headers.authorization, identity?.sessionId, body)
+            res.once('close', finishCall)
+            try {
             await handleTaskMcpRequest(req, res, url, body, (mcpRoute, params) =>
-              handleRoute(db, mcpRoute, params)
+              handleRoute(db, mcpRoute, params),
+              identity?.scope
             )
+            } finally { finishCall(); res.off('close', finishCall) }
             return
           }
 
-          // CORS not needed — local only
+          // No CORS headers on purpose: browsers must never be able to call this.
           res.setHeader('Content-Type', 'application/json')
 
           // Parse body if present
@@ -357,6 +440,7 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
 }
 
 export function stopTaskApiServer(): void {
+  mcpSessionRegistry.revokeAll()
   if (server) {
     server.close()
     server = null

@@ -1,4 +1,7 @@
+import { pendingMcpCalls } from './mcp-pending-calls'
+import { primeMcpWorkerRuntime } from './mcp-worker-runtime'
 import { sessionErrorClass, type FreshSessionIntent } from '../shared/session-lifecycle'
+import { isEnterpriseApiUrl } from './enterprise-url'
 import { finishSessionFeedback, updateTaskFromUser } from './session-feedback'
 import { serverTaskSnapshot } from './workflo-task-sync'
 import { desktopBrandName, displayMcpServerName, mcpRuntimeName } from './brand'
@@ -24,12 +27,13 @@ import { CodexAppServerAdapter } from './adapters/codex-app-server-adapter'
 import { PiAdapter } from './adapters/pi-adapter'
 import type { CodingAgentAdapter, SessionConfig, MessagePart, SessionMessage, McpServerConfig } from './adapters/coding-agent-adapter'
 import { SessionStatusType, MessagePartType, MessageRole } from './adapters/coding-agent-adapter'
-import { getTaskApiPort, waitForTaskApiServer } from './task-api-server'
+import { getTaskApiPort, getTaskApiToken, waitForTaskApiServer } from './task-api-server'
+import { mcpSessionRegistry, type McpSessionCredential } from './mcp-session-registry'
 import { buildTaskMcpUrl } from './task-mcp-endpoint'
 import { guardChildStreams, writeToChildStdin } from './child-stream-guards'
 import { randomUUID } from 'crypto'
 import { registerSecretSession, unregisterSecretSession, getSecretBrokerPort, writeSecretShellWrapper } from './secret-broker'
-import { registerMcpProxyTarget, getMcpAuthProxyPort } from './mcp-auth-proxy'
+import { registerMcpProxyTarget, getMcpAuthProxyPort, waitForMcpSessionCleanup } from './mcp-auth-proxy'
 import { analytics } from './analytics-service'
 import { UsageTracker, type UsageLimitsProbeTarget } from './usage/usage-tracker'
 import { RateTableService } from './usage/usage-pricing-service'
@@ -1578,9 +1582,44 @@ export class AgentManager extends EventEmitter {
    * Builds MCP servers config for adapters (Claude Code, etc.)
    * Converts from database format to adapter format
    */
-  private async buildMcpServersForAdapter(agentId: string, opts?: { ensureTaskManagement?: boolean; taskScope?: { taskId: string; parentTaskId: string }; artifactTaskId?: string }): Promise<Record<string, McpServerConfig>> {
+  // Client delivery state is kept only while this host owns the session. The
+  // authentication registry retains only hashes. Nothing is saved to the DB.
+  private mcpCredentials = new Map<string, McpSessionCredential>()
+  private mcpUnavailableWarnings = new Map<string, Set<string>>()
+
+  private mcpCredential(agentId: string, taskId: string): McpSessionCredential {
+    const key = JSON.stringify([agentId, taskId])
+    let credential = this.mcpCredentials.get(key)
+    if (!credential) {
+      const task = this.db.getTask(taskId)
+      credential = mcpSessionRegistry.issue({
+        agentId, taskId,
+        scope: {
+          taskId: task ? taskId : null,
+          parentTaskId: task?.parent_task_id || null,
+          artifactTaskId: task ? taskId : null
+        }
+      })
+      this.mcpCredentials.set(key, credential)
+      mcpSessionRegistry.setActivityCheck(credential.sessionId, () => this.findSessionByTaskId(taskId)?.session.status === 'working')
+    }
+    mcpSessionRegistry.touch(credential.sessionId)
+    return credential
+  }
+
+  private revokeMcpCredential(agentId: string, taskId: string): string | undefined {
+    const key = JSON.stringify([agentId, taskId])
+    const credential = this.mcpCredentials.get(key)
+    if (credential) mcpSessionRegistry.revoke(credential.sessionId)
+    this.mcpCredentials.delete(key)
+    this.mcpUnavailableWarnings.delete(key)
+    return credential?.sessionId
+  }
+
+  private async buildMcpServersForAdapter(agentId: string, opts?: { sessionTaskId?: string; ensureTaskManagement?: boolean; taskScope?: { taskId: string; parentTaskId: string }; artifactTaskId?: string }): Promise<Record<string, McpServerConfig>> {
     const agent = this.db.getAgent(agentId)
     const mcpEntries = agent?.config?.mcp_servers || []
+    await primeMcpWorkerRuntime()
     const result: Record<string, McpServerConfig> = {}
     // Ensure the task API server is ready before building MCP configs
     // (startTaskApiServer is fire-and-forget during DB init, may not be done yet)
@@ -1598,66 +1637,86 @@ export class AgentManager extends EventEmitter {
       if (mcpServer.name === 'task-management') {
         // Served in process over HTTP, so no child process is spawned. The scope
         // travels in the URL, which keeps the config identical across resumes.
-        const taskManagement = this.buildTaskManagementMcpConfig(opts)
+        const taskManagement = this.buildTaskManagementMcpConfig(opts?.sessionTaskId ? this.mcpCredential(agentId, opts.sessionTaskId) : undefined)
         if (taskManagement) result[mcpServer.name] = taskManagement
       } else if (mcpServer.type === 'local') {
         result[mcpRuntimeName(mcpServer)] = {
           type: 'stdio',
+          stdioMode: typeof entry === 'string' ? undefined : entry.stdioMode,
+          isAllowed: () => (this.db.getAgent(agentId)?.config?.mcp_servers ?? []).some(assigned =>
+            (typeof assigned === 'string' ? assigned : assigned.serverId) === mcpServer.id),
           command: mcpServer.command,
           args: mcpServer.args,
           env: { ...mcpServer.environment }
         }
       } else if (mcpServer.type === 'remote') {
-        // Inject OAuth Bearer token if the server has one
-        let finalHeaders = { ...mcpServer.headers }
-        if (this.oauthManager && mcpServer.oauth_metadata && 'resource_url' in mcpServer.oauth_metadata) {
-          const token = await this.oauthManager.getValidMcpServerToken(mcpServer.id)
-          if (token) {
-            finalHeaders = { ...finalHeaders, Authorization: `Bearer ${token}` }
-          }
-        }
-
-        // Inject enterprise JWT for Workflo MCP Dev Server — route through auth proxy
         let finalUrl = mcpServer.url
-        if (
-          this.enterpriseAuth &&
-          isEnterpriseMcpDevServer({ source: mcpServer.source, url: mcpServer.url, headers: finalHeaders })
-        ) {
-          finalUrl = resolveEnterpriseMcpDevUrl(mcpServer.url, this.enterpriseAuth.getApiUrl())
-          const proxyPort = getMcpAuthProxyPort()
-          const proxyUrl = proxyPort ? registerMcpProxyTarget(finalUrl, mcpServer.name) : null
-          if (proxyUrl) {
-            finalUrl = proxyUrl
-            // Don't send static Authorization — proxy injects fresh JWT per request
-            delete finalHeaders['Authorization']
-            console.log(`[AgentManager] MCP Dev Server routed through auth proxy: ${proxyUrl} -> ${resolveEnterpriseMcpDevUrl(mcpServer.url, this.enterpriseAuth.getApiUrl())}`)
-          } else {
-            // Fallback: static JWT (proxy not running)
-            try {
-              const jwt = await this.enterpriseAuth.getJwt()
-              finalHeaders = { ...finalHeaders, Authorization: `Bearer ${jwt}` }
-              console.log('[AgentManager] MCP Dev Server using static JWT (proxy not available)')
-            } catch (err) {
-              console.warn('[AgentManager] Failed to inject enterprise JWT for MCP Dev Server:', err)
-            }
+        const finalHeaders = { ...mcpServer.headers }
+        let getToken: ((rejectedToken?: string) => Promise<string | null | undefined>) | undefined
+        let enterpriseApiUrl: string | undefined
+        const oauthManager = this.oauthManager
+        const enterpriseAuth = this.enterpriseAuth
+        if (mcpServer.oauth_metadata && 'resource_url' in mcpServer.oauth_metadata) {
+          if (!oauthManager) throw new Error('MCP OAuth service is not available')
+          getToken = rejected => oauthManager.getValidMcpServerToken(mcpServer.id, rejected)
+        } else if (enterpriseAuth && isEnterpriseMcpDevServer({ source: mcpServer.source, url: finalUrl, headers: finalHeaders })) {
+          enterpriseApiUrl = enterpriseAuth.getApiUrl()
+          finalUrl = resolveEnterpriseMcpDevUrl(finalUrl, enterpriseApiUrl)
+          getToken = async rejected => {
+            const current = await enterpriseAuth.getJwt()
+            return rejected === current ? (await enterpriseAuth.refreshToken()).token : current
           }
         }
-
-        result[mcpRuntimeName(mcpServer)] = {
-          type: 'http',
-          url: finalUrl,
-          headers: finalHeaders
+        if (getToken) {
+          for (const key of Object.keys(finalHeaders)) if (key.toLowerCase() === 'authorization') delete finalHeaders[key]
+        }
+        // #644's last-hop token providers and static-header routing, scoped to
+        // this session. Never fall back to putting held credentials in config.
+        const needsProxy = !!getToken || Object.keys(finalHeaders).length > 0
+        if (needsProxy) {
+          if (!opts?.sessionTaskId || !getMcpAuthProxyPort() || !finalUrl) {
+            this.warnMcpServerUnavailable(agentId, mcpServer.name, opts?.sessionTaskId)
+            continue
+          }
+          const credential = this.mcpCredential(agentId, opts.sessionTaskId)
+          const proxyUrl = registerMcpProxyTarget(mcpServer.id, finalUrl, mcpServer.name, getToken, finalHeaders, credential.sessionId, enterpriseApiUrl, () => {
+            const assigned = this.db.getAgent(agentId)?.config?.mcp_servers ?? []
+            const current = this.db.getMcpServer(mcpServer.id)
+            return assigned.some(entry => (typeof entry === 'string' ? entry : entry.serverId) === mcpServer.id)
+              && current?.url === mcpServer.url
+              && (!enterpriseApiUrl || enterpriseAuth?.getApiUrl() === enterpriseApiUrl)
+          })
+          if (!proxyUrl) { this.warnMcpServerUnavailable(agentId, mcpServer.name, opts?.sessionTaskId); continue }
+          result[mcpRuntimeName(mcpServer)] = { type: 'http', url: proxyUrl, headers: { Authorization: credential.authorization } }
+        } else {
+          result[mcpRuntimeName(mcpServer)] = { type: 'http', url: finalUrl, headers: finalHeaders }
         }
       }
     }
 
     // Always include task-management for mastermind/triage sessions
     if (opts?.ensureTaskManagement && !result['task-management']) {
-      const taskManagement = this.buildTaskManagementMcpConfig(opts)
+      const taskManagement = this.buildTaskManagementMcpConfig(opts?.sessionTaskId ? this.mcpCredential(agentId, opts.sessionTaskId) : undefined)
       if (taskManagement) result['task-management'] = taskManagement
     }
 
     return result
+  }
+
+  private warnMcpServerUnavailable(agentId: string, name: string, taskId?: string): void {
+    if (taskId) {
+      const key = JSON.stringify([agentId, taskId])
+      const warned = this.mcpUnavailableWarnings.get(key) ?? new Set<string>()
+      if (warned.has(name)) return
+      warned.add(name)
+      this.mcpUnavailableWarnings.set(key, warned)
+    }
+    const content = `MCP server "${name}" was not attached. Check its address and the local gateway in Settings → Tools.`
+    console.warn('[AgentManager] MCP server was not attached')
+    if (taskId) this.sendToRenderer('agent:output', { taskId, sessionId: '', data: {
+      id: `mcp-unavailable-${name}`, role: 'system', partType: 'text', content
+    } })
+    try { new Notification({ title: 'MCP server unavailable', body: content }).show() } catch { /* headless */ }
   }
 
   /**
@@ -1669,22 +1728,12 @@ export class AgentManager extends EventEmitter {
    * scope is part of the URL, which means every call for the same session builds
    * the same config, including after a resume.
    */
-  private buildTaskManagementMcpConfig(
-    opts?: { taskScope?: { taskId: string; parentTaskId: string }; artifactTaskId?: string }
-  ): McpServerConfig | null {
+  private buildTaskManagementMcpConfig(credential?: McpSessionCredential): McpServerConfig | null {
     const apiPort = getTaskApiPort()
-    if (!apiPort) {
-      console.warn('[AgentManager] buildTaskManagementMcpConfig - task API port is null; task-management tools unavailable')
-      return null
-    }
-    return {
-      type: 'http',
-      url: buildTaskMcpUrl(apiPort, {
-        taskId: opts?.taskScope?.taskId,
-        parentTaskId: opts?.taskScope?.parentTaskId,
-        artifactTaskId: opts?.artifactTaskId
-      })
-    }
+    if (!apiPort || !credential) return null
+    const url = new URL(buildTaskMcpUrl(apiPort))
+    url.searchParams.set('session', credential.sessionId)
+    return { type: 'http', url: url.toString(), headers: { Authorization: credential.authorization } }
   }
 
   /**
@@ -1744,7 +1793,7 @@ export class AgentManager extends EventEmitter {
     const isTriageSession = this.isTriageSessionTask(taskId, task)
     const isSubtask = !!task?.parent_task_id
     const taskScope = isSubtask && task?.parent_task_id ? { taskId, parentTaskId: task.parent_task_id } : undefined
-    const mcpServers = await this.buildMcpServersForAdapter(agentId, { ensureTaskManagement: isMastermind || isTriageSession || isSubtask || !!task, taskScope, artifactTaskId: task ? taskId : undefined })
+    const mcpServers = await this.buildMcpServersForAdapter(agentId, { sessionTaskId: taskId, ensureTaskManagement: isMastermind || isTriageSession || isSubtask || !!task, taskScope, artifactTaskId: task ? taskId : undefined })
 
     // systemPrompt is intentionally task-agnostic and identical every time this
     // is called for a given agent — it must stay byte-for-byte frozen for the
@@ -2172,13 +2221,13 @@ export class AgentManager extends EventEmitter {
   private static describeMcpTransport(entry: DocumentedMcpServer): { type: string; detail: string } {
     const injected = entry.injected
     if (injected?.type === 'http' || injected?.type === 'sse') {
-      return { type: 'Local (HTTP, in-process)', detail: `**Endpoint:** \`${injected.url}\`` }
+      return { type: 'Local (HTTP, in-process)', detail: '**Endpoint:** Provided through the session MCP configuration.' }
     }
     if (injected?.type === 'stdio') {
-      return { type: 'Local (stdio)', detail: `**Command:** \`${injected.command} ${(injected.args || []).join(' ')}\`` }
+      return { type: 'Local (stdio)', detail: 'Launch settings are held by 20x.' }
     }
     return entry.server.type === 'local'
-      ? { type: 'Local (stdio)', detail: `**Command:** \`${entry.server.command} ${entry.server.args.join(' ')}\`` }
+      ? { type: 'Local (stdio)', detail: 'Launch settings are held by 20x.' }
       : { type: 'Remote (HTTP)', detail: `**URL:** \`${entry.server.url}\`` }
   }
 
@@ -2192,10 +2241,8 @@ export class AgentManager extends EventEmitter {
     agentId?: string,
     injectedMcpServers?: Record<string, McpServerConfig>
   ): string {
-    const now = new Date().toISOString()
-
     let md = `# Agent Session Configuration\n\n`
-    md += `**Generated:** ${now}\n`
+    md += '**Generated by 20x.**\n'
     md += `---\n\n`
 
     // Add MCP Servers section
@@ -2291,10 +2338,8 @@ export class AgentManager extends EventEmitter {
     agentId?: string,
     injectedMcpServers?: Record<string, McpServerConfig>
   ): string {
-    const now = new Date().toISOString()
-
     let md = `# Claude Code Configuration\n\n`
-    md += `**Session Started:** ${now}\n`
+    md += '**Managed by 20x.**\n'
     md += `---\n\n`
 
     // Add MCP Servers section
@@ -2413,13 +2458,15 @@ export class AgentManager extends EventEmitter {
     const taskScope = isSubtask && task?.parent_task_id ? { taskId, parentTaskId: task.parent_task_id } : undefined
     await yieldEL()
 
+    this.revokeMcpCredential(agentId, taskId)
+
     // Build MCP servers config for adapter
     // Real task sessions always get task-management access so they can triage,
     // orchestrate subtasks, and inspect live task state without depending on
     // per-agent MCP configuration.
     const isMastermind = taskId === 'mastermind-session'
     const ensureTaskManagement = isMastermind || isTriageSession || isSubtask || !!task
-    const mcpServers = await this.buildMcpServersForAdapter(agentId, { ensureTaskManagement, taskScope, artifactTaskId: task ? taskId : undefined })
+    const mcpServers = await this.buildMcpServersForAdapter(agentId, { sessionTaskId: taskId, ensureTaskManagement, taskScope, artifactTaskId: task ? taskId : undefined })
 
     // Write SKILL.md files and the session documentation (async to avoid
     // blocking the event loop). This runs AFTER the MCP map is built so the
@@ -2588,6 +2635,8 @@ export class AgentManager extends EventEmitter {
         this.sendToRenderer('task:updated', { taskId, updates: { session_id: adapterSessionId } })
       } catch (error) {
         // A failed write or notice must not leave a candidate available for reuse.
+        this.revokeMcpCredential(agentId, taskId)
+        this.sessions.delete(adapterSessionId)
         try { await adapter.destroySession(adapterSessionId, sessionConfig) } catch { /* best effort */ }
         this.recordSessionDecision(taskId, fresh?.caller || 'start', previousSessionId || null, this.db.getTask(taskId)?.session_id || null, 'replacement_failed', sessionErrorClass(error))
         throw error
@@ -3095,6 +3144,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           // Check if entry was removed while we were iterating
           if (!this.pollingEntries.has(entry.sessionId)) continue
 
+          const live = this.sessions.get(entry.sessionId)
+          const credential = live && this.mcpCredentials.get(JSON.stringify([live.agentId, live.taskId]))
+          if (credential && live?.status === 'working') mcpSessionRegistry.touch(credential.sessionId)
           await this.pollSingleSession(entry)
 
           // Yield the event loop between sessions so IPC, timers, and
@@ -3595,7 +3647,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
           // Fetch currently running tools once — shared by the stuck-tool
           // detector and the stuck-session watchdog's delegation check below.
-          let runningTools: Array<{ partId: string; toolName: string; startTime?: number; lastActivityTime?: number; lastActivityMonotonicTime?: number; input?: Record<string, unknown> }> = []
+          let runningTools: Array<{ partId: string; toolName: string; foreground?: boolean; startTime?: number; lastActivityTime?: number; lastActivityMonotonicTime?: number; input?: Record<string, unknown> }> = []
           if ('getRunningTools' in adapter && typeof adapter.getRunningTools === 'function') {
             try {
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -3605,6 +3657,11 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
               // Non-fatal — watchdogs fall back to their other signals
             }
           }
+
+          // An authenticated MCP call uses its harness timeout. Stop is still available.
+          const credential = this.mcpCredentials.get(JSON.stringify([config.agentId, config.taskId]))
+
+          const foregroundActivity = Math.max(peBusy.lastPartReceivedAt ?? 0, ...runningTools.filter(tool => tool.foreground).map(tool => tool.lastActivityTime ?? 0))
 
           // ── Fast stuck-tool detector ──
           // Some tools (notably `read` on cross-workspace files) silently hang
@@ -3622,13 +3679,17 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
               const monotonicNow = performance.now()
               for (const tool of runningTools) {
                 if (!tool.startTime) continue
-                if (AgentManager.isDelegationTool(tool.toolName)) continue
+                const isWait = /wait_for_(sibling_)?subtasks/.test(tool.toolName)
+                if (isWait) continue
+                if (!tool.foreground && AgentManager.isDelegationTool(tool.toolName)) continue
                 const elapsed = now - tool.startTime
-                const inactiveFor = tool.lastActivityMonotonicTime !== undefined
+                const inactiveFor = tool.foreground
+                  ? now - Math.max(tool.startTime, foregroundActivity)
+                  : tool.lastActivityMonotonicTime !== undefined
                   ? monotonicNow - tool.lastActivityMonotonicTime
                   : now - (tool.lastActivityTime ?? tool.startTime)
                 const normalizedToolName = tool.toolName.toLowerCase().replace(/[^a-z]/g, '')
-                const timeout = normalizedToolName === 'read' || normalizedToolName === 'readfile'
+                const timeout = !tool.foreground && (normalizedToolName === 'read' || normalizedToolName === 'readfile')
                   ? AgentManager.STUCK_TOOL_TIMEOUT_MS
                   : AgentManager.ACTIVE_TOOL_INACTIVITY_TIMEOUT_MS
                 if (inactiveFor > timeout) {
@@ -3737,9 +3798,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
               console.log(
                 `[AgentManager] Session ${sessionId} BUSY for ${Math.round(silentDuration / 1000)}s but has active delegation (subagents/subtasks in progress) — not aborting`
               )
-            } else if (runningTools.length > 0) {
+            } else if (runningTools.length > 0 || pendingMcpCalls.has(credential?.sessionId)) {
               console.log(
-                `[AgentManager] Session ${sessionId} BUSY for ${Math.round(silentDuration / 1000)}s but has an active tool — using the tool-specific inactivity deadline`
+                `[AgentManager] Session ${sessionId} BUSY for ${Math.round(silentDuration / 1000)}s but has an active tool or pending MCP call — not applying the session timeout`
               )
             } else {
               // Mark the watchdog as fired BEFORE sending the message/abort.
@@ -3925,6 +3986,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       this.syncAttachmentsToWorkspace(taskId, workspaceDir)
     }
 
+    this.revokeMcpCredential(agentId, taskId)
+
     // Build MCP servers config
     const isMastermind = taskId === 'mastermind-session'
     const task = this.db.getTask(taskId)
@@ -3933,7 +3996,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     const taskScope = isSubtask && task?.parent_task_id ? { taskId, parentTaskId: task.parent_task_id } : undefined
     await yieldEL()
 
-    const mcpServers = await this.buildMcpServersForAdapter(agentId, { ensureTaskManagement: isMastermind || isTriageSession || isSubtask || !!task, taskScope, artifactTaskId: task ? taskId : undefined })
+    const mcpServers = await this.buildMcpServersForAdapter(agentId, { sessionTaskId: taskId, ensureTaskManagement: isMastermind || isTriageSession || isSubtask || !!task, taskScope, artifactTaskId: task ? taskId : undefined })
 
     // Rewrite the memory file before the harness reads it. A resumed session
     // otherwise keeps the catalog written at start, and that file is reloaded
@@ -4238,6 +4301,12 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     if (!pending) { pending = new Set(); this.pendingAdapterResumes.set(adapter, pending) }
     if (resumeId) this.assertNoPendingAdapterResume(adapter, resumeId)
     if (resumeId) pending.add(resumeId)
+    const credentialKey = JSON.stringify([config.agentId, taskId])
+    const operationCredential = this.mcpCredentials.get(credentialKey)
+    const revokeFailedCredential = (): void => {
+      if (operationCredential && this.mcpCredentials.get(credentialKey) === operationCredential
+        && !this.findSessionByTaskId(taskId)) this.revokeMcpCredential(config.agentId, taskId)
+    }
     const taskAtStart = this.db.getTask(taskId)
     const originalAnchor = taskAtStart?.session_id || null
     const generation = (this.adapterOperationGenerations.get(taskId) || 0) + 1
@@ -4282,12 +4351,14 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         }
         if (!adopted) {
           await dispose(lateId)
+          revokeFailedCredential()
           this.recordSessionDecision(taskId, kind, lateId || null, lateId || null, 'late_adapter_result_discarded', 'transient')
         }
         throw error // The original caller has already received the timeout.
       }
       return value
     }, async failure => {
+      revokeFailedCredential()
       if (expired || this.adapterOperationGenerations.get(taskId) !== generation) {
         await dispose(resumeId)
         this.recordSessionDecision(taskId, kind, resumeId || null, resumeId || null, 'late_adapter_error_discarded', sessionErrorClass(failure))
@@ -5547,14 +5618,20 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     this.promptSuggestions.endSession(sessionId)
 
     this.stopAdapterPolling(sessionId)
+    const credentialId = this.revokeMcpCredential(session.agentId, session.taskId)
     const adapter = session.adapter ?? this.getAdapter(session.agentId)
-    if (!adapter) return
+    if (!adapter) { if (credentialId) await waitForMcpSessionCleanup(credentialId); return }
     try {
-      const sessionConfig = await this.buildSessionConfig(session.agentId, session.taskId, session.workspaceDir)
-      await adapter.destroySession(sessionId, sessionConfig)
+      // Teardown must not issue a fresh credential or race a new task session.
+      await adapter.destroySession(sessionId, {
+        agentId: session.agentId, taskId: session.taskId,
+        workspaceDir: session.workspaceDir || this.db.getWorkspaceDir(session.taskId)
+      })
       console.log(`[AgentManager] Released backend session ${sessionId} (${reason})`)
     } catch (error) {
       console.error(`[AgentManager] Error releasing backend session ${sessionId} (${reason}):`, error)
+    } finally {
+      if (credentialId) await waitForMcpSessionCleanup(credentialId)
     }
   }
 
@@ -5589,16 +5666,20 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     // Cancel any pending serverOverloaded retry — the session is going away.
     this.overloadRetryTracker.reset(sessionId)
 
+    const credentialId = this.revokeMcpCredential(session.agentId, session.taskId)
+
     // Destroy via adapter
     const adapter = this.getAdapter(session.agentId)
     if (adapter) {
       try {
-        const sessionConfig = await this.buildSessionConfig(session.agentId, session.taskId, session.workspaceDir)
+        const sessionConfig: SessionConfig = { agentId: session.agentId, taskId: session.taskId, workspaceDir: session.workspaceDir || this.db.getWorkspaceDir(session.taskId) }
         await adapter.destroySession(sessionId, sessionConfig)
       } catch (error) {
         console.error(`[AgentManager] Error destroying adapter session:`, error)
       }
     }
+
+    if (credentialId) await waitForMcpSessionCleanup(credentialId)
 
     // Clean up secret broker session
     if (session.secretSessionToken) {
@@ -6244,7 +6325,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     if (!apiPort) {
       return { status: 'failed', error: 'Task API server is not running' }
     }
-    return this.testRemoteMcpServer({ name: 'task-management', url: buildTaskMcpUrl(apiPort) })
+    return this.testRemoteMcpServer({ name: 'task-management', url: buildTaskMcpUrl(apiPort), headers: { Authorization: `Bearer ${getTaskApiToken()}` } })
   }
 
   private testLocalMcpServer(serverData: { name: string; command?: string; args?: string[]; environment?: Record<string, string> }): Promise<{ status: 'connected' | 'failed'; error?: string; errorDetail?: string; toolCount?: number; tools?: { name: string; description: string }[] }> {
@@ -6364,7 +6445,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       if (this.enterpriseAuth) {
         try {
           const apiUrl = this.enterpriseAuth.getApiUrl()
-          if (serverData.url.startsWith(apiUrl)) {
+          if (isEnterpriseApiUrl(serverData.url, apiUrl)) {
             const jwt = await this.enterpriseAuth.getJwt()
             headers['Authorization'] = `Bearer ${jwt}`
           }

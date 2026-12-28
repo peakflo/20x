@@ -1,3 +1,6 @@
+vi.mock('../mcp-worker-runtime', () => ({ mcpWorkerRuntime: () => ({ execPath: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } }), unpackedMcpWorkerPath: (path: string) => path }))
+import { mcpSessionRegistry } from '../mcp-session-registry'
+import * as gateway from '../mcp-auth-proxy'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { OpencodeAdapter, describeOpencodeServerError } from './opencode-adapter'
 import { SessionStatusType } from './coding-agent-adapter'
@@ -1171,4 +1174,58 @@ describe('OpencodeAdapter', () => {
       expect(result).toEqual([])
     })
   })
+})
+
+it.skipIf(process.platform === 'win32')('registers assigned command servers as separate remote entries in the session directory', async () => {
+  const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: 'synthetic', scope: {
+    taskId: 'synthetic', parentTaskId: null, artifactTaskId: 'synthetic'
+  } })
+  const relay = vi.spyOn(gateway, 'registerMcpCommandTarget').mockReturnValue('http://127.0.0.1:1234/command')
+  try {
+    const add = vi.fn(async ({ body }) => ({ data: { [body.name]: { status: 'connected' } } }))
+    const adapter = new OpencodeAdapter() as unknown as {
+      registerMcpServers(client: unknown, servers: unknown, directory: string): Promise<unknown>
+    }
+    Object.assign(adapter, { serverInstance: {} })
+    await adapter.registerMcpServers({ mcp: { add } }, {
+      'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
+      synthetic: { type: 'stdio', command: 'synthetic-command', args: [] }
+    }, '/synthetic')
+    expect(add).toHaveBeenCalledWith({ body: { name: 'synthetic', config: { type: 'remote',
+      url: 'http://127.0.0.1:1234/command', headers: { Authorization: credential.authorization } } }, query: { directory: '/synthetic' } })
+    expect(add).toHaveBeenCalledTimes(2)
+  } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
+})
+
+it('leaves command launch with an adopted OpenCode server instead of sending the host environment', async () => {
+  const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: 'synthetic', scope: { taskId: 'synthetic', parentTaskId: null, artifactTaskId: 'synthetic' } })
+  const relay = vi.spyOn(gateway, 'registerMcpCommandTarget')
+  const add = vi.fn(async ({ body }) => ({ data: { [body.name]: { status: 'connected' } } }))
+  const adapter = new OpencodeAdapter() as unknown as { registerMcpServers(client: unknown, servers: unknown, directory: string): Promise<unknown> }
+  try {
+    await adapter.registerMcpServers({ mcp: { add } }, {
+      'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
+      synthetic: { type: 'stdio', command: 'synthetic-native', args: [], env: { EXPLICIT: 'synthetic' } }
+    }, '/synthetic')
+    expect(add).toHaveBeenCalledWith({ body: { name: 'synthetic', config: { type: 'local', command: ['synthetic-native'], environment: { EXPLICIT: 'synthetic' } } }, query: { directory: '/synthetic' } })
+    expect(relay).not.toHaveBeenCalled()
+  } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
+})
+
+it('skips unsafe legacy secrets in OpenCode files and warns once per session without values', async () => {
+  const adapter = new OpencodeAdapter()
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'opencode-legacy-secret-'))
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const config = { agentId: 'a', taskId: 't', workspaceDir, secretEnvVars: { ENV: 'never-log-env', HOME: 'never-log-home', NODE_OPTIONS: 'never-log-options', API_KEY: 'safe-synthetic' } }
+  try {
+    ;(adapter as any).writeRuntimePluginFiles(config)
+    ;(adapter as any).writeRuntimePluginFiles(config)
+    const path = ((adapter as any).runtimeSupportFilePaths as string[]).find(path => path.endsWith('.20x-secrets'))!
+    expect(readFileSync(path, 'utf8')).toBe("export API_KEY='safe-synthetic'")
+    expect(warning).toHaveBeenCalledTimes(3)
+    expect(warning.mock.calls.flat().join(' ')).toContain('NODE_OPTIONS')
+    expect(warning.mock.calls.flat().join(' ')).not.toContain('never-log')
+    ;(adapter as any).writeRuntimePluginFiles({ ...config, taskId: 'new-session-task' })
+    expect(warning).toHaveBeenCalledTimes(6)
+  } finally { warning.mockRestore(); rmSync(workspaceDir, { recursive: true, force: true }) }
 })

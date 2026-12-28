@@ -1,3 +1,5 @@
+import { codexMcpEnvironment } from './mcp-native-environment'
+import { routeMcpCommands, mcpCredentialForServers, closeMcpClientsForServers } from './mcp-command-config'
 /**
  * Codex App Server adapter.
  *
@@ -823,6 +825,8 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
     const executable = await this.findCodexExecutable()
     const authEnv = this.buildEnvironment(config)
     const env = authEnv.env
+    const mcpCredential = mcpCredentialForServers(config.mcpServers)
+    if (mcpCredential) env.TWENTYX_MCP_SESSION_AUTHORIZATION = mcpCredential.authorization
     const needsShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
     const child = spawn(executable, ['app-server', '--stdio'], {
       cwd: config.workspaceDir,
@@ -868,6 +872,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       console.log('[CodexAppServerAdapter] stderr:', chunk.toString())
     })
     child.on('exit', (code, signal) => {
+      void closeMcpClientsForServers(config.mcpServers).catch(() => undefined)
       console.log(`[CodexAppServerAdapter] process exited: code=${code}, signal=${signal}`)
       this.flushPendingUsage(session)
       if (code !== 0 && code !== null) {
@@ -1009,6 +1014,10 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
 
   private buildConfigOverrides(config: SessionConfig): Record<string, unknown> {
     const overrides: Record<string, unknown> = {}
+    if (mcpCredentialForServers(config.mcpServers)) {
+      // Change only our reserved shell variable; keep the user's other policy.
+      overrides['shell_environment_policy.set.TWENTYX_MCP_SESSION_AUTHORIZATION'] = ''
+    }
     if (config.reasoningEffort && config.reasoningEffort !== 'max') {
       overrides.model_reasoning_effort = config.reasoningEffort
     }
@@ -1019,7 +1028,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       }
     }
     if (config.mcpServers && Object.keys(config.mcpServers).length > 0) {
-      overrides.mcp_servers = this.convertMcpServers(config.mcpServers)
+      overrides.mcp_servers = this.convertMcpServers(routeMcpCommands(config.mcpServers, codexMcpEnvironment({ ...process.env, ...config.secretEnvVars }, config.workspaceDir), config.workspaceDir)!)
     }
     return overrides
   }
@@ -1071,7 +1080,9 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       } else {
         const remoteConfig: Record<string, unknown> = { url: server.url }
         if (server.headers && Object.keys(server.headers).length > 0) {
-          remoteConfig.http_headers = server.headers
+          const session = mcpCredentialForServers(servers)
+          remoteConfig[session && server.headers.Authorization === session.authorization ? 'env_http_headers' : 'http_headers'] =
+            session && server.headers.Authorization === session.authorization ? { Authorization: 'TWENTYX_MCP_SESSION_AUTHORIZATION' } : server.headers
         }
         result[codexName] = remoteConfig
       }

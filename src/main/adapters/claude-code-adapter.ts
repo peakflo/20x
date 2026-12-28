@@ -1,3 +1,5 @@
+import { SessionSecretExports } from './session-secret-exports'
+import { updateForegroundTool, type ForegroundTool } from './foreground-tools'
 /**
  * Claude Code Adapter
  *
@@ -19,6 +21,11 @@ import type {
 import type { AdapterPromptSuggestion, AdapterUsageLimitsEvent, AdapterUsageReport, UsageLimitStop } from './coding-agent-adapter'
 import { SessionStatusType, MessagePartType, MessageRole } from './coding-agent-adapter'
 import { pickWindowsWhichMatch, resolveWindowsClaudeShim } from './claude-executable'
+import { routeMcpCommands, mcpCredentialForServers, closeMcpClientsForServers } from './mcp-command-config'
+import { claudeNeedsNativeMcp, claudeMcpEnvironment } from './claude-mcp-environment'
+import { writePrivateMcpConfig } from './private-mcp-config'
+import { claudeMcpTimeouts } from './claude-mcp-timeout'
+import type { McpServerConfig as AdapterMcpServerConfig } from './coding-agent-adapter'
 import { realHomeFor } from '../harness-instances'
 import { homedir } from 'os'
 import { open, writeFile, type FileHandle } from 'fs/promises'
@@ -113,6 +120,9 @@ interface BackgroundTask {
 }
 
 interface ClaudeSession {
+  foregroundTools?: Map<string, ForegroundTool>
+  lastToolDataAt?: number
+  privateMcpConfig?: ReturnType<typeof writePrivateMcpConfig>
   sessionId: string // Claude's internal session ID
   queryIterator: Query | null
   abortController: AbortController | null
@@ -179,6 +189,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 }
 
 export class ClaudeCodeAdapter implements CodingAgentAdapter {
+  private secretExports = new SessionSecretExports()
   private sessions = new Map<string, ClaudeSession>()
   /** Home of the harness instance this adapter serves. Sessions may override it per call. */
   private readonly harnessHome: string | undefined
@@ -375,9 +386,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     }
 
     // Build shell export lines — single-quote values, escape embedded quotes
-    const exportLines = Object.entries(secretEnvVars)
-      .map(([k, v]) => `export ${k}='${v.replace(/'/g, "'\\''")}'`)
-      .join('\n')
+    const exportLines = this.secretExports.build(config)
 
     console.log(`[ClaudeCodeAdapter] Registering PreToolUse hook for secrets: [${Object.keys(secretEnvVars).join(', ')}]`)
 
@@ -995,6 +1004,32 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     }
     // Otherwise: brand-new session, no continue/resume needed
 
+    if (mcpCredentialForServers(config.mcpServers) && Object.values(config.mcpServers ?? {}).some(server => server.type === 'stdio')) {
+      let native = claudeNeedsNativeMcp(config.workspaceDir, options.env ?? {})
+      try {
+        const resolved = await ClaudeAgentSDK.resolveSettings({ cwd: config.workspaceDir, settingSources: ['user', 'project', 'local'] })
+        native ||= resolved.sources.some(source => source.settings.env || ['allowedMcpServers', 'deniedMcpServers', 'allowManagedMcpServersOnly', 'managedMcpServers', 'policyHelper'].some(key => key in source.settings))
+      } catch { native = true }
+      if (!native) {
+        // Fix the new CLI's UUID before its child environment needs that ID.
+        if (!options.resume && !options.continue) options.sessionId = sessionId
+        options.mcpServers = routeMcpCommands(config.mcpServers,
+          claudeMcpEnvironment(options.env ?? {}, config.workspaceDir, options.resume || session.sessionId || sessionId), config.workspaceDir) as Record<string, McpServerConfig>
+      } else {
+        console.log('[ClaudeCodeAdapter] Keeping native stdio MCP for Claude settings or policy')
+        options.mcpServers = routeMcpCommands(Object.fromEntries(Object.entries(config.mcpServers ?? {}).map(([name, server]) =>
+          [name, { ...server, stdioMode: 'direct' as const }])), options.env ?? {}, config.workspaceDir) as Record<string, McpServerConfig>
+      }
+    }
+    // The SDK puts mcpServers JSON on argv. Use the CLI's file input when
+    // headers carry a credential; retain the file while this query can read it.
+    if (options.mcpServers && Object.values(options.mcpServers).some(server => 'headers' in server && Object.keys(server.headers ?? {}).length)) {
+      session.privateMcpConfig?.dispose()
+      session.privateMcpConfig = writePrivateMcpConfig({ mcpServers: claudeMcpTimeouts(options.mcpServers as Record<string, AdapterMcpServerConfig>, options.env ?? {}) })
+      options.mcpServers = undefined
+      options.extraArgs = { ...options.extraArgs, 'mcp-config': session.privateMcpConfig.path }
+    }
+
     console.log('[ClaudeCodeAdapter] Starting query with options:', {
       cwd: options.cwd,
       pathToClaudeCodeExecutable: options.pathToClaudeCodeExecutable,
@@ -1069,6 +1104,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
 
     console.log('[ClaudeCodeAdapter] Query created, starting stream consumption')
 
+    session.foregroundTools?.clear()
+    session.lastToolDataAt = Date.now()
     session.queryIterator = query
     session.status = 'busy'
     session.lastError = null // Clear any previous error (e.g., rate limit) for recovery
@@ -1129,7 +1166,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
   async getRunningTools(
     sessionId: string,
     _config: SessionConfig
-  ): Promise<Array<{ partId: string; toolName: string; startTime?: number; input?: Record<string, unknown> }>> {
+  ): Promise<Array<{ partId: string; toolName: string; startTime?: number; foreground?: boolean; input?: Record<string, unknown> }>> {
     const session = this.sessions.get(sessionId)
     if (!session) return []
 
@@ -1138,12 +1175,12 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     // long-running by design, so it must be exempt from BOTH the 90s stuck-tool
     // detector and the 5min stuck-session watchdog; naming a backgrounded bash
     // 'bash' would instead get the session aborted after 90 seconds.
-    return [...session.backgroundTasks.values()].map((t) => ({
+    return [...[...(session.foregroundTools?.values() ?? [])].map(tool => ({ ...tool, lastActivityTime: Math.max(tool.lastActivityTime, session.lastToolDataAt ?? 0) })), ...[...session.backgroundTasks.values()].map((t) => ({
       partId: `task-${t.taskId}`,
       toolName: 'task',
       startTime: t.startedAt,
       input: { taskType: t.taskType ?? 'unknown', description: t.description ?? '' },
-    }))
+    }))]
   }
 
   async pollMessages(
@@ -1214,6 +1251,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
   }
 
   async destroySession(sessionId: string, _config: SessionConfig): Promise<void> {
+    this.secretExports.clear(_config)
     const session = this.sessions.get(sessionId)
     if (!session) {
       return
@@ -1244,6 +1282,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       }
     }
 
+    session.privateMcpConfig?.dispose()
+    session.privateMcpConfig = undefined
     for (const key of keysToDelete) {
       this.sessions.delete(key)
       this.sessionMcpAttachFailures.delete(key)
@@ -1452,6 +1492,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     try {
       let messagesSinceYield = 0
       for await (const message of session.queryIterator) {
+        session.lastToolDataAt = Date.now()
         // Guard against undefined/null messages from the SDK (can happen during
         // process crashes, lock acquisition failures, or SDK bugs)
         if (!message || typeof message !== 'object') {
@@ -1635,6 +1676,15 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         }
 
         // Buffer message (only if we didn't throw above)
+        session.foregroundTools ??= new Map()
+        if (message.type === 'result') session.foregroundTools.clear()
+        const foregroundMessage = message as unknown as { type: string; parent_tool_use_id?: string; message?: { content?: Array<{ type: string; id?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string }> } }
+        if (!foregroundMessage.parent_tool_use_id && Array.isArray(foregroundMessage.message?.content)) {
+          for (const block of foregroundMessage.message.content) {
+            if (block.type === 'tool_use' && block.id) updateForegroundTool(session.foregroundTools, block.id, block.name ?? 'tool', false, block.input)
+            if (block.type === 'tool_result' && block.tool_use_id) updateForegroundTool(session.foregroundTools, block.tool_use_id, '', true)
+          }
+        }
         session.messageBuffer.push(message)
 
         // Cap buffer size to prevent unbounded memory growth.
@@ -1724,6 +1774,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         session.lastError = errMsg
       }
     } finally {
+      const endedServers = session.config?.mcpServers
       console.log('[ClaudeCodeAdapter] Stream consumption ended')
       // Always reset queryIterator when the stream ends (process exited).
       // Previously only error paths did this, leaving a truthy-but-exhausted
@@ -1735,6 +1786,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       session.queryIterator = null
       // The process is gone, so nothing can still be running in the background.
       session.backgroundTasks.clear()
+      session.foregroundTools?.clear()
       session.releasePrompt?.()
       session.releasePrompt = null
       session.enqueuePrompt = null
@@ -1746,6 +1798,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         // session ID rather than --continue (which targets most-recent in dir).
         session.isResumed = true
       }
+      await closeMcpClientsForServers(endedServers)
     }
   }
 

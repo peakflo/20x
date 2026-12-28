@@ -1,3 +1,4 @@
+vi.mock('./mcp-worker-runtime', () => ({ primeMcpWorkerRuntime: async () => null, mcpWorkerRuntime: () => null }))
 /**
  * Bytes pushed to the renderer window and to mobile clients while one agent
  * streams an answer.

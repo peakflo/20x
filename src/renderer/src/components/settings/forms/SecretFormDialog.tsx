@@ -10,12 +10,13 @@ interface SecretFormDialogProps {
   secret?: Secret
   open: boolean
   onClose: () => void
-  onSubmit: (data: CreateSecretDTO | UpdateSecretDTO) => void
+  onSubmit: (data: CreateSecretDTO | UpdateSecretDTO) => void | Promise<void>
 }
 
 const ENV_VAR_PATTERN = /^[A-Z_][A-Z0-9_]*$/
 
 export function SecretFormDialog({ secret, open, onClose, onSubmit }: SecretFormDialogProps) {
+  const [submitError, setSubmitError] = useState<string | null>(null)
   const [name, setName] = useState(secret?.name ?? '')
   const [description, setDescription] = useState(secret?.description ?? '')
   const [envVarName, setEnvVarName] = useState(secret?.env_var_name ?? '')
@@ -28,6 +29,7 @@ export function SecretFormDialog({ secret, open, onClose, onSubmit }: SecretForm
       setDescription(secret?.description ?? '')
       setEnvVarName(secret?.env_var_name ?? '')
       setValue('')
+      setSubmitError(null)
       setEnvVarError(null)
     }
   }, [open, secret?.id])
@@ -53,32 +55,37 @@ export function SecretFormDialog({ secret, open, onClose, onSubmit }: SecretForm
 
   const isValid = name.trim() && envVarName.trim() && ENV_VAR_PATTERN.test(envVarName.trim()) && (secret ? true : value.trim())
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!isValid) return
 
-    if (secret) {
-      // Update — only include value if changed
-      const data: UpdateSecretDTO = {
-        name: name.trim(),
-        description: description.trim(),
-        env_var_name: envVarName.trim()
+    setSubmitError(null)
+    try {
+      if (secret) {
+        // Update — only include value if changed
+        const data: UpdateSecretDTO = {
+          name: name.trim(),
+          description: description.trim(),
+          env_var_name: envVarName.trim()
+        }
+        if (value.trim()) {
+          data.value = value.trim()
+        }
+        await onSubmit(data)
+      } else {
+        // Create
+        const data: CreateSecretDTO = {
+          name: name.trim(),
+          description: description.trim(),
+          env_var_name: envVarName.trim(),
+          value: value.trim()
+        }
+        await onSubmit(data)
       }
-      if (value.trim()) {
-        data.value = value.trim()
-      }
-      onSubmit(data)
-    } else {
-      // Create
-      const data: CreateSecretDTO = {
-        name: name.trim(),
-        description: description.trim(),
-        env_var_name: envVarName.trim(),
-        value: value.trim()
-      }
-      onSubmit(data)
+      onClose()
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : String(error))
     }
-    onClose()
   }
 
   return (
@@ -89,6 +96,7 @@ export function SecretFormDialog({ secret, open, onClose, onSubmit }: SecretForm
         </DialogHeader>
         <DialogBody>
           <form onSubmit={handleSubmit} className="space-y-3">
+            {submitError && <p role="alert" className="text-xs text-destructive">{submitError}</p>}
             <div className="space-y-1.5">
               <Label htmlFor="secret-name">Name</Label>
               <Input
