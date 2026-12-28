@@ -663,6 +663,17 @@ describe('AgentManager skill file paths', () => {
       }
     })
 
+    it('keeps memory documents unchanged when a resumed session gets a new route', () => {
+      manager = new AgentManager(makeMcpDb())
+      for (const method of ['generateAgentsMd', 'generateClaudeMd']) {
+        const generate = (session: string) => (manager as any)[method]([], [], '/tmp/ws', 'agent-1', {
+          'task-management': { type: 'http', url: `http://127.0.0.1:5555/mcp?session=${session}` }
+        })
+        expect(generate('first')).toBe(generate('resumed'))
+        expect(generate('first')).not.toContain('?session=')
+      }
+    })
+
     it('omits a configured server that is not attached to the session', () => {
       manager = new AgentManager(makeMcpDb())
 
@@ -694,7 +705,7 @@ describe('AgentManager skill file paths', () => {
       })
 
       expect(md).toContain('**Type:** Local (HTTP, in-process)')
-      expect(md).toContain('http://127.0.0.1:5555/mcp?task=t1&parent=p1')
+      expect(md).toContain('Provided through the session MCP configuration')
       expect(md).not.toContain('/bin/Electron')
       expect(md).not.toContain('**Command:**')
     })
@@ -5531,6 +5542,19 @@ describe('task session continuity invariant', () => {
       expect(adapter.createSession).not.toHaveBeenCalled()
       expect(task.session_id).toBe('saved-thread')
     }
+  })
+
+  it('revokes the candidate credential if durable registration fails after create', async () => {
+    const { manager, adapter, db } = setup('codex', null)
+    const credential = (manager as any).mcpCredential('agent-1', 'task-1')
+    const original = db.setSetting
+    db.setSetting = vi.fn((key: string, value: string) => {
+      if (key.startsWith('session-harness:')) throw new Error('synthetic registration failure')
+      return original(key, value)
+    })
+    await expect(manager.startSession('agent-1', 'task-1')).rejects.toThrow('synthetic registration failure')
+    expect(adapter.destroySession).toHaveBeenCalled()
+    expect(mcpSessionRegistry.resolve(credential.authorization, credential.sessionId)).toBeNull()
   })
 
   it('Start reuses a live session and sends no initial prompt', async () => {

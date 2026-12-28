@@ -14,7 +14,7 @@ export interface McpSessionCredential extends McpSessionIdentity {
   authorization: string
 }
 
-type Entry = McpSessionIdentity & { hash: Buffer; touchedAt: number }
+type Entry = McpSessionIdentity & { hash: Buffer; touchedAt: number; active?: () => boolean }
 const digest = (token: string): Buffer => createHash('sha256').update(token).digest()
 
 /** In-memory authority. Restart invalidates old credentials; resume issues new ones. */
@@ -34,9 +34,15 @@ export class McpSessionRegistry {
   resolve(authorization: string | undefined, sessionId: string | null): McpSessionIdentity | null {
     if (!sessionId || !authorization?.startsWith('Bearer ')) return null
     const entry = this.entries.get(sessionId)
-    if (!entry || this.now() - entry.touchedAt > this.idleMs) return null
+    if (!entry || this.now() - entry.touchedAt > this.idleMs && !entry.active?.()) return null
     if (!timingSafeEqual(entry.hash, digest(authorization.slice(7)))) return null
+    entry.touchedAt = this.now()
     return { sessionId, agentId: entry.agentId, taskId: entry.taskId, scope: { ...entry.scope } }
+  }
+
+  setActivityCheck(sessionId: string, active: () => boolean): void {
+    const entry = this.entries.get(sessionId)
+    if (entry) entry.active = active
   }
 
   /** Only trusted host activity extends liveness, never an unauthenticated request. */

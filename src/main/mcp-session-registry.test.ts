@@ -33,10 +33,10 @@ describe('MCP session credentials', () => {
     const a = registry.issue(input)
     now = 90
     expect(registry.resolve(a.authorization, a.sessionId)).not.toBeNull()
-    now = 101
+    now = 191
     expect(registry.resolve(a.authorization, a.sessionId)).toBeNull()
-    registry.touch(a.sessionId)
-    expect(registry.resolve(a.authorization, a.sessionId)).not.toBeNull()
+    // An expired idle credential cannot be revived by an unauthenticated call.
+    expect(registry.resolve('Bearer wrong', a.sessionId)).toBeNull()
     expect(new McpSessionRegistry().resolve(a.authorization, a.sessionId)).toBeNull()
   })
 
@@ -48,4 +48,21 @@ describe('MCP session credentials', () => {
     expect(matchesMcpSessionUrl(a, new URL('http://localhost/mcp?task=child&parent=parent&artifact=child'))).toBe(true)
     expect(matchesMcpSessionUrl(a, new URL('http://localhost/mcp'))).toBe(true)
   })
+  it('keeps a running turn alive beyond the idle life and renews authenticated use', () => {
+    let now = 0
+    let active = true
+    const registry = new McpSessionRegistry(() => now, 100)
+    const a = registry.issue(input)
+    registry.setActivityCheck(a.sessionId, () => active)
+    now = 1000
+    expect(registry.resolve(a.authorization, a.sessionId)).not.toBeNull()
+    active = false
+    now = 1090
+    expect(registry.resolve(a.authorization, a.sessionId)).not.toBeNull()
+    now = 1180
+    expect(registry.resolve(a.authorization, a.sessionId)).not.toBeNull()
+    now = 1281
+    expect(registry.resolve(a.authorization, a.sessionId)).toBeNull()
+  })
+
 })
