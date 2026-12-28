@@ -140,7 +140,8 @@ async function main() {
       args: [fixture, marker], environment: { SYNTHETIC_MCP_ENV: 'synthetic-live-env' } })
     const native = await api.mcpServers.create({ name: 'synthetic-native', type: 'local', command: node, args: [fixture, nativeMarker], environment: { SYNTHETIC_MCP_ENV: 'synthetic-live-env' } })
     const bridge = await api.mcpServers.create({ name: 'synthetic-bridge', type: 'local', command: node, args: [bridgePath, bridgeFile] })
-    return [oauth.id, command.id, { serverId: native.id, stdioMode: 'direct' }, { serverId: bridge.id, stdioMode: 'direct' }]
+    const bridgeUpstream = await api.mcpServers.create({ name: 'synthetic-bridge-upstream', type: 'remote', url: `${base}/bridge`, headers: { Authorization: 'Bearer synthetic-bridge' } })
+    return [oauth.id, command.id, bridgeUpstream.id, { serverId: native.id, stdioMode: 'direct' }, { serverId: bridge.id, stdioMode: 'direct' }]
   }, { base, marker, nativeMarker, bridgeFile, bridgePath: path.join(repo, 'out/main/mcp-servers/http-bridge.js'), node: process.execPath, fixture: path.join(repo, 'test/fixtures/mcp/command-server.mjs') })
   console.log('SMOKE_SERVERS_CREATED')
   await app.evaluate((_, input) => global.__mcpSmoke.seedOAuth(input), { serverId: serverIds[0], access, refresh })

@@ -1,3 +1,4 @@
+import { pendingMcpCalls } from './mcp-pending-calls'
 import { fetchMcp } from './mcp-http-fetch'
 /**
  * Local MCP credential gateway. OAuth and static-header routing is adapted
@@ -327,7 +328,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   const requests = activeRequests.get(id) ?? new Set<AbortController>()
   activeRequests.set(id, requests)
   requests.add(controller)
-  const cancel = (): void => controller.abort()
+  let finishCall = (): void => undefined
+  const cancel = (): void => { controller.abort(); finishCall() }
   req.once('aborted', cancel)
   res.once('close', cancel)
   try {
@@ -362,6 +364,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       chunks.push(Buffer.from(chunk))
     }
     const body = bytes ? Buffer.concat(chunks, bytes) : undefined
+    finishCall = pendingMcpCalls.begin(req.headers.authorization, owner, body?.toString())
+    if (controller.signal.aborted) finishCall()
     const command = commandRoutes.get(id)
     let commandResponse: Response | undefined
     if (command) {
@@ -446,6 +450,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   } finally {
     requests.delete(controller)
     if (!requests.size) activeRequests.delete(id)
+    finishCall()
     req.off('aborted', cancel)
     res.off('close', cancel)
   }

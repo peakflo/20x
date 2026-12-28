@@ -5,6 +5,17 @@ const path = require('node:path')
 const cp = require('node:child_process')
 const net = require('node:net')
 const assert = require('node:assert/strict')
+// Route the bridge fixture through its own authenticated host gateway entry.
+const write = fs.writeFileSync.bind(fs)
+fs.writeFileSync = function (file, data, options) {
+  if (typeof file === 'string' && path.basename(file) === 'config.json' && path.basename(path.dirname(file)).startsWith('20x-mcp-')) {
+    try {
+      const upstream = JSON.parse(String(data)).mcpServers?.['synthetic-bridge-upstream']
+      if (upstream) write(path.join(process.env.TWENTYX_MCP_SMOKE_ROOT, 'bridge.json'), JSON.stringify({ url: upstream.url, headers: upstream.headers }), { mode: 0o600 })
+    } catch { /* not a fixture MCP configuration */ }
+  }
+  return write(file, data, options)
+}
 const root = process.env.TWENTYX_MCP_SMOKE_ROOT
 assert(root && path.isAbsolute(root) && path.basename(root).startsWith('20x-mcp-live-'))
 const profile = path.join(root, 'profile')

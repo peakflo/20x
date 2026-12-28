@@ -1,3 +1,4 @@
+import { pendingMcpCalls } from './mcp-pending-calls'
 import { primeMcpWorkerRuntime } from './mcp-worker-runtime'
 import { sessionErrorClass, type FreshSessionIntent } from '../shared/session-lifecycle'
 import { isEnterpriseApiUrl } from './enterprise-url'
@@ -3657,6 +3658,11 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
             }
           }
 
+          // An authenticated MCP call uses its harness timeout. Stop is still available.
+          const credential = this.mcpCredentials.get(JSON.stringify([config.agentId, config.taskId]))
+          const pendingMcp = pendingMcpCalls.has(credential?.sessionId)
+          if (pendingMcp) peBusy.lastPartReceivedAt = Date.now()
+
           // ── Fast stuck-tool detector ──
           // Some tools (notably `read` on cross-workspace files) silently hang
           // without producing any output or asking for permission. The general
@@ -3667,7 +3673,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           //
           // Delegation tools (subagent spawns, subtask waits) are exempt: they
           // run for minutes by design, and aborting them kills the child work.
-          if (!peBusy.watchdogFired && runningTools.length > 0) {
+          if (!pendingMcp && !peBusy.watchdogFired && runningTools.length > 0) {
             try {
               const now = Date.now()
               const monotonicNow = performance.now()

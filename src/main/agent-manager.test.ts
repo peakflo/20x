@@ -1,3 +1,4 @@
+import { pendingMcpCalls } from './mcp-pending-calls'
 vi.mock('./mcp-worker-runtime', () => ({ primeMcpWorkerRuntime: async () => null, mcpWorkerRuntime: () => null }))
 import { registerMcpProxyTarget, getMcpAuthProxyPort } from './mcp-auth-proxy'
 import { mcpSessionRegistry } from './mcp-session-registry'
@@ -3874,6 +3875,23 @@ describe('AgentManager delegation-aware watchdogs', () => {
 
     expect(adapter.abortPrompt).not.toHaveBeenCalled()
     expect(entry.watchdogFired).toBeFalsy()
+  })
+
+  it('keeps an authenticated pending MCP call alive, then restores watchdog recovery', async () => {
+    const { mgr } = buildManager()
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), abortPrompt: vi.fn(async () => undefined) }
+    const { entry } = buildBusySession(mgr, adapter)
+    const credential = (mgr as any).mcpCredential('agent-1', 'task-1')
+    const done = pendingMcpCalls.begin(credential.authorization, credential.sessionId, JSON.stringify({ id: 1, method: 'tools/call' }))
+    entry.lastPartReceivedAt = Date.now() - 360000
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
+    done()
+    entry.lastPartReceivedAt = Date.now() - 360000
+    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
+    mcpSessionRegistry.revoke(credential.sessionId)
   })
 
   it('stuck-session watchdog still aborts a truly silent session with no delegation', async () => {

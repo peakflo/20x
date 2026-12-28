@@ -1,3 +1,4 @@
+import { pendingMcpCalls } from './mcp-pending-calls'
 /**
  * Lightweight HTTP API server for task-management tools.
  * Runs inside the Electron main process so it can use better-sqlite3.
@@ -377,10 +378,14 @@ export function startTaskApiServer(db: DatabaseManager): Promise<number> {
               res.end(JSON.stringify({ error: 'Unauthorized' }))
               return
             }
+            const finishCall = pendingMcpCalls.begin(req.headers.authorization, identity?.sessionId, body)
+            res.once('close', finishCall)
+            try {
             await handleTaskMcpRequest(req, res, url, body, (mcpRoute, params) =>
               handleRoute(db, mcpRoute, params),
               identity?.scope
             )
+            } finally { finishCall(); res.off('close', finishCall) }
             return
           }
 
