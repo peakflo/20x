@@ -4814,8 +4814,12 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       console.log(`[AgentManager] Waking parent coordinator ${parentTaskId}: no subtask in agent_working (${subtasks.length} subtask(s))`)
       // The adapter send is fire-and-forget inside continueTask, so resolving here does
       // not mean the message was delivered. Reserve the id now (blocks duplicate routes)
-      // and release it if the session cannot resume or the adapter send fails later,
-      // so a failed wake-up is retried instead of being skipped for the dedupe window.
+      // and release it if the session cannot resume or the adapter send fails later, so
+      // the id does not block a later wake-up for the dedupe window. Only a failure that
+      // throws before the send (session cannot resume) is retried by the next trigger: a
+      // failed adapter send puts the parent session into `error` via handleSessionError,
+      // and later triggers return early for a non-idle session, so the parent stays
+      // asleep until a human uses Continue.
       const reservedAt = Date.now()
       this.deliveredWakeups.set(deliveryId, reservedAt)
       const release = (): void => {
@@ -4824,7 +4828,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       try {
         await this.sendByTaskId(parentTaskId, message, undefined, {
           onSendError: (error) => {
-            console.warn(`[AgentManager] Wake-up ${deliveryId} for parent ${parentTaskId} failed to send — will retry on the next trigger:`, error)
+            console.warn(`[AgentManager] Wake-up ${deliveryId} for parent ${parentTaskId} failed to send — parent session is now in error state and needs a manual Continue (no automatic retry):`, error)
             release()
           }
         })
