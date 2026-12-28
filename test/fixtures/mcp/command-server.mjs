@@ -31,11 +31,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   } else if (message.method === 'resources/read') {
     send({ id: message.id, result: { contents: [{ uri: message.params.uri, text: 'synthetic resource' }] } })
   } else if (message.method === 'tools/list') {
-    send({ id: message.id, result: { tools: ['echo', 'roundtrip', 'progress', 'notify', 'slow', 'crash', 'orphan', 'asynchronous-request', 'diagnostic-crash', 'wait'].map(name => ({
+    send({ id: message.id, result: { tools: ['echo', 'roundtrip', 'progress', 'notify', 'slow', 'crash', 'orphan', 'asynchronous-request', 'diagnostic-crash', 'wait', 'stdout-noise'].map(name => ({
       name, description: `Synthetic ${name}`, inputSchema: { type: 'object', properties: { message: { type: 'string' } } }
     })) } })
   } else if (message.method === 'tools/call') {
     const name = message.params.name
+    if (name === 'stdout-noise') { process.stdout.write('synthetic startup banner\n{"info":"synthetic log"}\n[{"jsonrpc":"2.0","method":"synthetic-batch"}]\n'); result(message.id, { message: 'noise survived', pid: process.pid }); return }
     if (name === 'wait') { const value = message.params.arguments?.message ?? 'synthetic-wait'; const startedAt = Date.now(); setTimeout(() => { result(message.id, { message: value }); record({ kind: 'wait-completed', message: value, elapsedMs: Date.now() - startedAt }) }, 315000); return }
     if (name === 'diagnostic-crash') { process.stderr.write('synthetic startup failed: ' + process.env.SYNTHETIC_SECRET_KEY + '\n', () => process.exit(24)); return }
     if (name === 'crash') process.exit(23)

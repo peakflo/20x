@@ -108,6 +108,24 @@ describe('credential gateway with a rotating local OAuth server', () => {
     await new Promise<void>(resolve => server.close(() => resolve()))
   })
 
+  it('ends a still-connected request with 401 when the server is unassigned during its reply', async () => {
+    let allowed = true
+    let entered!: () => void
+    let release!: () => void
+    const arrived = new Promise<void>(resolve => { entered = resolve })
+    const gate = new Promise<void>(resolve => { release = resolve })
+    server.removeAllListeners('request')
+    server.on('request', (req, res) => { req.resume(); entered(); void gate.then(() => { res.setHeader('Content-Type', 'application/json'); res.end('{}') }) })
+    const url = registerMcpProxyTarget('synthetic-policy', base + '/mcp', 'Synthetic policy', undefined, {}, credential.sessionId, undefined, () => allowed)!
+    const response = fetch(url, { method: 'POST', headers: { Authorization: credential.authorization }, body: '{}', signal: AbortSignal.timeout(2000) })
+    await arrived
+    allowed = false
+    release()
+    const result = await response
+    expect(result.status).toBe(401)
+    expect(await result.json()).toMatchObject({ error: 'invalid_mcp_credential' })
+  })
+
   it('refreshes once for concurrent requests, saves rotation, and refreshes again after real expiry', async () => {
     const responses = await Promise.all(Array.from({ length: 16 }, () => call(route, credential.authorization)))
     expect(responses.every(response => response.ok)).toBe(true)

@@ -78,6 +78,14 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     return client
   }
 
+  it('ignores banners, non-RPC JSON and batch lines without killing its server', async () => {
+    const { credential, url } = register()
+    const client = await connect(url, credential.authorization)
+    expect(JSON.stringify(await client.callTool({ name: 'stdout-noise', arguments: {} }))).toContain('noise survived')
+    expect(JSON.stringify(await client.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
+    expect(records().filter(row => row.kind === 'start')).toHaveLength(1)
+  })
+
   it('starts nothing at registration, starts once on first MCP use, and stops descendants at session end', async () => {
     const { credential, url } = register()
     expect(existsSync(marker)).toBe(false)

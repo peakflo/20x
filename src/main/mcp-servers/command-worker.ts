@@ -94,10 +94,10 @@ process.on('message', (input: McpCommandHostMessage) => {
       pending = pending.slice(newline + 1)
       if (!line) continue
       try {
-        const message = JSON.parse(line) as { jsonrpc?: string }
-        if (!message || message.jsonrpc !== '2.0') throw new Error('Invalid MCP message')
+        const message = JSON.parse(line) as { jsonrpc?: string; method?: unknown; id?: unknown; result?: unknown; error?: unknown }
+        if (!message || Array.isArray(message) || message.jsonrpc !== '2.0' || !(typeof message.method === 'string' || ('id' in message && ('result' in message || 'error' in message)))) throw new Error('Invalid MCP message')
         reply({ kind: 'message', key, message })
-      } catch { reply({ kind: 'error', key }); void stopChild(key); return }
+      } catch { tail.append('Ignored non-RPC stdout: ' + line + '\n') }
     }
   })
 })

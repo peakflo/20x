@@ -12,7 +12,13 @@ class PendingMcpCalls {
       if (message.method !== 'tools/call' || message.id === undefined) return () => undefined
     } catch { return () => undefined }
     const calls = this.calls.get(identity.sessionId) ?? new Map<() => void, number>()
-    const done = (): void => { calls.delete(done); if (!calls.size) this.calls.delete(identity.sessionId) }
+    let finished = false
+    const done = (): void => {
+      if (finished) return
+      finished = true
+      calls.delete(done)
+      if (!calls.size && this.calls.get(identity.sessionId) === calls) this.calls.delete(identity.sessionId)
+    }
     calls.set(done, Date.now()); this.calls.set(identity.sessionId, calls)
     return done
   }

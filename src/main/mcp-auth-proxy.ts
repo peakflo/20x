@@ -427,7 +427,11 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       await response.body?.cancel()
       refuse(res, 502, 'mcp_upstream_redirect'); return
     }
-    if (!authorized() || controller.signal.aborted) { await response.body?.cancel(); return }
+    if (!authorized() || controller.signal.aborted) {
+      await response.body?.cancel()
+      if (!controller.signal.aborted) refuse(res, 401, 'invalid_mcp_credential')
+      return
+    }
     if (response.ok) {
       notifiedJwtFailures.delete(id)
       const issued = response.headers.get('mcp-session-id')
