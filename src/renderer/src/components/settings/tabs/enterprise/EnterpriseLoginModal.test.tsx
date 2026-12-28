@@ -52,6 +52,8 @@ function resetStore() {
     recoveryCodes: null,
     recoveryCodesSaved: false,
     mfaSetupCompleted: false,
+    passwordChangeCompleted: false,
+    mfaChallengeCompleted: false,
     authStepSubmitting: false,
     activeLoginModals: 0,
     lastSyncStats: null,
@@ -704,6 +706,1431 @@ describe('EnterpriseLoginModal — new server /verify refusals', () => {
   })
 })
 
+
+describe('EnterpriseLoginModal — screen event coverage fixes', () => {
+  it('shows a retry network error on the 503 pause screen and lets the user retry again', async () => {
+    const onClose = vi.fn()
+    api.login.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.',
+      retryAfterSeconds: 5
+    })
+    api.verifySignIn
+      .mockRejectedValueOnce(new Error('Network request failed'))
+      .mockResolvedValueOnce({
+        userId: 'user-1',
+        email: 'user@peakflo.co',
+        companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }]
+      })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@peakflo.co' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.verifySignIn).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns to the sign-in form when a 503 retry reports the session was lost', async () => {
+    const onClose = vi.fn()
+    api.login.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+    api.verifySignIn.mockRejectedValueOnce(new Error('Not authenticated — please sign in first'))
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@peakflo.co' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('Your sign-in expired. Sign in again.')).toBeInTheDocument()
+    )
+    expect(screen.getByLabelText('Email')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('ignores closing the window while a 503 retry is in flight', async () => {
+    const onClose = vi.fn()
+    const pending = deferred<{ userId: string; email: string; companies: [] }>()
+    api.login.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+    api.verifySignIn.mockReturnValueOnce(pending.promise)
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@peakflo.co' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(api.verifySignIn).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Retrying...' })).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+
+    await act(async () =>
+      pending.resolve({ userId: 'user-1', email: 'user@peakflo.co', companies: [] })
+    )
+  })
+
+  it('shows retry-only after an accepted 2FA code hits a 503, never the code form again', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyMfaCode.mockResolvedValueOnce({ status: 'ok' })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+    expect(screen.queryByLabelText('6-digit code')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Verify' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.verifyMfaCode).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows retry-only after a confirmed password change hits a 503, never the password form again', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'changed',
+      revoked: true
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+    expect(screen.queryByLabelText('Current password')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.changePassword).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows retry-only after an unconfirmed password Continue hits a 503, never the unconfirmed screen again', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change yet.'
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+    expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument()
+    expect(screen.queryByText('We could not confirm the change yet.')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(api.selectTenant).toHaveBeenCalledTimes(1)
+  })
+
+  it('locks setup code entry on MFA_LOCKED and re-enables it after the pause', async () => {
+    setStep({ step: 'mfa_setup', message: 'Set up two-factor authentication.' })
+    api.enrollMfa.mockResolvedValueOnce({
+      status: 'ok',
+      factorId: 'factor-new',
+      qrCode: 'data:image/svg+xml;base64,PHN2Zy8+',
+      secret: 'JBSWY3DPEHPK3PXP',
+      uri: 'otpauth://totp/20x:user?secret=JBSWY3DPEHPK3PXP'
+    })
+    api.verifyMfaEnrollment.mockResolvedValueOnce({
+      status: 'error',
+      code: 'MFA_LOCKED',
+      message: 'Too many attempts.',
+      lockedUntil: new Date(Date.now() + 200).toISOString()
+    })
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    await screen.findByAltText('QR code for your authenticator app')
+    const input = screen.getByLabelText('2. Enter the 6-digit code from the app')
+    fireEvent.change(input, { target: { value: '123456' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+
+    await waitFor(() => expect(screen.getByText(/Too many attempts/)).toBeInTheDocument())
+    expect(input).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Verify and turn on' })).toBeDisabled()
+
+    await waitFor(() => expect(input).not.toBeDisabled(), { timeout: 1000 })
+    expect(screen.queryByText(/Too many attempts/)).not.toBeInTheDocument()
+  })
+
+  it('locks recovery code entry on MFA_LOCKED and re-enables it after the pause', async () => {
+    setStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyRecoveryCode.mockResolvedValueOnce({
+      status: 'error',
+      code: 'MFA_LOCKED',
+      message: 'Too many attempts.',
+      lockedUntil: new Date(Date.now() + 200).toISOString()
+    })
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
+    const input = screen.getByLabelText('Recovery code')
+    fireEvent.change(input, { target: { value: 'abcd-1234' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    await waitFor(() => expect(screen.getByText(/Too many attempts/)).toBeInTheDocument())
+    expect(input).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+
+    await waitFor(() => expect(input).not.toBeDisabled(), { timeout: 1000 })
+    expect(screen.queryByText(/Too many attempts/)).not.toBeInTheDocument()
+  })
+})
+
+describe('EnterpriseLoginModal — remaining screen events (login window)', () => {
+  const enrollment = {
+    status: 'ok' as const,
+    factorId: 'factor-new',
+    qrCode: 'data:image/svg+xml;base64,PHN2Zy8+',
+    secret: 'JBSWY3DPEHPK3PXP',
+    uri: 'otpauth://totp/20x:user?secret=JBSWY3DPEHPK3PXP'
+  }
+
+  it('shows a network error on the code screen and lets the user verify again', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyMfaCode
+      .mockRejectedValueOnce(new Error('Network request failed'))
+      .mockResolvedValueOnce({ status: 'ok' })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    const input = screen.getByLabelText('6-digit code')
+    fireEvent.change(input, { target: { value: '123456' } })
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(screen.getByText('Two-factor authentication')).toBeInTheDocument()
+    expect(input).toHaveValue('')
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: '654321' } })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('validates recovery code input locally, shows server attempts, and keeps the step on a network error', async () => {
+    setStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyRecoveryCode
+      .mockResolvedValueOnce({
+        status: 'error',
+        code: 'INVALID_CODE',
+        message: 'Invalid recovery code.',
+        attemptsRemaining: 1
+      })
+      .mockRejectedValueOnce(new Error('Network request failed'))
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    expect(api.verifyRecoveryCode).not.toHaveBeenCalled()
+
+    const input = screen.getByLabelText('Recovery code')
+    fireEvent.change(input, { target: { value: 'abcd-1234' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(screen.getByText('That recovery code is not valid. 1 attempt left before a 15-minute pause.')).toBeInTheDocument()
+    )
+    expect(screen.getByText('Recovery code')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(screen.getByLabelText('Recovery code')).toBeInTheDocument()
+    expect(api.verifyRecoveryCode).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns to the sign-in form when recovery verification loses the session', async () => {
+    setStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyRecoveryCode.mockResolvedValueOnce({
+      status: 'error',
+      code: null,
+      message: 'Not authenticated — please sign in first'
+    })
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
+    fireEvent.change(screen.getByLabelText('Recovery code'), { target: { value: 'abcd-1234' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(screen.getByText('Your sign-in expired. Sign in again.')).toBeInTheDocument()
+    )
+    expect(screen.getByLabelText('Email')).toBeInTheDocument()
+    expect(screen.queryByText('Two-factor authentication')).not.toBeInTheDocument()
+  })
+
+  it('cancels recovery code entry and signs the fresh sign-in out', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.logout).toHaveBeenCalledTimes(1)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+  })
+
+  it('ignores window close and Escape while recovery verification is in flight', async () => {
+    const onClose = vi.fn()
+    const pending = deferred<{ status: 'error'; code: string; message: string }>()
+    setStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyRecoveryCode.mockReturnValueOnce(pending.promise)
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
+    fireEvent.change(screen.getByLabelText('Recovery code'), { target: { value: 'abcd-1234' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(api.verifyRecoveryCode).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Recovery code')).toBeInTheDocument()
+
+    await act(async () =>
+      pending.resolve({ status: 'error', code: 'INVALID_CODE', message: 'Invalid recovery code.' })
+    )
+    await waitFor(() => expect(screen.getByText('That recovery code is not valid.')).toBeInTheDocument())
+  })
+
+  it('shows a setup start network error, retries, and validates setup code entry', async () => {
+    setStep({ step: 'mfa_setup', message: 'Set up two-factor authentication.' })
+    api.enrollMfa
+      .mockRejectedValueOnce(new Error('Network request failed'))
+      .mockResolvedValueOnce(enrollment)
+    api.verifyMfaEnrollment.mockResolvedValueOnce({
+      status: 'error',
+      code: 'INVALID_CODE',
+      message: 'Invalid code.',
+      attemptsRemaining: 2
+    })
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByAltText('QR code for your authenticator app')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+    expect(screen.getByText('Enter the 6-digit code from your app.')).toBeInTheDocument()
+    expect(api.verifyMfaEnrollment).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('2. Enter the 6-digit code from the app'), {
+      target: { value: '123456' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+    await waitFor(() =>
+      expect(screen.getByText('Invalid code. 2 attempts left before a 15-minute pause.')).toBeInTheDocument()
+    )
+    expect(screen.getByAltText('QR code for your authenticator app')).toBeInTheDocument()
+    expect(screen.getByLabelText('2. Enter the 6-digit code from the app')).toHaveValue('')
+  })
+
+  it('returns to the sign-in form when setup verification loses the session', async () => {
+    setStep({ step: 'mfa_setup', message: 'Set up two-factor authentication.' })
+    api.enrollMfa.mockResolvedValueOnce(enrollment)
+    api.verifyMfaEnrollment.mockResolvedValueOnce({
+      status: 'error',
+      code: null,
+      message: 'Session expired — please sign in again'
+    })
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    await screen.findByAltText('QR code for your authenticator app')
+    fireEvent.change(screen.getByLabelText('2. Enter the 6-digit code from the app'), {
+      target: { value: '123456' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+    await waitFor(() =>
+      expect(screen.getByText('Your sign-in expired. Sign in again.')).toBeInTheDocument()
+    )
+    expect(screen.getByLabelText('Email')).toBeInTheDocument()
+    expect(screen.queryByText('Set up two-factor authentication')).not.toBeInTheDocument()
+  })
+
+  it('cancels setup and signs the fresh sign-in out', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'mfa_setup', message: 'Set up two-factor authentication.' })
+    api.enrollMfa.mockResolvedValueOnce(enrollment)
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    await screen.findByAltText('QR code for your authenticator app')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.logout).toHaveBeenCalledTimes(1)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+  })
+
+  it('ignores window close and Escape while setup start and verification are in flight', async () => {
+    const onClose = vi.fn()
+    const pendingEnroll = deferred<typeof enrollment>()
+    const pendingVerify = deferred<{ status: 'error'; code: string; message: string }>()
+    setStep({ step: 'mfa_setup', message: 'Set up two-factor authentication.' })
+    api.enrollMfa.mockReturnValueOnce(pendingEnroll.promise)
+    api.verifyMfaEnrollment.mockReturnValueOnce(pendingVerify.promise)
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+
+    await act(async () => pendingEnroll.resolve(enrollment))
+    await screen.findByAltText('QR code for your authenticator app')
+    fireEvent.change(screen.getByLabelText('2. Enter the 6-digit code from the app'), {
+      target: { value: '123456' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+    await waitFor(() => expect(api.verifyMfaEnrollment).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(screen.getByAltText('QR code for your authenticator app')).toBeInTheDocument()
+
+    await act(async () =>
+      pendingVerify.resolve({ status: 'error', code: 'INVALID_CODE', message: 'Invalid code.' })
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/That code did not match\./)).toBeInTheDocument()
+    )
+  })
+
+  it('returns to the sign-in form when recovery codes Done loses the session', async () => {
+    setStep({ step: 'mfa_setup', tenantId: 'tenant-1' })
+    useEnterpriseStore.setState({
+      recoveryCodes: ['abcd-1234', 'efgh-5678'],
+      recoveryCodesSaved: true
+    })
+    api.selectTenant.mockRejectedValueOnce(new Error('Not authenticated — please sign in first'))
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() =>
+      expect(screen.getByText('Your sign-in expired. Sign in again.')).toBeInTheDocument()
+    )
+    expect(screen.getByLabelText('Email')).toBeInTheDocument()
+    expect(screen.queryByText('Save your recovery codes')).not.toBeInTheDocument()
+  })
+
+  it('ignores window close and Escape while recovery codes Done is in flight', async () => {
+    const onClose = vi.fn()
+    const pending = deferred<{ status: 'ok'; token: string; tenant: { id: string; name: string } }>()
+    setStep({ step: 'mfa_setup', tenantId: 'tenant-1' })
+    useEnterpriseStore.setState({
+      recoveryCodes: ['abcd-1234', 'efgh-5678'],
+      recoveryCodesSaved: true
+    })
+    api.selectTenant.mockReturnValueOnce(pending.promise)
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(api.selectTenant).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(useEnterpriseStore.getState().authStep?.step).toBe('mfa_setup')
+
+    await act(async () =>
+      pending.resolve({ status: 'ok', token: 'jwt', tenant: { id: 'tenant-1', name: 'Peakflo' } })
+    )
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows server password errors and a network error on the password screen without losing the form', async () => {
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword
+      .mockResolvedValueOnce({
+        status: 'error',
+        code: 'CURRENT_PASSWORD_INVALID',
+        message: 'Current password is incorrect.'
+      })
+      .mockRejectedValueOnce(new Error('Network request failed'))
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'wrong-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('Your current password is not correct.')).toBeInTheDocument()
+    )
+    expect(screen.getByLabelText('Current password')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(screen.getByLabelText('New password')).toHaveValue('CorrectHorseBattery1')
+    expect(screen.getByRole('button', { name: 'Change password' })).toBeInTheDocument()
+  })
+
+  it('returns to the sign-in form when password change loses the session', async () => {
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'error',
+      code: null,
+      message: 'Session expired — please sign in again'
+    })
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('Your sign-in expired. Sign in again.')).toBeInTheDocument()
+    )
+    expect(screen.getByLabelText('Email')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Current password')).not.toBeInTheDocument()
+  })
+
+  it('ignores window close and Escape while password change is in flight', async () => {
+    const onClose = vi.fn()
+    const pending = deferred<{ status: 'error'; code: string; message: string }>()
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockReturnValueOnce(pending.promise)
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() => expect(api.changePassword).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Current password')).toBeInTheDocument()
+
+    await act(async () =>
+      pending.resolve({ status: 'error', code: 'CURRENT_PASSWORD_INVALID', message: 'Current password is incorrect.' })
+    )
+    await waitFor(() =>
+      expect(screen.getByText('Your current password is not correct.')).toBeInTheDocument()
+    )
+  })
+
+  it('cancels password change and signs the fresh sign-in out', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.logout).toHaveBeenCalledTimes(1)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+  })
+
+  it('shows retry-only after an unconfirmed Continue network error and retries the continuation', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change yet.'
+    })
+    api.selectTenant
+      .mockRejectedValueOnce(new Error('Network request failed'))
+      .mockResolvedValueOnce({
+        status: 'ok',
+        token: 'jwt',
+        tenant: { id: 'tenant-1', name: 'Peakflo' }
+      })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.changePassword).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns to the sign-in form when unconfirmed Continue loses the session', async () => {
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change yet.'
+    })
+    api.selectTenant.mockRejectedValueOnce(new Error('Not authenticated — please sign in first'))
+
+    render(<EnterpriseLoginModal open onClose={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(screen.getByText('Your sign-in expired. Sign in again.')).toBeInTheDocument()
+    )
+    expect(screen.getByLabelText('Email')).toBeInTheDocument()
+    expect(screen.queryByText('We could not confirm the change yet.')).not.toBeInTheDocument()
+  })
+
+  it('ignores window close and Escape while unconfirmed Continue is in flight', async () => {
+    const onClose = vi.fn()
+    const pending = deferred<{ status: 'ok'; token: string; tenant: { id: string; name: string } }>()
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change yet.'
+    })
+    api.selectTenant.mockReturnValueOnce(pending.promise)
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(api.selectTenant).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(onClose).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+
+    await act(async () =>
+      pending.resolve({ status: 'ok', token: 'jwt', tenant: { id: 'tenant-1', name: 'Peakflo' } })
+    )
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('cancels the unconfirmed password screen and signs the fresh sign-in out', async () => {
+    const onClose = vi.fn()
+    setStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change yet.'
+    })
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.logout).toHaveBeenCalledTimes(1)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+  })
+})
+
+describe('EnterpriseStepPrompt — remaining screen events (refresh window)', () => {
+  function setRefreshStep(partial: Partial<EnterpriseAuthStepState> & Pick<EnterpriseAuthStepState, 'step'>) {
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      userEmail: 'user@peakflo.co',
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' },
+      stepPromptOpen: true,
+      authStep: {
+        message: '',
+        factors: [],
+        tenantId: 'tenant-1',
+        origin: 'refresh',
+        source: 'refresh',
+        ...partial
+      }
+    })
+  }
+
+  const enrollment = {
+    status: 'ok' as const,
+    factorId: 'factor-new',
+    qrCode: 'data:image/svg+xml;base64,PHN2Zy8+',
+    secret: 'JBSWY3DPEHPK3PXP',
+    uri: 'otpauth://totp/20x:user?secret=JBSWY3DPEHPK3PXP'
+  }
+
+  it('shows code attempts and a network error on the refresh prompt, then closes after a successful retry', async () => {
+    setRefreshStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyMfaCode
+      .mockResolvedValueOnce({
+        status: 'error',
+        code: 'INVALID_CODE',
+        message: 'Invalid code.',
+        attemptsRemaining: 2
+      })
+      .mockRejectedValueOnce(new Error('Network request failed'))
+      .mockResolvedValueOnce({ status: 'ok' })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    render(<EnterpriseStepPrompt />)
+    const input = screen.getByLabelText('6-digit code')
+    fireEvent.change(input, { target: { value: '123456' } })
+    await waitFor(() =>
+      expect(screen.getByText('Invalid code. 2 attempts left before a 15-minute pause.')).toBeInTheDocument()
+    )
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+
+    fireEvent.change(input, { target: { value: '654321' } })
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+
+    fireEvent.change(input, { target: { value: '111111' } })
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.dismissStepPrompt).toHaveBeenCalled()
+  })
+
+  it('locks code entry on the refresh prompt and re-enables it after the pause', async () => {
+    setRefreshStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyMfaCode.mockResolvedValueOnce({
+      status: 'error',
+      code: 'MFA_LOCKED',
+      message: 'Too many attempts.',
+      lockedUntil: new Date(Date.now() + 200).toISOString()
+    })
+
+    render(<EnterpriseStepPrompt />)
+    const input = screen.getByLabelText('6-digit code')
+    fireEvent.change(input, { target: { value: '000000' } })
+    await waitFor(() => expect(screen.getByText(/Too many attempts/)).toBeInTheDocument())
+    expect(input).toBeDisabled()
+    await waitFor(() => expect(input).not.toBeDisabled(), { timeout: 1000 })
+    expect(screen.queryByText(/Too many attempts/)).not.toBeInTheDocument()
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+
+  it('closes the refresh prompt and signs out when code verification loses the session', async () => {
+    setRefreshStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyMfaCode.mockResolvedValueOnce({
+      status: 'error',
+      code: null,
+      message: 'Session expired — please sign in again'
+    })
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(screen.queryByText('Two-factor authentication')).not.toBeInTheDocument()
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+    expect(useEnterpriseStore.getState().error).toBe('Your sign-in expired. Sign in again.')
+  })
+
+  it('shows retry-only after an accepted code hits a 503 on the refresh prompt', async () => {
+    setRefreshStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyMfaCode.mockResolvedValueOnce({ status: 'ok' })
+    api.selectTenant
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        message: 'Sign-in checks are temporarily unavailable. Try again.'
+      })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        token: 'jwt',
+        tenant: { id: 'tenant-1', name: 'Peakflo' }
+      })
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+    expect(screen.queryByLabelText('6-digit code')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.verifyMfaCode).toHaveBeenCalledTimes(1)
+  })
+
+  it('validates recovery code input, shows attempts, network errors, and lockout on the refresh prompt', async () => {
+    setRefreshStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyRecoveryCode
+      .mockResolvedValueOnce({
+        status: 'error',
+        code: 'INVALID_CODE',
+        message: 'Invalid recovery code.',
+        attemptsRemaining: 1
+      })
+      .mockRejectedValueOnce(new Error('Network request failed'))
+      .mockResolvedValueOnce({
+        status: 'error',
+        code: 'MFA_LOCKED',
+        message: 'Too many attempts.',
+        lockedUntil: new Date(Date.now() + 200).toISOString()
+      })
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    expect(api.verifyRecoveryCode).not.toHaveBeenCalled()
+
+    const input = screen.getByLabelText('Recovery code')
+    fireEvent.change(input, { target: { value: 'abcd-1234' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(screen.getByText('That recovery code is not valid. 1 attempt left before a 15-minute pause.')).toBeInTheDocument()
+    )
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(screen.getByLabelText('Recovery code')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(screen.getByText(/Too many attempts/)).toBeInTheDocument())
+    expect(input).toBeDisabled()
+    await waitFor(() => expect(input).not.toBeDisabled(), { timeout: 1000 })
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+
+  it('closes the refresh prompt and signs out when recovery verification loses the session', async () => {
+    setRefreshStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyRecoveryCode.mockResolvedValueOnce({
+      status: 'error',
+      code: null,
+      message: 'Not authenticated — please sign in first'
+    })
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
+    fireEvent.change(screen.getByLabelText('Recovery code'), { target: { value: 'abcd-1234' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+    expect(screen.queryByText('Two-factor authentication')).not.toBeInTheDocument()
+  })
+
+  it('cancels recovery code entry on the refresh prompt without signing out', async () => {
+    setRefreshStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+
+  it('closes the code prompt with Escape without signing out', async () => {
+    setRefreshStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    render(<EnterpriseStepPrompt />)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+
+  it('ignores window X and Escape while recovery verification is in flight on the refresh prompt', async () => {
+    const pending = deferred<{ status: 'error'; code: string; message: string }>()
+    setRefreshStep({ step: 'mfa_code', factors: [{ id: 'factor-1', friendlyName: null }] })
+    api.verifyRecoveryCode.mockReturnValueOnce(pending.promise)
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
+    fireEvent.change(screen.getByLabelText('Recovery code'), { target: { value: 'abcd-1234' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(api.verifyRecoveryCode).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.dismissStepPrompt).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+
+    await act(async () =>
+      pending.resolve({ status: 'error', code: 'INVALID_CODE', message: 'Invalid recovery code.' })
+    )
+    await waitFor(() => expect(screen.getByText('That recovery code is not valid.')).toBeInTheDocument())
+  })
+
+  it('shows a setup start network error, retries, and validates setup code entry on the refresh prompt', async () => {
+    setRefreshStep({ step: 'mfa_setup', message: 'Set up two-factor authentication.' })
+    api.enrollMfa
+      .mockRejectedValueOnce(new Error('Network request failed'))
+      .mockResolvedValueOnce(enrollment)
+    api.verifyMfaEnrollment.mockResolvedValueOnce({
+      status: 'error',
+      code: 'INVALID_CODE',
+      message: 'Invalid code.',
+      attemptsRemaining: 2
+    })
+
+    render(<EnterpriseStepPrompt />)
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByAltText('QR code for your authenticator app')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+    expect(screen.getByText('Enter the 6-digit code from your app.')).toBeInTheDocument()
+    expect(api.verifyMfaEnrollment).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('2. Enter the 6-digit code from the app'), {
+      target: { value: '123456' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+    await waitFor(() =>
+      expect(screen.getByText('Invalid code. 2 attempts left before a 15-minute pause.')).toBeInTheDocument()
+    )
+    expect(screen.getByAltText('QR code for your authenticator app')).toBeInTheDocument()
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+
+  it('closes the refresh prompt and signs out when setup verification loses the session', async () => {
+    setRefreshStep({ step: 'mfa_setup', message: 'Set up two-factor authentication.' })
+    api.enrollMfa.mockResolvedValueOnce(enrollment)
+    api.verifyMfaEnrollment.mockResolvedValueOnce({
+      status: 'error',
+      code: null,
+      message: 'Session expired — please sign in again'
+    })
+
+    render(<EnterpriseStepPrompt />)
+    await screen.findByAltText('QR code for your authenticator app')
+    fireEvent.change(screen.getByLabelText('2. Enter the 6-digit code from the app'), {
+      target: { value: '123456' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(screen.queryByText('Set up two-factor authentication')).not.toBeInTheDocument()
+  })
+
+  it('cancels setup on the refresh prompt without signing out', async () => {
+    setRefreshStep({ step: 'mfa_setup', message: 'Set up two-factor authentication.' })
+    api.enrollMfa.mockResolvedValueOnce(enrollment)
+    render(<EnterpriseStepPrompt />)
+    await screen.findByAltText('QR code for your authenticator app')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+
+  it('ignores window X and Escape while setup start and verification are in flight on the refresh prompt', async () => {
+    const pendingEnroll = deferred<typeof enrollment>()
+    const pendingVerify = deferred<{ status: 'error'; code: string; message: string }>()
+    setRefreshStep({ step: 'mfa_setup', message: 'Set up two-factor authentication.' })
+    api.enrollMfa.mockReturnValueOnce(pendingEnroll.promise)
+    api.verifyMfaEnrollment.mockReturnValueOnce(pendingVerify.promise)
+
+    render(<EnterpriseStepPrompt />)
+    await waitFor(() => expect(api.enrollMfa).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(api.dismissStepPrompt).not.toHaveBeenCalled()
+
+    await act(async () => pendingEnroll.resolve(enrollment))
+    await screen.findByAltText('QR code for your authenticator app')
+    fireEvent.change(screen.getByLabelText('2. Enter the 6-digit code from the app'), {
+      target: { value: '123456' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+    await waitFor(() => expect(api.verifyMfaEnrollment).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(api.dismissStepPrompt).not.toHaveBeenCalled()
+    expect(screen.getByAltText('QR code for your authenticator app')).toBeInTheDocument()
+
+    await act(async () =>
+      pendingVerify.resolve({ status: 'error', code: 'INVALID_CODE', message: 'Invalid code.' })
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/That code did not match\./)).toBeInTheDocument()
+    )
+  })
+
+  it('shows retry-only after recovery codes Done hits a 503 on the refresh prompt, then closes on retry', async () => {
+    setRefreshStep({ step: 'mfa_setup', tenantId: 'tenant-1' })
+    useEnterpriseStore.setState({
+      recoveryCodes: ['abcd-1234', 'efgh-5678'],
+      recoveryCodesSaved: true
+    })
+    api.selectTenant
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        message: 'Sign-in checks are temporarily unavailable. Try again.'
+      })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        token: 'jwt',
+        tenant: { id: 'tenant-1', name: 'Peakflo' }
+      })
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+    expect(screen.queryByText('Save your recovery codes')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.selectTenant).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the refresh prompt and signs out when recovery codes Done loses the session', async () => {
+    setRefreshStep({ step: 'mfa_setup', tenantId: 'tenant-1' })
+    useEnterpriseStore.setState({
+      recoveryCodes: ['abcd-1234', 'efgh-5678'],
+      recoveryCodesSaved: true
+    })
+    api.selectTenant.mockRejectedValueOnce(new Error('Not authenticated — please sign in first'))
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().error).toBe('Your sign-in expired. Sign in again.')
+  })
+
+  it('ignores window X and Escape while recovery codes Done is in flight on the refresh prompt', async () => {
+    const pending = deferred<{ status: 'ok'; token: string; tenant: { id: string; name: string } }>()
+    setRefreshStep({ step: 'mfa_setup', tenantId: 'tenant-1' })
+    useEnterpriseStore.setState({
+      recoveryCodes: ['abcd-1234', 'efgh-5678'],
+      recoveryCodesSaved: true
+    })
+    api.selectTenant.mockReturnValueOnce(pending.promise)
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(api.selectTenant).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.dismissStepPrompt).not.toHaveBeenCalled()
+    expect(api.logout).not.toHaveBeenCalled()
+
+    await act(async () =>
+      pending.resolve({ status: 'ok', token: 'jwt', tenant: { id: 'tenant-1', name: 'Peakflo' } })
+    )
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+
+  it('confirms before leaving unsaved recovery codes from the refresh prompt Cancel button', async () => {
+    setRefreshStep({ step: 'mfa_setup', tenantId: 'tenant-1' })
+    useEnterpriseStore.setState({
+      recoveryCodes: ['abcd-1234', 'efgh-5678'],
+      recoveryCodesSaved: false
+    })
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText('Leave without saving your recovery codes?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Leave anyway' }))
+    await waitFor(() => expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.logout).not.toHaveBeenCalled()
+    expect(useEnterpriseStore.getState().recoveryCodes).toBeNull()
+  })
+
+  it('closes saved recovery codes from the refresh prompt without asking', async () => {
+    setRefreshStep({ step: 'mfa_setup', tenantId: 'tenant-1' })
+    useEnterpriseStore.setState({
+      recoveryCodes: ['abcd-1234', 'efgh-5678'],
+      recoveryCodesSaved: true
+    })
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(screen.queryByText('Leave without saving your recovery codes?')).not.toBeInTheDocument()
+    expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+
+  it('shows server password errors and a network error on the refresh prompt without losing the session', async () => {
+    setRefreshStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword
+      .mockResolvedValueOnce({
+        status: 'error',
+        code: 'CURRENT_PASSWORD_INVALID',
+        message: 'Current password is incorrect.'
+      })
+      .mockRejectedValueOnce(new Error('Network request failed'))
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'wrong-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('Your current password is not correct.')).toBeInTheDocument()
+    )
+    expect(screen.getByLabelText('Current password')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(screen.getByLabelText('New password')).toHaveValue('CorrectHorseBattery1')
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+
+  it('closes the refresh prompt and signs out when password change loses the session', async () => {
+    setRefreshStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'error',
+      code: null,
+      message: 'Session expired — please sign in again'
+    })
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(screen.queryByLabelText('Current password')).not.toBeInTheDocument()
+  })
+
+  it('cancels password change on the refresh prompt without signing out', async () => {
+    setRefreshStep({ step: 'password_change', message: 'Your password has expired.' })
+    render(<EnterpriseStepPrompt />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+
+  it('ignores window X and Escape while password change is in flight on the refresh prompt', async () => {
+    const pending = deferred<{ status: 'error'; code: string; message: string }>()
+    setRefreshStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockReturnValueOnce(pending.promise)
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() => expect(api.changePassword).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.dismissStepPrompt).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Current password')).toBeInTheDocument()
+
+    await act(async () =>
+      pending.resolve({ status: 'error', code: 'CURRENT_PASSWORD_INVALID', message: 'Current password is incorrect.' })
+    )
+    await waitFor(() =>
+      expect(screen.getByText('Your current password is not correct.')).toBeInTheDocument()
+    )
+  })
+
+  it('shows retry-only after an unconfirmed Continue hits a 503 on the refresh prompt, then closes on retry', async () => {
+    setRefreshStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change yet.'
+    })
+    api.selectTenant
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        message: 'Sign-in checks are temporarily unavailable. Try again.'
+      })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        token: 'jwt',
+        tenant: { id: 'tenant-1', name: 'Peakflo' }
+      })
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+    expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument()
+    expect(screen.queryByText('We could not confirm the change yet.')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.changePassword).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the refresh prompt and signs out when unconfirmed Continue loses the session', async () => {
+    setRefreshStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change yet.'
+    })
+    api.selectTenant.mockRejectedValueOnce(new Error('Not authenticated — please sign in first'))
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+  })
+
+  it('ignores window X and Escape while unconfirmed Continue is in flight on the refresh prompt', async () => {
+    const pending = deferred<{ status: 'ok'; token: string; tenant: { id: string; name: string } }>()
+    setRefreshStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change yet.'
+    })
+    api.selectTenant.mockReturnValueOnce(pending.promise)
+
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(api.selectTenant).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
+    expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.dismissStepPrompt).not.toHaveBeenCalled()
+    expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+
+    await act(async () =>
+      pending.resolve({ status: 'ok', token: 'jwt', tenant: { id: 'tenant-1', name: 'Peakflo' } })
+    )
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+
+  it('cancels the unconfirmed password screen on the refresh prompt without signing out', async () => {
+    setRefreshStep({ step: 'password_change', message: 'Your password has expired.' })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'unconfirmed',
+      message: 'We could not confirm the change yet.'
+    })
+    render(<EnterpriseStepPrompt />)
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'CorrectHorseBattery1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() =>
+      expect(screen.getByText('We could not confirm the change yet.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(api.dismissStepPrompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(useEnterpriseStore.getState().stepPromptOpen).toBe(false))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+})
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (reason?: unknown) => void
@@ -727,6 +2154,7 @@ describe('EnterpriseLoginModal — leave guards while a step is busy', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
 
     expect(screen.getByText('Two-factor authentication')).toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
@@ -765,6 +2193,7 @@ describe('EnterpriseLoginModal — leave guards while a step is busy', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => {})
 
     expect(screen.getByText('Two-factor authentication')).toBeInTheDocument()
     expect(useEnterpriseStore.getState().stepPromptOpen).toBe(true)

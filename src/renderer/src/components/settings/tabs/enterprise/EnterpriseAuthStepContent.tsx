@@ -49,6 +49,8 @@ export function EnterpriseAuthStepContent({
   const setAuthStepSubmitting = useEnterpriseStore((s) => s.setAuthStepSubmitting)
   const userEmail = useEnterpriseStore((s) => s.userEmail)
   const mfaSetupCompleted = useEnterpriseStore((s) => s.mfaSetupCompleted)
+  const passwordChangeCompleted = useEnterpriseStore((s) => s.passwordChangeCompleted)
+  const mfaChallengeCompleted = useEnterpriseStore((s) => s.mfaChallengeCompleted)
 
   const retry = async () => {
     setAuthStepSubmitting(true)
@@ -78,7 +80,7 @@ export function EnterpriseAuthStepContent({
         </div>
       )}
 
-      {stepState.step === 'mfa_code' && (
+      {stepState.step === 'mfa_code' && !mfaChallengeCompleted && (
         <EnterpriseMfaChallenge
           email={userEmail}
           factors={stepState.factors}
@@ -98,7 +100,7 @@ export function EnterpriseAuthStepContent({
         />
       )}
 
-      {stepState.step === 'password_change' && (
+      {stepState.step === 'password_change' && !passwordChangeCompleted && (
         <EnterprisePasswordChange email={userEmail} onFinished={onFinished} onCancel={onCancel} />
       )}
     </div>

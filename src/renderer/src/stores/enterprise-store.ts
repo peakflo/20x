@@ -84,6 +84,10 @@ interface EnterpriseState {
   recoveryCodesSaved: boolean
   /** True once the recovery-codes screen finished enrollment; never show QR again. */
   mfaSetupCompleted: boolean
+  /** True once the password step finished; never show the password form again. */
+  passwordChangeCompleted: boolean
+  /** True once the MFA code/recovery challenge finished; never show it again. */
+  mfaChallengeCompleted: boolean
   /** True while a security-step request is in flight; blocks window dismissal. */
   authStepSubmitting: boolean
 
@@ -173,6 +177,8 @@ const STEP_RESET = {
   recoveryCodes: null,
   recoveryCodesSaved: false,
   mfaSetupCompleted: false,
+  passwordChangeCompleted: false,
+  mfaChallengeCompleted: false,
   authStepSubmitting: false
 } as const
 
@@ -257,6 +263,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
           recoveryCodes: null,
           recoveryCodesSaved: false,
   mfaSetupCompleted: false,
+  passwordChangeCompleted: false,
+  mfaChallengeCompleted: false,
           authStepSubmitting: false
         })
         return
@@ -275,6 +283,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
         recoveryCodes: null,
         recoveryCodesSaved: false,
   mfaSetupCompleted: false,
+  passwordChangeCompleted: false,
+  mfaChallengeCompleted: false,
         authStepSubmitting: false
       })
       return
@@ -294,6 +304,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
       recoveryCodes: null,
       recoveryCodesSaved: false,
   mfaSetupCompleted: false,
+  passwordChangeCompleted: false,
+  mfaChallengeCompleted: false,
       authStepSubmitting: false
     })
 
@@ -319,6 +331,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   recoveryCodes: null,
   recoveryCodesSaved: false,
   mfaSetupCompleted: false,
+  passwordChangeCompleted: false,
+  mfaChallengeCompleted: false,
   authStepSubmitting: false,
   activeLoginModals: 0,
   lastSyncStats: null,
@@ -356,10 +370,12 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
       const result = await enterpriseApi.verifySignIn()
       await applySignInOutcome(result, get().userEmail)
     } catch (err) {
-      set({
-        isLoading: false,
-        error: err instanceof Error ? err.message : 'Sign in failed'
-      })
+      const message = err instanceof Error ? err.message : 'Sign in failed'
+      if (isSessionLostMessage(message)) {
+        set(sessionLostState())
+      } else {
+        set({ isLoading: false, error: message })
+      }
     }
   },
 
@@ -375,6 +391,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
           recoveryCodes: null,
           recoveryCodesSaved: false,
   mfaSetupCompleted: false,
+  passwordChangeCompleted: false,
+  mfaChallengeCompleted: false,
           authStepSubmitting: false
         })
         return
@@ -426,6 +444,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
             recoveryCodes: null,
             recoveryCodesSaved: false,
             mfaSetupCompleted: false,
+            passwordChangeCompleted: false,
+            mfaChallengeCompleted: false,
             authStepSubmitting: false
           })
           return
@@ -519,6 +539,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
     const result = await enterpriseApi.verifyMfaCode(code, factorId)
     if (result.status === 'ok') {
       await get().continueAfterStep()
+      if (get().authStep?.step === 'mfa_code') {
+        set({ mfaChallengeCompleted: true })
+      }
     } else if (isSessionLostMessage(result.message)) {
       set(sessionLostState())
     }
@@ -542,7 +565,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
           },
           recoveryCodes: null,
           recoveryCodesSaved: false,
-          mfaSetupCompleted: false
+          mfaSetupCompleted: false,
+          passwordChangeCompleted: false,
+          mfaChallengeCompleted: false
         })
       }
     } else if (isSessionLostMessage(result.message)) {
@@ -562,7 +587,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   verifyMfaEnrollment: async (factorId: string, code: string) => {
     const result = await enterpriseApi.verifyMfaEnrollment(factorId, code)
     if (result.status === 'ok') {
-      set({ recoveryCodes: result.recoveryCodes, recoveryCodesSaved: false, mfaSetupCompleted: false })
+      set({ recoveryCodes: result.recoveryCodes, recoveryCodesSaved: false, mfaSetupCompleted: false, passwordChangeCompleted: false, mfaChallengeCompleted: false })
     } else if (isSessionLostMessage(result.message)) {
       set(sessionLostState())
     }
@@ -570,7 +595,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   },
 
   completeMfaSetup: async () => {
-    set({ recoveryCodes: null, recoveryCodesSaved: false, mfaSetupCompleted: true })
+    set({ recoveryCodes: null, recoveryCodesSaved: false, mfaSetupCompleted: true, passwordChangeCompleted: false, mfaChallengeCompleted: false })
     await get().continueAfterStep()
   },
 
@@ -578,6 +603,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
     const result = await enterpriseApi.changePassword(currentPassword, newPassword)
     if (result.status === 'ok' && result.passwordStatus === 'changed') {
       await get().continueAfterStep()
+      if (get().authStep?.step === 'password_change') {
+        set({ passwordChangeCompleted: true })
+      }
     } else if (result.status === 'error' && isSessionLostMessage(result.message)) {
       set(sessionLostState())
     }
@@ -586,6 +614,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
 
   completePasswordChange: async () => {
     await get().continueAfterStep()
+    if (get().authStep?.step === 'password_change') {
+      set({ passwordChangeCompleted: true })
+    }
   },
 
   continueAfterStep: async () => {
@@ -616,7 +647,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
             error: null,
             recoveryCodes: null,
             recoveryCodesSaved: false,
-  mfaSetupCompleted: false,
+            mfaSetupCompleted: false,
+            passwordChangeCompleted: false,
+            mfaChallengeCompleted: false,
             authStepSubmitting: false,
             authUnavailable: null,
             authStep: authStepFromRefusal(
@@ -804,7 +837,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
       stepPromptOpen: true,
       recoveryCodes: null,
       recoveryCodesSaved: false,
-  mfaSetupCompleted: false,
+      mfaSetupCompleted: false,
+      passwordChangeCompleted: false,
+      mfaChallengeCompleted: false,
       authStepSubmitting: false,
       error: null
     })

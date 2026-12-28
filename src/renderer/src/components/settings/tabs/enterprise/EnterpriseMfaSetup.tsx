@@ -11,6 +11,8 @@ import {
   RECOVERY_CODE_ACCEPTED,
   RECOVERY_SIGN_IN_EMAILED,
   isCompleteMfaCode,
+  isMfaLocked,
+  lockedMessage,
   mfaErrorMessage,
   normaliseMfaCode
 } from './enterprise-auth-messages'
@@ -45,8 +47,32 @@ export function EnterpriseMfaSetup({
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [starting, setStarting] = useState(false)
+  const [lockoutExpiresAt, setLockoutExpiresAt] = useState<number | null>(null)
   const [copied, setCopied] = useState(false)
   const started = useRef(false)
+  const locked = lockoutExpiresAt !== null ? Date.now() < lockoutExpiresAt : false
+
+  const startLockout = (lockedUntil?: string) => {
+    const parsed = lockedUntil ? Date.parse(lockedUntil) : NaN
+    const expiresAt = Number.isNaN(parsed) ? Date.now() + 15 * 60 * 1000 : parsed
+    setLockoutExpiresAt(expiresAt)
+    setError(lockedMessage(lockedUntil))
+  }
+
+  useEffect(() => {
+    if (lockoutExpiresAt === null) return
+    const clearLockout = () => {
+      setLockoutExpiresAt(null)
+      setError((current) => (current?.includes('Too many attempts') ? null : current))
+    }
+    const delay = lockoutExpiresAt - Date.now()
+    if (delay <= 0) {
+      clearLockout()
+      return
+    }
+    const timer = setTimeout(clearLockout, delay)
+    return () => clearTimeout(timer)
+  }, [lockoutExpiresAt])
 
   const start = async () => {
     if (starting) return
@@ -80,7 +106,7 @@ export function EnterpriseMfaSetup({
 
   const verify = async (event: FormEvent) => {
     event.preventDefault()
-    if (!enrollment) return
+    if (!enrollment || locked || submitting) return
     if (!isCompleteMfaCode(code)) {
       setError('Enter the 6-digit code from your app.')
       return
@@ -91,6 +117,11 @@ export function EnterpriseMfaSetup({
     try {
       const result = await verifyMfaEnrollment(enrollment.factorId, code)
       if (result.status === 'error') {
+        if (isMfaLocked(result)) {
+          startLockout(result.lockedUntil)
+          setCode('')
+          return
+        }
         setError(
           result.code === 'INVALID_CODE' && result.attemptsRemaining == null
             ? 'That code did not match. Enter the newest code and check that your phone time is set automatically.'
@@ -207,7 +238,7 @@ export function EnterpriseMfaSetup({
               maxLength={7}
               className="font-mono tracking-[0.4em]"
               value={code}
-              disabled={submitting}
+              disabled={submitting || locked}
               onChange={(e) => {
                 setCode(normaliseMfaCode(e.target.value))
                 setError(null)
@@ -218,7 +249,7 @@ export function EnterpriseMfaSetup({
               <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={submitting}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submitting}>
+              <Button type="submit" disabled={submitting || locked}>
                 {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Verify and turn on
               </Button>

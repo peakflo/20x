@@ -124,6 +124,7 @@ export function EnterpriseMfaChallenge({
 
   const handleRecoverySubmit = async (event: FormEvent) => {
     event.preventDefault()
+    if (locked || submitting) return
     const value = normaliseRecoveryCode(recoveryCode)
     if (!value) {
       setError({ status: 'error', code: null, message: 'Enter one of your recovery codes.' })
@@ -169,7 +170,7 @@ export function EnterpriseMfaChallenge({
               autoFocus
               value={recoveryCode}
               placeholder="xxxx-xxxx"
-              disabled={submitting}
+              disabled={locked || submitting}
               onChange={(e) => {
                 setRecoveryCode(e.target.value)
                 setError(null)
@@ -189,7 +190,7 @@ export function EnterpriseMfaChallenge({
             <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={submitting}>
               Cancel
             </Button>
-            <Button type="submit" disabled={submitting || !recoveryCode.trim()}>
+            <Button type="submit" disabled={submitting || locked || !recoveryCode.trim()}>
               {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Continue
             </Button>

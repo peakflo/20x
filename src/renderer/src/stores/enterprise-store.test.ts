@@ -42,6 +42,8 @@ function resetEnterpriseStore() {
     recoveryCodes: null,
     recoveryCodesSaved: false,
     mfaSetupCompleted: false,
+    passwordChangeCompleted: false,
+    mfaChallengeCompleted: false,
     authStepSubmitting: false,
     lastSyncStats: null,
     lastSyncMs: null

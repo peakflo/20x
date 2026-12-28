@@ -160,8 +160,13 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
   }, [requestLeave, performStepCancel])
 
   const handleRetrySignIn = useCallback(async () => {
-    await retrySignInVerification()
-    closeIfSignedIn()
+    useEnterpriseStore.getState().setAuthStepSubmitting(true)
+    try {
+      await retrySignInVerification()
+      closeIfSignedIn()
+    } finally {
+      useEnterpriseStore.getState().setAuthStepSubmitting(false)
+    }
   }, [retrySignInVerification, closeIfSignedIn])
 
   const handleClose = useCallback(() => {
@@ -213,6 +218,9 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
             // ── Temporary 503 pause: retry without asking for password ──
             <div className="flex flex-col gap-4">
               <EnterpriseAuthAlert tone="error">{authUnavailable.message}</EnterpriseAuthAlert>
+              {error && error !== authUnavailable.message && (
+                <EnterpriseAuthAlert tone="error">{error}</EnterpriseAuthAlert>
+              )}
               {authUnavailable.retryAfterSeconds !== undefined && (
                 <p className="text-xs text-muted-foreground">
                   The server suggests retrying after {authUnavailable.retryAfterSeconds} seconds.
