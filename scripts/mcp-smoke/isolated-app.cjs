@@ -41,7 +41,7 @@ const originalFetch = global.fetch
 global.fetch = function (input, init) {
   const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
   checkLocal(url.hostname, url.port || (url.protocol === 'https:' ? 443 : 80))
-  return originalFetch(input, init)
+  return originalFetch(input, init).catch(error => { console.log('SMOKE_FETCH_ERROR', error.name, error.cause?.code); throw error })
 }
 app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest((details, done) => {
   try { const url = new URL(details.url); if (/^https?:$|^wss?:$/.test(url.protocol)) checkLocal(url.hostname, url.port || 80); done({}) }

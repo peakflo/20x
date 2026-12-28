@@ -102,7 +102,7 @@ async function main() {
     if (!res.headersSent) res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
     }
-    void work().catch(error => { fakeServerError = error; if (!res.destroyed) { if (!res.headersSent) res.writeHead(500); res.end('synthetic test server failed') } })
+    void work().catch(error => { fakeServerError = error; console.log('SMOKE_FAKE_ERROR', req.url, error.name, error.message, oauthCalls.filter(call => !call.finishedAt).map(call => ({ transport: call.transport, elapsedMs: Date.now() - call.startedAt }))); if (!res.destroyed) { if (!res.headersSent) res.writeHead(500); res.end('synthetic test server failed') } })
   })
   oauthServer.listen(0, '127.0.0.1')
   await once(oauthServer, 'listening')
@@ -223,8 +223,10 @@ async function main() {
     const instruction = mode === 'codex'
       ? 'Use built-in spawn_agent to create one sub-agent. Tell it to call synthetic-command wait with message=synthetic-long-relay. In parallel, you call synthetic-oauth wait with message=synthetic-long-gateway and synthetic-bridge wait with message=synthetic-long-bridge. Each call intentionally takes 315 seconds. Wait for the sub-agent and all tool results. Also run one shell check that prints only empty or present for TWENTYX_MCP_SESSION_AUTHORIZATION; never print its value. Do not stop early.'
       : 'In parallel, call synthetic-command wait with message=synthetic-long-relay, synthetic-oauth wait with message=synthetic-long-gateway, and synthetic-bridge wait with message=synthetic-long-bridge. Each call intentionally takes 315 seconds. Wait for all three results. Do not stop early.'
+    const target = process.env.TWENTYX_MCP_SMOKE_LONG_TARGET
+    const selectedInstruction = target ? `Call only ${target === 'bridge' ? 'synthetic-bridge' : 'synthetic-oauth'} wait with message=synthetic-long-${target === 'bridge' ? 'bridge' : 'gateway'}. It takes 315 seconds. Wait for the result, then stop.` : instruction
     console.log('SMOKE_LONG_START', mode)
-    await app.evaluate((_, { sessionId, taskId, agentId, instruction }) => global.__mcpSmoke.call('agentSession:send', sessionId, instruction, taskId, agentId), { sessionId, taskId, agentId, instruction })
+    await app.evaluate((_, { sessionId, taskId, agentId, instruction }) => global.__mcpSmoke.call('agentSession:send', sessionId, instruction, taskId, agentId), { sessionId, taskId, agentId, instruction: selectedInstruction })
     const deadline = Date.now() + 1800000
     let complete = false
     while (Date.now() < deadline) {
@@ -235,6 +237,7 @@ async function main() {
       const snapshot = await app.evaluate((_, taskId) => global.__mcpSmoke.transcript(taskId), taskId)
       assert(!snapshot.parts.some(part => /Session auto-aborted: no activity/.test(part.content ?? '')), 'The host watchdog aborted the default long-call test')
       assert(!rows.some(row => row.method === 'notifications/cancelled' && waits.some(wait => wait.pid === row.pid && wait.id === row.requestId)), 'The relay long call was cancelled')
+      if (target && oauthCalls.some(call => call.message === `synthetic-long-${target === 'bridge' ? 'bridge' : 'gateway'}` && call.finishedAt - call.startedAt >= 315000)) { complete = true; break }
       if (oauthCalls.filter(call => call.message.startsWith('synthetic-long-') && call.finishedAt - call.startedAt >= 315000).length >= 2 && rows.some(row => row.kind === 'wait-completed' && row.message === 'synthetic-long-relay')) { complete = true; break }
       await sleep(2000)
     }
@@ -244,12 +247,12 @@ async function main() {
     const resultDeadline = Date.now() + 120000
     while (Date.now() < resultDeadline) {
       final = await app.evaluate((_, taskId) => global.__mcpSmoke.transcript(taskId), taskId)
-      const completed = ['synthetic-long-gateway', 'synthetic-long-bridge', 'synthetic-long-relay'].every(marker => final.parts.some(part => ['success', 'completed'].includes(part.tool?.status) && JSON.stringify(part.tool?.output).includes(marker)))
+      const completed = (target ? [`synthetic-long-${target === 'bridge' ? 'bridge' : 'gateway'}`] : ['synthetic-long-gateway', 'synthetic-long-bridge', 'synthetic-long-relay']).every(marker => final.parts.some(part => ['success', 'completed'].includes(part.tool?.status) && JSON.stringify(part.tool?.output).includes(marker)))
       const shellChecked = mode !== 'codex' || final.parts.some(part => /bash|shell|exec|command/i.test(part.tool?.name ?? '') && JSON.stringify(part.tool?.input).includes('TWENTYX_MCP_SESSION_AUTHORIZATION') && shellOutput(part.tool?.output).trim() === 'empty')
       if (completed && shellChecked) break
       await sleep(1000)
     }
-    assert(['synthetic-long-gateway', 'synthetic-long-bridge', 'synthetic-long-relay'].every(marker => final.parts.some(part => ['success', 'completed'].includes(part.tool?.status) && JSON.stringify(part.tool?.output).includes(marker))), 'The harness did not receive all long-call results')
+    assert((target ? [`synthetic-long-${target === 'bridge' ? 'bridge' : 'gateway'}`] : ['synthetic-long-gateway', 'synthetic-long-bridge', 'synthetic-long-relay']).every(marker => final.parts.some(part => ['success', 'completed'].includes(part.tool?.status) && JSON.stringify(part.tool?.output).includes(marker))), 'The harness did not receive all long-call results')
     if (mode === 'codex') {
       assert(final.parts.some(part => /spawn|collab.*agent|subAgentActivity/i.test(part.tool?.name ?? '')), 'No real Codex sub-agent tool was observed')
       assert(!final.parts.some(part => shellOutput(part.tool?.output).trim() === 'present' && /bash|shell|exec|command/i.test(part.tool?.name ?? '')), 'Codex shell received the transport credential')
