@@ -957,6 +957,9 @@ if (!app.commandLine.hasSwitch('force-gpu-mem-available-mb')) {
 installProcessStreamErrorHandlers()
 
 app.whenReady().then(async () => {
+  // OAuth and static-header MCP servers need the gateway even without enterprise sign-in.
+  await startMcpAuthProxy()
+
   stopSwapWatchdog = startMacosSwapWatchdog()
   // Opt-in event-loop/DB timing (TWENTYX_PERF=1); no-op otherwise.
   startMainThreadPerf()
@@ -1178,7 +1181,7 @@ app.whenReady().then(async () => {
           const proxyPort = await startMcpAuthProxy(enterpriseAuth)
           console.log(`[Main] MCP auth proxy started on port ${proxyPort}`)
         } catch (proxyErr) {
-          console.warn('[Main] MCP auth proxy failed to start (MCP JWT will use static headers):', proxyErr)
+          console.warn('[Main] MCP credential gateway is unavailable:', proxyErr)
         }
 
         syncManager.setEnterpriseConnection(apiClient, enterpriseSyncMgr, session.userId, enterpriseStateSyncInstance)

@@ -70,6 +70,7 @@ export class McpOAuthProvider implements OAuthProvider {
 
     const response = await fetch(config.token_endpoint as string, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(body)
     })
@@ -104,13 +105,15 @@ export class McpOAuthProvider implements OAuthProvider {
 
     const response = await fetch(tokenEndpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(body)
     })
 
     if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`MCP OAuth token refresh failed: ${response.status} ${errorText}`)
+      const data = await response.json().catch(() => ({})) as { error?: string }
+      const code = data.error === 'invalid_grant' ? 'invalid_grant' : String(response.status)
+      throw new Error(`MCP OAuth token refresh failed: ${code}`)
     }
 
     return await response.json()

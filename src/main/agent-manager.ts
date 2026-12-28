@@ -1641,45 +1641,43 @@ export class AgentManager extends EventEmitter {
           env: { ...mcpServer.environment }
         }
       } else if (mcpServer.type === 'remote') {
-        // Inject OAuth Bearer token if the server has one
-        let finalHeaders = { ...mcpServer.headers }
-        if (this.oauthManager && mcpServer.oauth_metadata && 'resource_url' in mcpServer.oauth_metadata) {
-          const token = await this.oauthManager.getValidMcpServerToken(mcpServer.id)
-          if (token) {
-            finalHeaders = { ...finalHeaders, Authorization: `Bearer ${token}` }
-          }
-        }
-
-        // Inject enterprise JWT for Workflo MCP Dev Server — route through auth proxy
         let finalUrl = mcpServer.url
-        if (
-          this.enterpriseAuth &&
-          isEnterpriseMcpDevServer({ source: mcpServer.source, url: mcpServer.url, headers: finalHeaders })
-        ) {
-          finalUrl = resolveEnterpriseMcpDevUrl(mcpServer.url, this.enterpriseAuth.getApiUrl())
-          const proxyPort = getMcpAuthProxyPort()
-          const proxyUrl = proxyPort ? registerMcpProxyTarget(finalUrl, mcpServer.name) : null
-          if (proxyUrl) {
-            finalUrl = proxyUrl
-            // Don't send static Authorization — proxy injects fresh JWT per request
-            delete finalHeaders['Authorization']
-            console.log(`[AgentManager] MCP Dev Server routed through auth proxy: ${proxyUrl} -> ${resolveEnterpriseMcpDevUrl(mcpServer.url, this.enterpriseAuth.getApiUrl())}`)
-          } else {
-            // Fallback: static JWT (proxy not running)
-            try {
-              const jwt = await this.enterpriseAuth.getJwt()
-              finalHeaders = { ...finalHeaders, Authorization: `Bearer ${jwt}` }
-              console.log('[AgentManager] MCP Dev Server using static JWT (proxy not available)')
-            } catch (err) {
-              console.warn('[AgentManager] Failed to inject enterprise JWT for MCP Dev Server:', err)
-            }
+        const finalHeaders = { ...mcpServer.headers }
+        let getToken: ((rejectedToken?: string) => Promise<string | null | undefined>) | undefined
+        let enterpriseApiUrl: string | undefined
+        const oauthManager = this.oauthManager
+        const enterpriseAuth = this.enterpriseAuth
+        if (mcpServer.oauth_metadata && 'resource_url' in mcpServer.oauth_metadata) {
+          if (!oauthManager) throw new Error('MCP OAuth service is not available')
+          getToken = rejected => oauthManager.getValidMcpServerToken(mcpServer.id, rejected)
+        } else if (enterpriseAuth && isEnterpriseMcpDevServer({ source: mcpServer.source, url: finalUrl, headers: finalHeaders })) {
+          enterpriseApiUrl = enterpriseAuth.getApiUrl()
+          finalUrl = resolveEnterpriseMcpDevUrl(finalUrl, enterpriseApiUrl)
+          getToken = async rejected => {
+            const current = await enterpriseAuth.getJwt()
+            return rejected === current ? (await enterpriseAuth.refreshToken()).token : current
           }
         }
-
-        result[mcpRuntimeName(mcpServer)] = {
-          type: 'http',
-          url: finalUrl,
-          headers: finalHeaders
+        if (getToken) {
+          for (const key of Object.keys(finalHeaders)) if (key.toLowerCase() === 'authorization') delete finalHeaders[key]
+        }
+        // #644's last-hop token providers and static-header routing, scoped to
+        // this session. Never fall back to putting held credentials in config.
+        const needsProxy = !!getToken || Object.keys(finalHeaders).length > 0
+        if (needsProxy) {
+          if (!opts?.sessionTaskId || !getMcpAuthProxyPort() || !finalUrl) throw new Error('MCP credential gateway is not available')
+          const credential = this.mcpCredential(agentId, opts.sessionTaskId)
+          const proxyUrl = registerMcpProxyTarget(mcpServer.id, finalUrl, mcpServer.name, getToken, finalHeaders, credential.sessionId, enterpriseApiUrl, () => {
+            const assigned = this.db.getAgent(agentId)?.config?.mcp_servers ?? []
+            const current = this.db.getMcpServer(mcpServer.id)
+            return assigned.some(entry => (typeof entry === 'string' ? entry : entry.serverId) === mcpServer.id)
+              && current?.url === mcpServer.url
+              && (!enterpriseApiUrl || enterpriseAuth?.getApiUrl() === enterpriseApiUrl)
+          })
+          if (!proxyUrl) throw new Error('MCP credential gateway refused this server address')
+          result[mcpRuntimeName(mcpServer)] = { type: 'http', url: proxyUrl, headers: { Authorization: credential.authorization } }
+        } else {
+          result[mcpRuntimeName(mcpServer)] = { type: 'http', url: finalUrl, headers: finalHeaders }
         }
       }
     }

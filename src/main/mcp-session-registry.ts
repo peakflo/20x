@@ -20,6 +20,7 @@ const digest = (token: string): Buffer => createHash('sha256').update(token).dig
 /** In-memory authority. Restart invalidates old credentials; resume issues new ones. */
 export class McpSessionRegistry {
   private entries = new Map<string, Entry>()
+  private revocationListeners = new Set<(sessionId: string) => void>()
 
   constructor(private readonly now = Date.now, private readonly idleMs = 24 * 60 * 60 * 1000) {}
 
@@ -28,7 +29,7 @@ export class McpSessionRegistry {
     const token = randomBytes(32).toString('base64url')
     const identity = { ...input, scope: { ...input.scope }, sessionId }
     this.entries.set(sessionId, { ...identity, hash: digest(token), touchedAt: this.now() })
-    return { ...identity, authorization: `Bearer ${token}` }
+    return { ...identity, scope: { ...identity.scope }, authorization: `Bearer ${token}` }
   }
 
   resolve(authorization: string | undefined, sessionId: string | null): McpSessionIdentity | null {
@@ -51,8 +52,16 @@ export class McpSessionRegistry {
     if (entry) entry.touchedAt = this.now()
   }
 
-  revoke(sessionId: string): void { this.entries.delete(sessionId) }
-  revokeAll(): void { this.entries.clear() }
+  onRevoke(listener: (sessionId: string) => void): () => void {
+    this.revocationListeners.add(listener)
+    return () => this.revocationListeners.delete(listener)
+  }
+
+  revoke(sessionId: string): void {
+    if (!this.entries.delete(sessionId)) return
+    for (const listener of this.revocationListeners) listener(sessionId)
+  }
+  revokeAll(): void { for (const sessionId of this.entries.keys()) this.revoke(sessionId) }
 }
 
 export const mcpSessionRegistry = new McpSessionRegistry()

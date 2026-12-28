@@ -1,3 +1,4 @@
+import { registerMcpProxyTarget, getMcpAuthProxyPort } from './mcp-auth-proxy'
 import { mcpSessionRegistry } from './mcp-session-registry'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -83,6 +84,10 @@ vi.mock('./adapters/acp-adapter', () => ({ AcpAgentAdapter: vi.fn() }))
 vi.mock('./adapters/cursor-sdk-adapter', () => ({ CursorSdkAdapter: vi.fn() }))
 vi.mock('./adapters/codex-app-server-adapter', () => ({ CodexAppServerAdapter: vi.fn() }))
 vi.mock('./adapters/pi-adapter', () => ({ PiAdapter: vi.fn() }))
+vi.mock('./mcp-auth-proxy', () => ({
+  getMcpAuthProxyPort: vi.fn(() => 4567),
+  registerMcpProxyTarget: vi.fn((key: string) => `http://127.0.0.1:4567/${key}`),
+}))
 vi.mock('./task-api-server', () => ({ getTaskApiPort: vi.fn(), getTaskApiToken: vi.fn(() => 'test-task-api-token'), waitForTaskApiServer: vi.fn() }))
 vi.mock('./secret-broker', () => ({
   registerSecretSession: vi.fn(),
@@ -1611,8 +1616,30 @@ describe('AgentManager MCP server routing', () => {
     expect(mcpServers['task-management']).toBeUndefined()
   })
 
+  it('gives OAuth and static-header servers only the session credential, with no direct fallback', async () => {
+    const db = makeTaskManagementDb() as any
+    const row = { id: 'oauth-row', name: 'Synthetic OAuth', type: 'remote', url: 'https://example.invalid/mcp',
+      headers: { Authorization: 'Bearer stale-real-token', 'X-Api-Key': 'synthetic-static-secret' }, oauth_metadata: { resource_url: 'https://example.invalid/mcp' } }
+    db.getAgent.mockReturnValue({ id: 'agent-1', config: { mcp_servers: [row.id] } })
+    db.getMcpServer.mockReturnValue(row)
+    const getToken = vi.fn(async () => 'synthetic-live-oauth-token')
+    const manager = new AgentManager(db)
+    manager.setOAuthManager({ getValidMcpServerToken: getToken } as any)
+    const servers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })
+    expect(servers['Synthetic OAuth'].url).toBe('http://127.0.0.1:4567/oauth-row')
+    expect(JSON.stringify(servers)).not.toMatch(/stale-real-token|synthetic-static-secret|synthetic-live-oauth-token/)
+    expect(getToken).not.toHaveBeenCalled()
+    const registration = vi.mocked(registerMcpProxyTarget).mock.lastCall!
+    expect(registration[4]).toEqual({ 'X-Api-Key': 'synthetic-static-secret' })
+    await registration[3]!('synthetic-rejected-token')
+    expect(getToken).toHaveBeenCalledWith('oauth-row', 'synthetic-rejected-token')
+    vi.mocked(getMcpAuthProxyPort).mockReturnValueOnce(null)
+    await expect((manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })).rejects.toThrow('gateway is not available')
+  })
+
   it('canonicalizes [Workflo] server URLs with the flag off', async () => {
     const mockDb = {
+      getTask: vi.fn(() => ({ id: 'synthetic-task', parent_task_id: null })),
       getAgent: vi.fn(() => ({
         id: 'agent-1',
         name: 'OPS L2',
@@ -1634,16 +1661,17 @@ describe('AgentManager MCP server routing', () => {
       getJwt: vi.fn(async () => 'fresh-prod-jwt')
     } as any)
 
-    const servers = await (manager as any).buildMcpServersForAdapter('agent-1')
+    const servers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'synthetic-task' })
     expect(servers['[Workflo] Organisation Workspace']).toMatchObject({
       type: 'http',
-      url: 'https://api.peakflo.ai/api/mcp/dev/mcp',
-      headers: { Authorization: 'Bearer fresh-prod-jwt' }
+      url: 'http://127.0.0.1:4567/workflo-stage-server',
+      headers: { Authorization: expect.stringMatching(/^Bearer /) }
     })
   })
 
   it('keeps the workflo tool namespace after the enterprise MCP label becomes Spaces', async () => {
     const mockDb = {
+      getTask: vi.fn(() => ({ id: 'synthetic-task', parent_task_id: null })),
       getAgent: vi.fn(() => ({
         id: 'agent-1',
         name: 'OPS L2',
@@ -1668,12 +1696,12 @@ describe('AgentManager MCP server routing', () => {
       getJwt: vi.fn(async () => 'fresh-prod-jwt'),
     } as any)
 
-    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1')
+    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'synthetic-task' })
 
     expect(mcpServers['[Workflo] Organisation Workspace']).toMatchObject({
       type: 'http',
-      url: 'https://api.peakflo.ai/api/mcp/dev/mcp',
-      headers: { Authorization: 'Bearer fresh-prod-jwt' },
+      url: 'http://127.0.0.1:4567/workflo-stage-server',
+      headers: { Authorization: expect.stringMatching(/^Bearer /) },
     })
     expect(mcpServers['[Spaces] Organisation Workspace']).toBeUndefined()
   })
@@ -1685,6 +1713,7 @@ describe('AgentManager MCP server routing', () => {
     // name/path heuristic and any "*workflo*" name + /api/mcp/dev/mcp path
     // got auto-managed → tenant leak. Now identification is provenance-only.
     const mockDb = {
+      getTask: vi.fn(() => ({ id: 'synthetic-task', parent_task_id: null })),
       getAgent: vi.fn(() => ({
         id: 'agent-1',
         name: 'OPS L2',
@@ -1709,7 +1738,7 @@ describe('AgentManager MCP server routing', () => {
       getJwt: vi.fn(async () => 'fresh-prod-jwt-for-tenant-b'),
     } as any)
 
-    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1')
+    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'synthetic-task' })
 
     expect(mcpServers['[Workflo] Organisation Workspace']).toMatchObject({
       type: 'http',
@@ -1725,6 +1754,7 @@ describe('AgentManager MCP server routing', () => {
     // but the user/sync wrote an Authorization header, honour their explicit
     // credential and skip the auto-manage path.
     const mockDb = {
+      getTask: vi.fn(() => ({ id: 'synthetic-task', parent_task_id: null })),
       getAgent: vi.fn(() => ({
         id: 'agent-1',
         name: 'OPS L2',
@@ -1749,12 +1779,12 @@ describe('AgentManager MCP server routing', () => {
       getJwt: vi.fn(async () => 'fresh-prod-jwt-for-tenant-b'),
     } as any)
 
-    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1')
+    const mcpServers = await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'synthetic-task' })
 
     expect(mcpServers['Tan Insurance MCP workflo']).toMatchObject({
       type: 'http',
-      url: 'https://stage-api.peakflo.ai/api/mcp/dev/mcp',
-      headers: { Authorization: 'Bearer pfwf_tenant_a_key' },
+      url: 'http://127.0.0.1:4567/tan-insurance-workflo',
+      headers: { Authorization: expect.not.stringContaining('pfwf_tenant_a_key') },
     })
   })
 })
