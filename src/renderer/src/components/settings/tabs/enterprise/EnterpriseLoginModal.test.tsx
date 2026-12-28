@@ -47,6 +47,7 @@ function resetStore() {
     currentTenant: null,
     availableTenants: null,
     authStep: null,
+    authStepNotice: null,
     authUnavailable: null,
     stepPromptOpen: false,
     recoveryCodes: null,
@@ -2419,5 +2420,36 @@ describe('EnterpriseLoginModal — switching organizations with 2FA', () => {
       name: 'Beta Labs'
     })
     expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+})
+
+describe('EnterpriseLoginModal — repeated 2FA refusal', () => {
+  it('shows an empty, enabled code field and a notice when the server asks for mfa_code again', async () => {
+    const onClose = vi.fn()
+    setStep({
+      step: 'mfa_code',
+      message: 'Enter the code from your authenticator app.',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+    })
+    api.verifyMfaCode.mockResolvedValueOnce({ status: 'ok' })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code from your authenticator app.',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+
+    await waitFor(() => expect(screen.getByText(/Enter a new code/i)).toBeInTheDocument())
+    const input = screen.getByLabelText('6-digit code')
+    expect(input).toBeVisible()
+    expect(input).toHaveValue('')
+    expect(input).toBeEnabled()
+    expect(screen.getByText('Two-factor authentication')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
   })
 })

@@ -74,6 +74,8 @@ interface EnterpriseState {
 
   // Required in-window security step (2FA / setup / expired password)
   authStep: EnterpriseAuthStepState | null
+  /** Short info shown when the server asks for the same step again. Not an error: no retry button. */
+  authStepNotice: string | null
   /** Temporary 503 refusal from /verify; keeps the session for a retry. */
   authUnavailable: EnterpriseUnavailable | null
   /** True only for a background-refresh refusal that should open its own dialog. */
@@ -172,6 +174,7 @@ function authStepFromRefusal(
 
 const STEP_RESET = {
   authStep: null,
+  authStepNotice: null,
   authUnavailable: null,
   stepPromptOpen: false,
   recoveryCodes: null,
@@ -258,6 +261,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
           isAuthenticated: false,
           error: null,
           authStep: authStepFromRefusal(result, 'verify', null, 'login'),
+          authStepNotice: null,
           authUnavailable: null,
           stepPromptOpen: false,
           recoveryCodes: null,
@@ -278,6 +282,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
         isAuthenticated: false,
         error: result.message,
         authStep: null,
+        authStepNotice: null,
         authUnavailable: result,
         stepPromptOpen: false,
         recoveryCodes: null,
@@ -299,6 +304,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
       isAuthenticated: false,
       error: null,
       authStep: null,
+      authStepNotice: null,
       authUnavailable: null,
       stepPromptOpen: false,
       recoveryCodes: null,
@@ -326,6 +332,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   currentTenant: null,
   availableTenants: null,
   authStep: null,
+  authStepNotice: null,
   authUnavailable: null,
   stepPromptOpen: false,
   recoveryCodes: null,
@@ -388,6 +395,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
           isLoading: false,
           error: null,
           authStep: authStepFromRefusal(result, 'select_tenant', tenantId, 'login'),
+          authStepNotice: null,
           recoveryCodes: null,
           recoveryCodesSaved: false,
   mfaSetupCompleted: false,
@@ -441,6 +449,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
               get().currentTenant?.id ?? null,
               'login'
             ),
+            authStepNotice: null,
             recoveryCodes: null,
             recoveryCodesSaved: false,
             mfaSetupCompleted: false,
@@ -538,8 +547,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   verifyMfaCode: async (code: string, factorId?: string) => {
     const result = await enterpriseApi.verifyMfaCode(code, factorId)
     if (result.status === 'ok') {
+      const before = get().authStep
       await get().continueAfterStep()
-      if (get().authStep?.step === 'mfa_code') {
+      if (get().authStep === before && before?.step === 'mfa_code') {
         set({ mfaChallengeCompleted: true })
       }
     } else if (isSessionLostMessage(result.message)) {
@@ -602,8 +612,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   changePassword: async (currentPassword: string, newPassword: string) => {
     const result = await enterpriseApi.changePassword(currentPassword, newPassword)
     if (result.status === 'ok' && result.passwordStatus === 'changed') {
+      const before = get().authStep
       await get().continueAfterStep()
-      if (get().authStep?.step === 'password_change') {
+      if (get().authStep === before && before?.step === 'password_change') {
         set({ passwordChangeCompleted: true })
       }
     } else if (result.status === 'error' && isSessionLostMessage(result.message)) {
@@ -613,8 +624,9 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   },
 
   completePasswordChange: async () => {
+    const before = get().authStep
     await get().continueAfterStep()
-    if (get().authStep?.step === 'password_change') {
+    if (get().authStep === before && before?.step === 'password_change') {
       set({ passwordChangeCompleted: true })
     }
   },
@@ -633,7 +645,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
       set({ isLoading: false, error: 'No organization selected. Please try again.' })
       return
     }
-    set({ isLoading: true, error: null })
+    set({ isLoading: true, error: null, authStepNotice: null })
     try {
       const result = verifySourced
         ? await enterpriseApi.verifySignIn()
@@ -652,6 +664,14 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
             mfaChallengeCompleted: false,
             authStepSubmitting: false,
             authUnavailable: null,
+            authStepNotice:
+              result.step === step.step
+                ? result.step === 'mfa_code'
+                  ? 'Enter a new code from your authenticator app to continue.'
+                  : result.step === 'password_change'
+                    ? 'Choose a new password to continue.'
+                    : null
+                : null,
             authStep: authStepFromRefusal(
               result,
               verifySourced ? 'verify' : listSourced ? 'list_companies' : 'select_tenant',
@@ -668,6 +688,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
             set({
               isLoading: false,
               error: result.message,
+              authStepNotice: null,
               ...(verifySourced ? { authUnavailable: result } : {})
             })
           }
@@ -734,7 +755,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
       if (isSessionLostMessage(message)) {
         set(sessionLostState())
       } else {
-        set({ isLoading: false, error: message })
+        set({ isLoading: false, error: message, authStepNotice: null })
       }
     }
   },
@@ -834,6 +855,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
     }
     set({
       authStep: authStepFromRefusal(event, 'refresh', tenantId, 'refresh'),
+      authStepNotice: null,
       stepPromptOpen: true,
       recoveryCodes: null,
       recoveryCodesSaved: false,

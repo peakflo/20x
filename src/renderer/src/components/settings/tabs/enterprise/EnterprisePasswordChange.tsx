@@ -90,6 +90,11 @@ export function EnterprisePasswordChange({
     setAuthStepSubmitting(true)
     try {
       await completePasswordChange()
+      const state = useEnterpriseStore.getState()
+      if (state.authStep?.step === 'password_change' && !state.passwordChangeCompleted) {
+        // The server asked for the password again: show the empty form, not the old notice.
+        setUnconfirmed(null)
+      }
       onFinished()
     } finally {
       setSubmitting(false)

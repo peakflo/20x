@@ -37,6 +37,7 @@ function resetEnterpriseStore() {
     currentTenant: null,
     availableTenants: null,
     authStep: null,
+    authStepNotice: null,
     authUnavailable: null,
     stepPromptOpen: false,
     recoveryCodes: null,
@@ -1250,5 +1251,135 @@ describe('useEnterpriseStore — switching organizations when 2FA is required', 
     expect(state.availableTenants).toBeNull()
     expect(state.error).toBeNull()
     expect(api.logout).not.toHaveBeenCalled()
+  })
+})
+
+describe('useEnterpriseStore — repeated step refusals and failed follow-up requests', () => {
+  const api = enterpriseApi as unknown as Record<string, ReturnType<typeof vi.fn>>
+  const mfaStep = {
+    step: 'mfa_code' as const,
+    message: 'Enter the code from your authenticator app.',
+    factors: [{ id: 'factor-1', friendlyName: 'Phone' }],
+    tenantId: 'tenant-1',
+    origin: 'select_tenant' as const,
+    source: 'login' as const
+  }
+  const passwordStep = {
+    step: 'password_change' as const,
+    message: 'Your password has expired.',
+    factors: [],
+    tenantId: 'tenant-1',
+    origin: 'select_tenant' as const,
+    source: 'login' as const
+  }
+
+  it('verifyMfaCode: a repeated mfa_code refusal shows the form again with a notice', async () => {
+    useEnterpriseStore.setState({ authStep: mfaStep, error: null })
+    api.verifyMfaCode.mockResolvedValueOnce({ status: 'ok' })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code from your authenticator app.',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+    })
+
+    const result = await useEnterpriseStore.getState().verifyMfaCode('123456', 'factor-1')
+    expect(result).toEqual({ status: 'ok' })
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep?.step).toBe('mfa_code')
+    expect(state.authStep).not.toBe(mfaStep)
+    expect(state.mfaChallengeCompleted).toBe(false)
+    expect(state.error).toBeNull()
+    expect(state.authStepNotice).toMatch(/new code/i)
+  })
+
+  it('verifyMfaCode: a failed follow-up request hides the form and shows only the error', async () => {
+    useEnterpriseStore.setState({ authStep: mfaStep, error: null })
+    api.verifyMfaCode.mockResolvedValueOnce({ status: 'ok' })
+    api.selectTenant.mockRejectedValueOnce(new Error('Network request failed'))
+
+    const result = await useEnterpriseStore.getState().verifyMfaCode('123456', 'factor-1')
+    expect(result).toEqual({ status: 'ok' })
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep).toBe(mfaStep)
+    expect(state.mfaChallengeCompleted).toBe(true)
+    expect(state.error).toBe('Network request failed')
+    expect(state.authStepNotice).toBeNull()
+  })
+
+  it('changePassword: a repeated password_change refusal shows the form again with a notice', async () => {
+    useEnterpriseStore.setState({ authStep: passwordStep, error: null })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'changed',
+      revoked: true
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'password_change',
+      message: 'Your password has expired.',
+      passwordExpiredAt: '2026-12-01T12:00:00.000Z'
+    })
+
+    const result = await useEnterpriseStore
+      .getState()
+      .changePassword('old-password', 'CorrectHorseBattery1')
+    expect(result).toMatchObject({ status: 'ok', passwordStatus: 'changed' })
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep?.step).toBe('password_change')
+    expect(state.authStep).not.toBe(passwordStep)
+    expect(state.passwordChangeCompleted).toBe(false)
+    expect(state.error).toBeNull()
+    expect(state.authStepNotice).toMatch(/new password/i)
+  })
+
+  it('changePassword: a failed follow-up 503 hides the form and shows only the error', async () => {
+    useEnterpriseStore.setState({ authStep: passwordStep, error: null })
+    api.changePassword.mockResolvedValueOnce({
+      status: 'ok',
+      passwordStatus: 'changed',
+      revoked: true
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.'
+    })
+
+    await useEnterpriseStore.getState().changePassword('old-password', 'CorrectHorseBattery1')
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep).toBe(passwordStep)
+    expect(state.passwordChangeCompleted).toBe(true)
+    expect(state.error).toBe('Sign-in checks are temporarily unavailable. Try again.')
+    expect(state.authStepNotice).toBeNull()
+  })
+
+  it('completePasswordChange: a repeated password_change refusal shows the form again with a notice', async () => {
+    useEnterpriseStore.setState({ authStep: passwordStep, error: null })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'password_change',
+      message: 'Your password has expired.',
+      passwordExpiredAt: '2026-12-01T12:00:00.000Z'
+    })
+
+    await useEnterpriseStore.getState().completePasswordChange()
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep?.step).toBe('password_change')
+    expect(state.authStep).not.toBe(passwordStep)
+    expect(state.passwordChangeCompleted).toBe(false)
+    expect(state.error).toBeNull()
+    expect(state.authStepNotice).toMatch(/new password/i)
+  })
+
+  it('completePasswordChange: a failed follow-up request hides the form and shows only the error', async () => {
+    useEnterpriseStore.setState({ authStep: passwordStep, error: null })
+    api.selectTenant.mockRejectedValueOnce(new Error('Network request failed'))
+
+    await useEnterpriseStore.getState().completePasswordChange()
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep).toBe(passwordStep)
+    expect(state.passwordChangeCompleted).toBe(true)
+    expect(state.error).toBe('Network request failed')
+    expect(state.authStepNotice).toBeNull()
   })
 })

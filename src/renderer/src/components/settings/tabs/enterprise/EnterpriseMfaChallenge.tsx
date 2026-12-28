@@ -90,6 +90,14 @@ export function EnterpriseMfaChallenge({
         setCode('')
         return
       }
+      const state = useEnterpriseStore.getState()
+      if (state.authStep?.step === 'mfa_code' && !state.mfaChallengeCompleted) {
+        // The server asked for the code again: clear the field for a fresh code.
+        setCode('')
+        setError(null)
+        setLockedUntil(null)
+        setLockoutExpiresAt(null)
+      }
       onFinished()
     } catch (caught) {
       setError({

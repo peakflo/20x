@@ -44,6 +44,7 @@ export function EnterpriseAuthStepContent({
   onCancel: () => void
 }) {
   const error = useEnterpriseStore((s) => s.error)
+  const authStepNotice = useEnterpriseStore((s) => s.authStepNotice)
   const isLoading = useEnterpriseStore((s) => s.isLoading)
   const continueAfterStep = useEnterpriseStore((s) => s.continueAfterStep)
   const setAuthStepSubmitting = useEnterpriseStore((s) => s.setAuthStepSubmitting)
@@ -64,6 +65,10 @@ export function EnterpriseAuthStepContent({
 
   return (
     <div className="flex flex-col gap-4">
+      {authStepNotice && (
+        <EnterpriseAuthAlert tone="info">{authStepNotice}</EnterpriseAuthAlert>
+      )}
+
       {error && (
         <div className="flex flex-col gap-2">
           <EnterpriseAuthAlert tone="error">{error}</EnterpriseAuthAlert>
