@@ -54,6 +54,14 @@ export interface EnterpriseLoginSuccess {
 }
 
 /**
+ * Result of listing companies for an established session. New servers can
+ * refuse at /verify when 2FA/setup/password is required before listing.
+ */
+export type EnterpriseListCompaniesOutcome =
+  | { id: string; name: string; isPrimary: boolean }[]
+  | EnterpriseRefusal
+
+/**
  * Result of a password/browser sign-in or a re-verification after a security
  * step. Old servers return companies directly; new servers can refuse at
  * /verify before returning any companies.

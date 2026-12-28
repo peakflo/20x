@@ -38,7 +38,7 @@ export interface EnterpriseSyncStats {
 
 export type EnterpriseAuthStepSource = 'login' | 'refresh'
 /** Which endpoint asked for the step; decides how continuing must re-check the session. */
-export type EnterpriseAuthStepOrigin = 'verify' | 'select_tenant' | 'refresh'
+export type EnterpriseAuthStepOrigin = 'verify' | 'select_tenant' | 'refresh' | 'list_companies'
 
 /**
  * Renderer-side description of a required sign-in step. Contains no codes,
@@ -411,12 +411,38 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   switchOrg: async () => {
     set({ isLoading: true, error: null })
     try {
-      const companies = await enterpriseApi.listCompanies()
+      const result = await enterpriseApi.listCompanies()
+      if (!Array.isArray(result)) {
+        if (result.status === 'step_required') {
+          set({
+            isLoading: false,
+            error: null,
+            authStep: authStepFromRefusal(
+              result,
+              'list_companies',
+              get().currentTenant?.id ?? null,
+              'login'
+            ),
+            recoveryCodes: null,
+            recoveryCodesSaved: false,
+            mfaSetupCompleted: false,
+            authStepSubmitting: false
+          })
+          return
+        }
+        if (isSessionLostMessage(result.message)) {
+          set(sessionLostState())
+          return
+        }
+        set({ isLoading: false, error: result.message })
+        return
+      }
       // Populate availableTenants to trigger the tenant selection UI in the modal.
       // Keep isAuthenticated and currentTenant so the settings page still shows "Connected".
       set({
         isLoading: false,
-        availableTenants: companies
+        error: null,
+        availableTenants: result
       })
     } catch (err) {
       set({
@@ -567,11 +593,12 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
     const step = state.authStep
     if (!step) return
     const verifySourced = step.origin === 'verify'
+    const listSourced = step.origin === 'list_companies'
     let tenantId = step.tenantId ?? state.currentTenant?.id ?? null
-    if (!verifySourced && !tenantId && step.origin === 'refresh') {
+    if (!verifySourced && !listSourced && !tenantId && step.origin === 'refresh') {
       tenantId = await resolveStoredTenantId()
     }
-    if (!verifySourced && !tenantId) {
+    if (!verifySourced && !listSourced && !tenantId) {
       set({ isLoading: false, error: 'No organization selected. Please try again.' })
       return
     }
@@ -579,8 +606,10 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
     try {
       const result = verifySourced
         ? await enterpriseApi.verifySignIn()
-        : await enterpriseApi.selectTenant(tenantId as string)
-      if ('status' in result) {
+        : listSourced
+          ? await enterpriseApi.listCompanies()
+          : await enterpriseApi.selectTenant(tenantId as string)
+      if (!Array.isArray(result) && 'status' in result) {
         if (result.status === 'step_required') {
           set({
             isLoading: false,
@@ -590,7 +619,12 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   mfaSetupCompleted: false,
             authStepSubmitting: false,
             authUnavailable: null,
-            authStep: authStepFromRefusal(result, verifySourced ? 'verify' : 'select_tenant', verifySourced ? null : tenantId, step.source)
+            authStep: authStepFromRefusal(
+              result,
+              verifySourced ? 'verify' : listSourced ? 'list_companies' : 'select_tenant',
+              verifySourced || listSourced ? (listSourced ? tenantId : null) : tenantId,
+              step.source
+            )
           })
           return
         }
@@ -628,6 +662,21 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
         if (verified.companies.length === 1) {
           await get().selectTenant(verified.companies[0].id)
         }
+        return
+      }
+
+      if (listSourced) {
+        // Switch-org refusal resolved: show the companies for switching while
+        // keeping the established session on its current company.
+        set({
+          isLoading: false,
+          isAuthenticated: true,
+          currentTenant: state.currentTenant,
+          availableTenants: result as EnterpriseCompany[],
+          error: null,
+          ...STEP_RESET
+        })
+        await resetRefreshPromptFlag()
         return
       }
 

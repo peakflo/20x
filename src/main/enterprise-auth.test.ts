@@ -1043,6 +1043,53 @@ describe('EnterpriseAuth — in-window sign-in steps', () => {
     expect((await auth.getSession()).isAuthenticated).toBe(true)
   })
 
+  it('listCompanies returns a /verify step refusal for an established session without clearing the current company', async () => {
+    let verifyCalls = 0
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/20x/auth/verify')) {
+        verifyCalls++
+        if (verifyCalls === 1) {
+          return response(401, {
+            code: 'MFA_REQUIRED',
+            factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+          })
+        }
+        return response(200, { companies: [{ id: 'tenant-2', name: 'Other Co', isPrimary: false }] })
+      }
+      if (url.includes('/api/auth/mfa/verify')) {
+        return response(200, {
+          session: { accessToken: 'aal2-access', refreshToken: 'aal2-refresh', expiresIn: 3600 }
+        })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchFn)
+    seedFullSession(db)
+
+    const auth = new EnterpriseAuth(db as never)
+    const first = await auth.listCompanies()
+    expect(first).toEqual({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code from your authenticator app.',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+    })
+    expect(db.getSetting('enterprise_pending_sign_in')).toBeNull()
+    expect(await auth.getSession()).toEqual({
+      isAuthenticated: true,
+      userEmail: 'user@peakflo.co',
+      userId: 'user-1',
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    expect(await auth.verifyMfaCode('123456', 'factor-1')).toEqual({ status: 'ok' })
+    const second = await auth.listCompanies()
+    expect(second).toEqual([{ id: 'tenant-2', name: 'Other Co', isPrimary: false }])
+    expect(verifyCalls).toBe(2)
+    expect((await auth.getSession()).currentTenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+  })
+
   beforeEach(() => {
     db = new MockDb()
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})

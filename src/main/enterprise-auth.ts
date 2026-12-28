@@ -9,6 +9,7 @@ import {
 import type {
   EnterpriseAuthStep,
   EnterpriseEnrollResult,
+  EnterpriseListCompaniesOutcome,
   EnterpriseLoginOutcome,
   EnterpriseLoginSuccess,
   EnterpriseEnrollVerifyResult,
@@ -1572,7 +1573,7 @@ export class EnterpriseAuth {
    * Does NOT require re-authentication — reuses the existing session.
    * Refreshes the token first if needed.
    */
-  async listCompanies(): Promise<EnterpriseCompany[]> {
+  async listCompanies(): Promise<EnterpriseListCompaniesOutcome> {
     // Try refreshing the token first to ensure it's still valid
     let accessToken = this.getStoredSupabaseAccessToken()
     if (!accessToken) {
@@ -1586,7 +1587,7 @@ export class EnterpriseAuth {
       try {
         const refreshOutcome = await this.refreshToken()
         if (refreshOutcome.status !== 'ok') {
-          throw new Error(refreshOutcome.message)
+          return refreshOutcome
         }
         // refreshToken stores the new tokens; re-read from storage
         accessToken = this.getStoredSupabaseAccessToken()
@@ -1634,7 +1635,7 @@ export class EnterpriseAuth {
     return { userId, email, companies }
   }
 
-  private async fetchCompanies(accessToken: string): Promise<EnterpriseCompany[]> {
+  private async fetchCompanies(accessToken: string): Promise<EnterpriseListCompaniesOutcome> {
     const response = await fetch(`${this.apiUrl}/api/20x/auth/verify`, {
       method: 'POST',
       headers: {
@@ -1643,12 +1644,20 @@ export class EnterpriseAuth {
     })
 
     if (!response.ok) {
-      const body = await response.json().catch(() => ({}))
-      throw new Error(body.message || `Failed to fetch companies (${response.status})`)
+      const body = await this.readJsonBody(response)
+      const refusal = this.parseRefusal(response.status, body, response.headers)
+      if (refusal) {
+        this.logAuthEvent('auth_verify_step_required', {
+          status: response.status,
+          ...this.describeRefusal(refusal)
+        })
+        return refusal
+      }
+      throw new Error(this.bodyMessage(body) || `Failed to fetch companies (${response.status})`)
     }
 
-    const result = await response.json()
-    return result.companies || []
+    const result = await this.readJsonBody(response)
+    return Array.isArray(result.companies) ? (result.companies as EnterpriseCompany[]) : []
   }
 
   private storeSupabaseSession(session: Session): void {

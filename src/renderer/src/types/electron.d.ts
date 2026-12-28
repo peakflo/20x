@@ -2,6 +2,7 @@ import type { FreshSessionIntent } from '../../../shared/session-lifecycle'
 import type {
   EnterpriseEnrollResult,
   EnterpriseEnrollVerifyResult,
+  EnterpriseListCompaniesOutcome,
   EnterpriseLoginOutcome,
   EnterpriseMfaVerifyResult,
   EnterprisePasswordChangeResult,
@@ -525,7 +526,7 @@ interface ElectronAPI {
     signupInBrowser: (mode: 'register' | 'login') => Promise<EnterpriseLoginOutcome>
     login: (email: string, password: string) => Promise<EnterpriseLoginOutcome>
     verifySignIn: () => Promise<EnterpriseLoginOutcome>
-    listCompanies: () => Promise<{ id: string; name: string; isPrimary: boolean }[]>
+    listCompanies: () => Promise<EnterpriseListCompaniesOutcome>
     selectTenant: (tenantId: string) => Promise<EnterpriseSelectTenantOutcome>
     logout: () => Promise<void>
     getSession: () => Promise<{

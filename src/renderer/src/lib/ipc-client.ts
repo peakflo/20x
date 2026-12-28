@@ -2,6 +2,7 @@ import type { FreshSessionIntent } from '../../../shared/session-lifecycle'
 import type {
   EnterpriseEnrollResult,
   EnterpriseEnrollVerifyResult,
+  EnterpriseListCompaniesOutcome,
   EnterpriseLoginOutcome,
   EnterpriseMfaVerifyResult,
   EnterprisePasswordChangeResult,
@@ -869,7 +870,7 @@ export const enterpriseApi = {
     return window.electronAPI.enterprise.verifySignIn()
   },
 
-  listCompanies: (): Promise<{ id: string; name: string; isPrimary: boolean }[]> => {
+  listCompanies: (): Promise<EnterpriseListCompaniesOutcome> => {
     return window.electronAPI.enterprise.listCompanies()
   },
 

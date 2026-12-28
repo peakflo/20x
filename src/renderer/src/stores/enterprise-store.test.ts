@@ -1141,5 +1141,112 @@ describe('useEnterpriseStore — in-window security steps', () => {
     expect(api.verifySignIn).not.toHaveBeenCalled()
     expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
   })
+})
 
+describe('useEnterpriseStore — switching organizations when 2FA is required', () => {
+  const api = enterpriseApi as unknown as Record<string, ReturnType<typeof vi.fn>>
+
+  const refusal = {
+    status: 'step_required' as const,
+    step: 'mfa_code' as const,
+    message: 'Enter the code from your authenticator app.',
+    factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+  }
+
+  it('shows the code step instead of a raw error and keeps the current company signed in', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      userEmail: 'user@peakflo.co',
+      userId: 'user-1',
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' },
+      availableTenants: null,
+      error: null
+    })
+    api.listCompanies.mockResolvedValueOnce(refusal)
+
+    await useEnterpriseStore.getState().switchOrg()
+
+    const state = useEnterpriseStore.getState()
+    expect(state.error).toBeNull()
+    expect(state.isAuthenticated).toBe(true)
+    expect(state.currentTenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+    expect(state.availableTenants).toBeNull()
+    expect(state.authStep).toMatchObject({
+      step: 'mfa_code',
+      origin: 'list_companies',
+      source: 'login',
+      tenantId: 'tenant-1',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+    })
+    expect(api.logout).not.toHaveBeenCalled()
+  })
+
+  it('after the code, lists companies for switching and keeps the current company signed in', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      userEmail: 'user@peakflo.co',
+      userId: 'user-1',
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' },
+      availableTenants: null,
+      error: null,
+      authStep: {
+        step: 'mfa_code',
+        message: 'Enter the code from your authenticator app.',
+        factors: [{ id: 'factor-1', friendlyName: 'Phone' }],
+        tenantId: 'tenant-1',
+        origin: 'list_companies',
+        source: 'login'
+      }
+    })
+    api.verifyMfaCode.mockResolvedValueOnce({ status: 'ok' })
+    api.listCompanies.mockResolvedValueOnce([
+      { id: 'tenant-1', name: 'Peakflo', isPrimary: true },
+      { id: 'tenant-2', name: 'Other Co', isPrimary: false }
+    ])
+
+    expect(await useEnterpriseStore.getState().verifyMfaCode('123456', 'factor-1')).toEqual({
+      status: 'ok'
+    })
+
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep).toBeNull()
+    expect(state.error).toBeNull()
+    expect(state.isAuthenticated).toBe(true)
+    expect(state.currentTenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+    expect(state.availableTenants).toEqual([
+      { id: 'tenant-1', name: 'Peakflo', isPrimary: true },
+      { id: 'tenant-2', name: 'Other Co', isPrimary: false }
+    ])
+    expect(api.selectTenant).not.toHaveBeenCalled()
+    expect(api.verifySignIn).not.toHaveBeenCalled()
+  })
+
+  it('closing the step keeps the user signed in to the current company', async () => {
+    useEnterpriseStore.setState({
+      isAuthenticated: true,
+      userEmail: 'user@peakflo.co',
+      userId: 'user-1',
+      currentTenant: { id: 'tenant-1', name: 'Peakflo' },
+      availableTenants: null,
+      error: null,
+      authStep: {
+        step: 'mfa_code',
+        message: 'Enter the code from your authenticator app.',
+        factors: [{ id: 'factor-1', friendlyName: 'Phone' }],
+        tenantId: 'tenant-1',
+        origin: 'list_companies',
+        source: 'login'
+      }
+    })
+
+    await useEnterpriseStore.getState().cancelAuthStep()
+
+    const state = useEnterpriseStore.getState()
+    expect(state.authStep).toBeNull()
+    expect(state.isAuthenticated).toBe(true)
+    expect(state.currentTenant).toEqual({ id: 'tenant-1', name: 'Peakflo' })
+    expect(state.availableTenants).toBeNull()
+    expect(state.error).toBeNull()
+    expect(api.logout).not.toHaveBeenCalled()
+  })
 })
