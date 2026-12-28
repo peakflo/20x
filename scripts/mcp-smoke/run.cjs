@@ -10,6 +10,7 @@ const { _electron } = require(process.env.TWENTYX_PLAYWRIGHT_PATH || 'playwright
 const repo = path.resolve(process.env.TWENTYX_MCP_SMOKE_REPO || path.join(__dirname, '../..'))
 const mode = process.argv[2] || 'boot'
 const longMode = process.env.TWENTYX_MCP_SMOKE_LONG === '1'
+const baselineMode = process.env.TWENTYX_MCP_SMOKE_NATIVE_BASELINE === '1'
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), '20x-mcp-live-')))
 fs.chmodSync(root, 0o700)
 const home = path.join(root, 'home')
@@ -20,7 +21,7 @@ const credentials = []
 const writePrivate = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const env = Object.fromEntries(['PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'TMP', 'TEMP', 'DISPLAY', 'SSH_AUTH_SOCK'].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []))
-Object.assign(env, { SYNTHETIC_PARENT_SECRET: 'synthetic-parent-secret', MCP_TOOL_TIMEOUT: '900000', HOME: home, TWENTYX_MCP_SMOKE_ROOT: root, TWENTYX_MCP_SMOKE_REPO: repo })
+Object.assign(env, { SYNTHETIC_PARENT_SECRET: 'synthetic-parent-secret', HOME: home, TWENTYX_MCP_SMOKE_ROOT: root, TWENTYX_MCP_SMOKE_REPO: repo })
 if (mode !== 'boot') {
   assert.equal(process.env.TWENTYX_MCP_SMOKE_ALLOW_LIVE, '1', 'Set the explicit live-test flag before reading an installed login')
   if (mode === 'claude-code') {
@@ -29,7 +30,6 @@ if (mode !== 'boot') {
     credentials.push(original.accessToken)
     env.CLAUDE_CODE_OAUTH_TOKEN = original.accessToken
     env.CLAUDE_CONFIG_DIR = providerHome
-    if (longMode) { env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT = '0'; env.TWENTYX_MCP_SMOKE_NATIVE_TIMEOUT = '1' }
   } else if (mode === 'codex') {
     const original = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.codex/auth.json'), 'utf8'))
     const payload = JSON.parse(Buffer.from(original.tokens.access_token.split('.')[1], 'base64url'))
@@ -109,7 +109,7 @@ async function main() {
   const base = `http://127.0.0.1:${oauthServer.address().port}`
   writePrivate(bridgeFile, { url: `${base}/bridge`, headers: { Authorization: 'Bearer synthetic-bridge' } })
   if (mode === 'codex') {
-    const config = '[features]\nmulti_agent = true\n' + ['synthetic-oauth', 'synthetic-command'].map(name => `[mcp_servers."${name}"]\nurl = ${JSON.stringify(base + '/mcp')}\ntool_timeout_sec = 900\n`).join('') + `[mcp_servers."synthetic-bridge"]\ncommand = ${JSON.stringify(process.execPath)}\nargs = ${JSON.stringify([path.join(repo, 'out/main/mcp-servers/http-bridge.js'), bridgeFile])}\ntool_timeout_sec = 900\n`
+    const config = '[features]\nmulti_agent = true\n' + ['synthetic-oauth', 'synthetic-command'].map(name => `[mcp_servers."${name}"]\nurl = ${JSON.stringify(base + '/mcp')}\n`).join('') + `[mcp_servers."synthetic-bridge"]\ncommand = ${JSON.stringify(process.execPath)}\nargs = ${JSON.stringify([path.join(repo, 'out/main/mcp-servers/http-bridge.js'), bridgeFile])}\n`
     fs.writeFileSync(path.join(providerHome, 'config.toml'), config, { mode: 0o600 })
   }
   canary = createServer((req, res) => { canaryRequests++; res.end('unapproved local test canary') })
@@ -196,6 +196,28 @@ async function main() {
   const extraSecretNames = relayKeys.filter(name => /SECRET|TOKEN|KEY|AUTHORIZATION/i.test(name) && !nativeKeys.has(name))
   assert.deepEqual(extraSecretNames, [], 'Relay inherited secrets not present in native stdio')
   console.log('SMOKE_NATIVE_ENV_MATCH', mode)
+  if (baselineMode) {
+    console.log('SMOKE_NATIVE_BASELINE_START', mode)
+    const startedAt = Date.now()
+    const instruction = 'Call synthetic-native wait with message=synthetic-native-baseline and synthetic-command wait with message=synthetic-relay-baseline. Each takes 315 seconds. Use the default timeout. Make exactly one call to each server. Do not retry or change any timeout. Wait for both results, including errors, then give one short completion line.'
+    await app.evaluate((_, input) => global.__mcpSmoke.call('agentSession:send', input.sessionId, input.instruction, input.taskId, input.agentId), { sessionId, taskId, agentId, instruction })
+    let done = false
+    const deadline = Date.now() + 900000
+    while (Date.now() < deadline) {
+      const snapshot = await app.evaluate((_, id) => global.__mcpSmoke.transcript(id), taskId)
+      const waits = snapshot.parts.filter(part => /wait$/.test(part.tool?.name ?? ''))
+      const terminal = waits.filter(part => ['success', 'completed', 'error', 'failed'].includes(part.tool?.status))
+      if (terminal.length >= 2) {
+        const summaries = terminal.map(part => ({ name: part.tool.name, status: part.tool.status, output: JSON.stringify(part.tool.output ?? part.tool.error).slice(0, 700) }))
+        console.log('SMOKE_NATIVE_BASELINE_RESULTS', JSON.stringify({ elapsedMs: Date.now() - startedAt, summaries }))
+        if (mode === 'codex') assert(summaries.every(item => /300|timed? ?out|timeout/i.test(item.output)), 'Codex native and relay must have the same default timeout')
+        else assert(summaries.every(item => /synthetic-(native|relay)-baseline/.test(item.output)), 'Claude native and relay did not receive both 315-second results')
+        done = true; break
+      }
+      await sleep(1000)
+    }
+    assert(done, 'Native baseline did not finish')
+  }
   if (longMode) {
     const instruction = mode === 'codex'
       ? 'Use built-in spawn_agent to create one sub-agent. Tell it to call synthetic-command wait with message=synthetic-long-relay. In parallel, you call synthetic-oauth wait with message=synthetic-long-gateway and synthetic-bridge wait with message=synthetic-long-bridge. Each call intentionally takes 315 seconds. Wait for the sub-agent and all tool results. Also run one shell check that prints only empty or present for TWENTYX_MCP_SESSION_AUTHORIZATION; never print its value. Do not stop early.'
@@ -244,6 +266,32 @@ async function main() {
     }
     assert(checked, 'No successful Codex shell environment check was observed')
     console.log('SMOKE_SHELL_TOKEN_EMPTY')
+  }
+  if (mode === 'claude-code' && process.env.TWENTYX_MCP_SMOKE_ABORT_CYCLES === '1') {
+    const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const previous = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      const before = previous.filter(row => row.name === 'slow').length
+      await app.evaluate((_, input) => global.__mcpSmoke.call('agentSession:send', input.sessionId, 'Call synthetic-command slow exactly once. It intentionally waits until I stop the turn. Do not call any other tool.', input.taskId, input.agentId), { sessionId, taskId, agentId })
+      const deadline = Date.now() + 90000
+      let called = false
+      while (Date.now() < deadline) {
+        if (fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.name === 'slow').length > before) { called = true; break }
+        await sleep(100)
+      }
+      assert(called, 'Abort test did not start its slow tool')
+      await app.evaluate((_, input) => global.__mcpSmoke.call('agentSession:abort', input.sessionId), { sessionId })
+      const cleanup = Date.now() + 5000
+      let remaining
+      do {
+        remaining = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.kind === 'start' && alive(row.pid))
+        if (!remaining.length) break
+        await sleep(50)
+      } while (Date.now() < cleanup)
+      assert.equal(remaining.length, 0, 'A command process survived Claude abort')
+      console.log('SMOKE_ABORT_CYCLE', cycle + 1, 'commandProcesses', remaining.length)
+      await send(`synthetic-after-abort-${cycle + 1}`)
+    }
   }
   const processLines = await app.evaluate(() => global.__mcpSmoke.processes())
   assert(!processLines.includes('Bearer '), 'A bearer credential reached process arguments')

@@ -1,6 +1,6 @@
 import { mcpWorkerRuntime } from '../mcp-worker-runtime'
 import { mcpSessionRegistry } from '../mcp-session-registry'
-import { registerMcpCommandTarget } from '../mcp-auth-proxy'
+import { registerMcpCommandTarget, closeMcpCommandClients } from '../mcp-auth-proxy'
 import type { McpServerConfig } from './coding-agent-adapter'
 
 /** Extract client delivery data only from the host-issued task-management entry. */
@@ -13,6 +13,12 @@ export function mcpCredentialForServers(servers: Record<string, McpServerConfig>
     const identity = mcpSessionRegistry.resolve(authorization, sessionId)
     return identity && authorization ? { ...identity, authorization } : null
   } catch { return null }
+}
+
+/** Only use after this harness process is gone, never at a normal turn end. */
+export async function closeMcpClientsForServers(servers: Record<string, McpServerConfig> | undefined): Promise<void> {
+  const credential = mcpCredentialForServers(servers)
+  if (credential) await closeMcpCommandClients(credential.sessionId)
 }
 
 /** Called by each adapter with the same environment and cwd it gives its harness. */

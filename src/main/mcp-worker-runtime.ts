@@ -8,7 +8,10 @@ export async function selectMcpNode(path: string, probe: (file: string) => Promi
   const candidates = [...new Set([...path.split(delimiter).filter(Boolean).map(dir => join(dir, 'node')),
     '/opt/homebrew/bin/node', '/usr/local/bin/node'])]
   for (const candidate of candidates) {
-    try { if (Number.parseInt(await probe(candidate), 10) >= 22) return candidate } catch { /* next */ }
+    try {
+      const [major, minor] = (await probe(candidate)).split('.').map(Number)
+      if (major > 23 || major === 23 && minor >= 4 || major === 22 && minor >= 13) return candidate
+    } catch { /* next */ }
   }
   return null
 }

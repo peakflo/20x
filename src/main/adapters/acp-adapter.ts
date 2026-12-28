@@ -1622,7 +1622,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       if (config.type === 'http' && !session.capabilities.mcpHttp) {
         const runtime = mcpWorkerRuntime()
         if (!runtime) {
-          console.warn('[AcpAgentAdapter] MCP HTTP bridge is unavailable. Install Node.js 22 or newer in Settings.')
+          console.warn('[AcpAgentAdapter] MCP HTTP bridge is unavailable. Install Node.js 22.13 or newer (23.x requires 23.4) in Settings.')
           continue
         }
         const signature = JSON.stringify([config.url, config.headers])

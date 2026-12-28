@@ -41,3 +41,12 @@ it('joins asynchronous searches and caches a failed search until its retry time'
     expect(probes).toBeGreaterThan(count)
   } finally { clearInterval(timer) }
 })
+
+it('rejects runtimes before the unflagged sqlite builtin required by the bridge bundle', async () => {
+  for (const version of ['22.0.0', '22.12.0', '23.0.0', '23.3.0']) {
+    expect(await selectMcpNode('/synthetic', async () => version)).toBeNull()
+  }
+  for (const version of ['22.13.0', '23.4.0', '24.0.0']) {
+    expect(await selectMcpNode('/synthetic', async () => version)).toBe(join('/synthetic', 'node'))
+  }
+})

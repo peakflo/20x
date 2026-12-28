@@ -1,3 +1,5 @@
+import * as mcpGateway from '../mcp-auth-proxy'
+import { mcpSessionRegistry } from '../mcp-session-registry'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi } from 'vitest'
 
@@ -62,6 +64,35 @@ it('keeps authenticated MCP config out of SDK argv and removes its private docum
   await session.streamTask
   await adapter.destroySession('s1', {} as any)
   expect(fs.existsSync(path)).toBe(false)
+})
+
+it('writes the native HTTP tool budget and closes clients when the harness process ends', async () => {
+  const { adapter, session } = createAdapterWithSession('synthetic-exit', [])
+  await adapter.initialize()
+  ;(adapter as any).findClaudeExecutable = vi.fn().mockResolvedValue('/usr/local/bin/claude')
+  vi.mocked(query).mockImplementation(() => (async function* () {})() as any)
+  const credential = mcpSessionRegistry.issue({ agentId: 'a', taskId: 't', scope: { taskId: 't', parentTaskId: null, artifactTaskId: null } })
+  const closed = vi.spyOn(mcpGateway, 'closeMcpCommandClients').mockResolvedValue()
+  try {
+    const config = {
+      agentId: 'a', taskId: 't', workspaceDir: '/tmp/workspace', mcpServers: {
+        'task-management': { type: 'http' as const, url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
+        relay: { type: 'http' as const, url: 'http://127.0.0.1:1234/relay', headers: { Authorization: credential.authorization } }
+      }
+    }
+    session.config = config
+    await adapter.sendPrompt('synthetic-exit', [{ type: MessagePartType.TEXT, text: 'hello' }], config)
+    const options = vi.mocked(query).mock.lastCall![0].options!
+    const fs = await vi.importActual<typeof import('node:fs')>('node:fs')
+    const document = JSON.parse(fs.readFileSync(options.extraArgs!['mcp-config']!, 'utf8'))
+    expect(document.mcpServers['task-management'].timeout).toBe(100_000_000)
+    expect(document.mcpServers.relay.timeout).toBe(100_000_000)
+    await session.streamTask
+    expect(closed).toHaveBeenCalledWith(credential.sessionId)
+  } finally {
+    await adapter.destroySession('synthetic-exit', {} as any)
+    closed.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId)
+  }
 })
 
 describe('ClaudeCodeAdapter speed mode', () => {

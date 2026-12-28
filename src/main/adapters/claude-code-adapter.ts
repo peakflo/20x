@@ -19,9 +19,11 @@ import type {
 import type { AdapterPromptSuggestion, AdapterUsageLimitsEvent, AdapterUsageReport, UsageLimitStop } from './coding-agent-adapter'
 import { SessionStatusType, MessagePartType, MessageRole } from './coding-agent-adapter'
 import { pickWindowsWhichMatch, resolveWindowsClaudeShim } from './claude-executable'
-import { routeMcpCommands, mcpCredentialForServers } from './mcp-command-config'
+import { routeMcpCommands, mcpCredentialForServers, closeMcpClientsForServers } from './mcp-command-config'
 import { claudeNeedsNativeMcp, claudeMcpEnvironment } from './claude-mcp-environment'
 import { writePrivateMcpConfig } from './private-mcp-config'
+import { claudeMcpTimeouts } from './claude-mcp-timeout'
+import type { McpServerConfig as AdapterMcpServerConfig } from './coding-agent-adapter'
 import { realHomeFor } from '../harness-instances'
 import { homedir } from 'os'
 import { open, writeFile, type FileHandle } from 'fs/promises'
@@ -1020,7 +1022,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     // headers carry a credential; retain the file while this query can read it.
     if (options.mcpServers && Object.values(options.mcpServers).some(server => 'headers' in server && Object.keys(server.headers ?? {}).length)) {
       session.privateMcpConfig?.dispose()
-      session.privateMcpConfig = writePrivateMcpConfig({ mcpServers: options.mcpServers })
+      session.privateMcpConfig = writePrivateMcpConfig({ mcpServers: claudeMcpTimeouts(options.mcpServers as Record<string, AdapterMcpServerConfig>, options.env ?? {}) })
       options.mcpServers = undefined
       options.extraArgs = { ...options.extraArgs, 'mcp-config': session.privateMcpConfig.path }
     }
@@ -1756,6 +1758,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         session.lastError = errMsg
       }
     } finally {
+      await closeMcpClientsForServers(session.config?.mcpServers)
       console.log('[ClaudeCodeAdapter] Stream consumption ended')
       // Always reset queryIterator when the stream ends (process exited).
       // Previously only error paths did this, leaving a truthy-but-exhausted

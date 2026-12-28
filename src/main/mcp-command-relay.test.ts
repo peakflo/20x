@@ -34,6 +34,7 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     if (statSync(bridge).mtimeMs < statSync(resolve('src/main/mcp-servers/http-bridge.ts')).mtimeMs) throw new Error('MCP bridge output is stale. Run pnpm build before this test.')
     directory = mkdtempSync(join(tmpdir(), '20x-mcp-synthetic-'))
     marker = join(directory, 'processes.jsonl')
+    if (process.env.TWENTYX_MCP_TEST_NODE) expect((await primeMcpWorkerRuntime())?.execPath).toBe(process.env.TWENTYX_MCP_TEST_NODE)
     await startMcpAuthProxy()
   })
   afterEach(async () => {
@@ -45,16 +46,16 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
   })
   const records = (): Array<{ kind: string; pid?: number; ppid?: number; name?: string }> => existsSync(marker)
     ? readFileSync(marker, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
-  function register(task = 'synthetic-task', idleMs?: number, maxConnections?: number) {
+  function register(task = 'synthetic-task', idleMs?: number, maxConnections?: number, disconnectGraceMs?: number) {
     const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: task,
       scope: { taskId: task, parentTaskId: null, artifactTaskId: task } })
     const url = registerMcpCommandTarget(credential.sessionId, 'synthetic-command', { command: process.execPath,
       args: [fixture, marker], cwd: directory,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', SYNTHETIC_MCP_ENV: 'synthetic-env', SYNTHETIC_SECRET_KEY: 'synthetic-secret' }
-    }, { workerPath: worker, idleMs, maxConnections })!
+    }, { workerPath: worker, idleMs, maxConnections, disconnectGraceMs })!
     return { credential, url }
   }
-  async function connect(url: string, authorization: string, useBridge = false): Promise<Client> {
+  async function connect(url: string, authorization: string, useBridge = false, noGet = false): Promise<Client> {
     const client = new Client({ name: 'synthetic-client', version: '1' }, { capabilities: {
       roots: {}, sampling: {}, elicitation: { form: {} }
     } })
@@ -71,7 +72,7 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
       await client.connect(new StdioClientTransport({ command: runtime.execPath, args: [standalone, file.path],
         env: runtime.env as Record<string, string> }))
     } else {
-      await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: authorization } } }))
+      await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: authorization } }, ...(noGet ? { fetch: async (input: Parameters<typeof fetch>[0], init?: RequestInit) => init?.method === 'GET' ? new Response(null, { status: 405 }) : fetch(input, init) } : {}) }))
     }
     clients.push(client)
     return client
@@ -196,6 +197,63 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     const replacement = await connect(url, credential.authorization)
     expect(JSON.stringify(await replacement.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
     expect(JSON.stringify(await second.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
+  })
+
+  it('reaps a used client closed without DELETE after the GET grace period', async () => {
+    const { credential, url } = register('synthetic-abandoned', 1000, 16, 100)
+    const client = await connect(url, credential.authorization)
+    await client.callTool({ name: 'echo', arguments: {} })
+    const pid = records().find(row => row.kind === 'start')!.pid!
+    await client.transport!.close()
+    await until(() => !alive(pid))
+  })
+
+  it('keeps state across a short GET reconnect and never idles a connected used client', async () => {
+    const { credential, url } = register('synthetic-reconnect', 60, 16, 2000)
+    const client = await connect(url, credential.authorization)
+    await client.callTool({ name: 'echo', arguments: {} })
+    const session = (client.transport as StreamableHTTPClientTransport).sessionId!
+    const pid = records().find(row => row.kind === 'start')!.pid!
+    await client.transport!.close()
+    const controller = new AbortController()
+    const headers = { Authorization: credential.authorization, 'mcp-session-id': session, Accept: 'application/json, text/event-stream' }
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const events = await fetch(url, { headers, signal: controller.signal })
+    expect(events.status).toBe(200)
+    try {
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(alive(pid)).toBe(true)
+      const reply = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 900, method: 'tools/call', params: { name: 'echo', arguments: {} } }) })
+      expect(await reply.text()).toContain(String(pid))
+      expect(records().filter(row => row.kind === 'start')).toHaveLength(1)
+    } finally { controller.abort(); await events.body?.cancel().catch(() => undefined) }
+    await until(() => !alive(pid))
+  })
+
+  it('pins a long request for a client that never opens GET, then expires its request lease', async () => {
+    const { credential, url } = register('synthetic-no-get', 1000, 16, 100)
+    const client = await connect(url, credential.authorization, false, true)
+    const controller = new AbortController()
+    const call = client.callTool({ name: 'slow', arguments: {} }, { signal: controller.signal })
+    const rejected = expect(call).rejects.toBeDefined()
+    await until(() => records().some(row => row.name === 'slow'))
+    const pid = records().find(row => row.kind === 'start')!.pid!
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(alive(pid)).toBe(true)
+    controller.abort(); await rejected
+    await until(() => !alive(pid))
+  })
+
+  it('reclaims the oldest disconnected client at the cap without waiting for its grace timer', async () => {
+    const { credential, url } = register('synthetic-cap-reclaim', 1000, 1, 5000)
+    const client = await connect(url, credential.authorization)
+    await client.callTool({ name: 'echo', arguments: {} })
+    const pid = records().find(row => row.kind === 'start')!.pid!
+    await client.transport!.close()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const replacement = await connect(url, credential.authorization)
+    expect(JSON.stringify(await replacement.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
+    expect(alive(pid)).toBe(false)
   })
 
   it('coalesces concurrent cold-client launches onto one guardian', async () => {

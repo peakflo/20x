@@ -1,5 +1,5 @@
 import { codexMcpEnvironment } from './mcp-native-environment'
-import { routeMcpCommands, mcpCredentialForServers } from './mcp-command-config'
+import { routeMcpCommands, mcpCredentialForServers, closeMcpClientsForServers } from './mcp-command-config'
 /**
  * Codex App Server adapter.
  *
@@ -872,6 +872,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       console.log('[CodexAppServerAdapter] stderr:', chunk.toString())
     })
     child.on('exit', (code, signal) => {
+      void closeMcpClientsForServers(config.mcpServers).catch(() => undefined)
       console.log(`[CodexAppServerAdapter] process exited: code=${code}, signal=${signal}`)
       this.flushPendingUsage(session)
       if (code !== 0 && code !== null) {

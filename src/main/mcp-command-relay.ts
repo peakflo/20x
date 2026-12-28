@@ -20,20 +20,33 @@ class McpCommandConnection {
   private queued: RpcMessage[] = []
   private queuedBytes = 0
   private resetting?: Promise<void>
+  private lastActivity = Date.now()
+  private disconnectedSince = Date.now()
 
   constructor(
     private readonly supervisor: McpCommandSupervisor,
     private readonly spec: McpCommandSpec,
     private readonly idleMs = 5 * 60 * 1000,
-    private readonly onClosed: () => void = () => undefined
+    private readonly onClosed: () => void = () => undefined,
+    private readonly disconnectGraceMs = 60_000
   ) {}
+
+  /** A missing GET is a lease, not proof of a dead client. Pending work pins it. */
+  disconnectedAt(): number | undefined {
+    if (this.eventSignal && !this.eventSignal.aborted || this.pending.size || this.clientPending.size) return undefined
+    return Math.max(this.disconnectedSince, this.lastActivity)
+  }
 
   private armIdle(): void {
     clearTimeout(this.idleTimer)
-    if (!this.used && !this.pending.size && !this.clientPending.size && this.transport) {
+    if (!this.transport || this.pending.size || this.clientPending.size) return
+    const disconnected = this.disconnectedAt()
+    if (disconnected !== undefined) {
+      this.idleTimer = setTimeout(() => { void this.reset() }, Math.max(1, this.disconnectGraceMs - (Date.now() - disconnected)))
+    } else if (!this.used) {
       this.idleTimer = setTimeout(() => { void this.reset() }, this.idleMs)
-      this.idleTimer.unref()
     }
+    this.idleTimer?.unref()
   }
 
   private reset(failed = false, diagnostic = ''): Promise<void> {
@@ -90,6 +103,7 @@ class McpCommandConnection {
         const id = message.params?.requestId
         if (typeof id === 'string' || typeof id === 'number') this.pending.delete(id)
       }
+      this.lastActivity = Date.now()
       clearTimeout(this.idleTimer)
       void this.supervisor.start(key, this.spec, {
         message: (raw) => {
@@ -114,6 +128,7 @@ class McpCommandConnection {
           } else {
             void transport.send(outgoing, { relatedRequestId }).catch(() => undefined)
           }
+          this.lastActivity = Date.now()
           this.armIdle()
         },
         closed: diagnostic => { if (this.transport === transport) void this.reset(true, diagnostic) }
@@ -152,8 +167,14 @@ class McpCommandConnection {
     const response = await transport.handleRequest(request)
     if (request.method === 'GET' && response.ok) {
       this.eventSignal = request.signal
+      this.lastActivity = Date.now()
+      this.armIdle()
       request.signal.addEventListener('abort', () => {
-        if (this.eventSignal === request.signal) this.eventSignal = undefined
+        if (this.eventSignal === request.signal) {
+          this.eventSignal = undefined
+          this.disconnectedSince = Date.now()
+          this.armIdle()
+        }
       }, { once: true })
       const queued = this.queued
       this.queued = []
@@ -170,13 +191,17 @@ export class McpCommandRelay {
   private opening = new Set<McpCommandConnection>()
   private ended = false
   constructor(private supervisor: McpCommandSupervisor, private spec: McpCommandSpec,
-    private idleMs = 5 * 60 * 1000, private cap = 16) {}
+    private idleMs = 5 * 60 * 1000, private cap = 16, private disconnectGraceMs = 60_000) {}
   sessionIds(): Set<string> { return new Set(this.sessions.keys()) }
   async close(): Promise<void> {
     this.ended = true
-    await Promise.all([...new Set([...this.sessions.values(), ...this.opening])].map(connection => connection.close()))
+    await this.closeClients()
+  }
+  async closeClients(): Promise<void> {
+    const clients = [...new Set([...this.sessions.values(), ...this.opening])]
     this.sessions.clear()
     this.opening.clear()
+    await Promise.all(clients.map(connection => connection.close()))
   }
   async handle(request: Request, body?: Buffer): Promise<Response> {
     if (this.ended) return Response.json({ error: 'mcp_session_ended' }, { status: 401 })
@@ -191,11 +216,16 @@ export class McpCommandRelay {
     let method: string | undefined
     try { method = body?.length ? JSON.parse(body.toString()).method : undefined } catch { /* invalid */ }
     if (method !== 'initialize') return Response.json({ error: 'mcp_initialize_required' }, { status: 404 })
-    if (this.sessions.size + this.opening.size >= this.cap) return Response.json({ error: 'mcp_connection_limit' }, { status: 429 })
+    if (this.sessions.size + this.opening.size >= this.cap) {
+      const oldest = [...this.sessions.values()].filter(client => client.disconnectedAt() !== undefined)
+        .sort((a, b) => a.disconnectedAt()! - b.disconnectedAt()!)[0]
+      if (oldest) await oldest.close()
+      if (this.sessions.size + this.opening.size >= this.cap) return Response.json({ error: 'mcp_connection_limit' }, { status: 429 })
+    }
     const connection: McpCommandConnection = new McpCommandConnection(this.supervisor, this.spec, this.idleMs, () => {
       for (const [key, value] of this.sessions) if (value === connection) this.sessions.delete(key)
       this.opening.delete(connection)
-    })
+    }, this.disconnectGraceMs)
     this.opening.add(connection)
     try {
       const response = await connection.handle(request, body)

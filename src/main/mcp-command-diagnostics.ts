@@ -26,7 +26,14 @@ export class McpStderrTail {
 
 /** Include explicit values and structured configuration, not just secret-looking names. */
 export function mcpDiagnosticSecrets(env: NodeJS.ProcessEnv, args: string[], extra: string[] = []): string[] {
-  const secrets = [...extra, ...Object.values(env).filter((value): value is string => !!value), ...args]
+  const harmless = /^(?:PATH|HOME|USER|USERNAME|LOGNAME|SHELL|TERM|COLORTERM|LANG|LC_.*|TZ|TMPDIR|TMP|TEMP|SYSTEMROOT|WINDIR|NODE_ENV|NODE_NO_WARNINGS|ELECTRON_RUN_AS_NODE|NO_COLOR|FORCE_COLOR)$/i
+  const secretName = /TOKEN|SECRET|PASSWORD|PASSWD|API.?KEY|AUTHORIZATION|CREDENTIAL|COOKIE/i
+  const secrets = [...extra.filter(value => value.length >= 3),
+    ...Object.entries(env).filter(([name, value]) => !harmless.test(name) && !!value && value.length >= (secretName.test(name) ? 3 : 4)).map(([, value]) => value!),
+    ...args.filter(value => value.length >= 4 && (!value.startsWith('-') || value.includes('=')))]
+  for (let index = 0; index < args.length - 1; index++) {
+    if (args[index].startsWith('-') && !args[index].includes('=') && secretName.test(args[index]) && args[index + 1].length >= 3) secrets.push(args[index + 1])
+  }
   for (const value of [...secrets]) {
     const equal = value.indexOf('=')
     if (equal >= 0) secrets.push(value.slice(equal + 1))
@@ -44,5 +51,5 @@ export function mcpDiagnosticSecrets(env: NodeJS.ProcessEnv, args: string[], ext
       secrets.push(url.username, url.password, ...url.searchParams.values())
     } catch { /* not a URL */ }
   }
-  return [...new Set(secrets.filter(Boolean))]
+  return [...new Set(secrets.filter(value => value.length >= 3))]
 }

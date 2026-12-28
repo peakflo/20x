@@ -152,7 +152,7 @@ export function registerMcpProxyTarget(
 /** Register a lazy command transport on this same authenticated gateway. */
 export function registerMcpCommandTarget(
   sessionId: string, serverKey: string, spec: McpCommandSpec,
-  options: { workerPath?: string; idleMs?: number; maxConnections?: number; isAllowed?: () => boolean } = {}
+  options: { workerPath?: string; idleMs?: number; maxConnections?: number; disconnectGraceMs?: number; isAllowed?: () => boolean } = {}
 ): string | null {
   if (!port) return null
   const signature = createHash('sha256').update(JSON.stringify({ ...spec, env: Object.fromEntries(Object.entries(spec.env).sort(([a], [b]) => a.localeCompare(b))) })).digest('hex')
@@ -171,8 +171,14 @@ export function registerMcpCommandTarget(
   sessionOwners.set(id, sessionId)
   upstreamSessions.set(id, new Set())
   if (options.isAllowed) routePolicies.set(id, options.isAllowed)
-  commandRoutes.set(id, new McpCommandRelay(supervisor, spec, options.idleMs, options.maxConnections))
+  commandRoutes.set(id, new McpCommandRelay(supervisor, spec, options.idleMs, options.maxConnections, options.disconnectGraceMs))
   return `http://127.0.0.1:${port}/${id}`
+}
+
+/** A known harness exit ends its clients, without revoking the host session. */
+export async function closeMcpCommandClients(sessionId: string): Promise<void> {
+  await Promise.all([...commandRoutes.entries()].filter(([id]) => sessionOwners.get(id) === sessionId)
+    .map(([, relay]) => relay.closeClients()))
 }
 
 /** Await process exit after the credential has already been revoked. */
@@ -429,6 +435,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!hopHeaders.has(key) && !['content-encoding', 'content-length', 'set-cookie', 'www-authenticate', 'cache-control'].includes(key)) responseHeaders[key] = value
     })
     res.writeHead(response.status, responseHeaders)
+    if (command && req.method === 'GET' && response.ok) res.flushHeaders()
     if (response.body) await pipeline(Readable.fromWeb(response.body as never), res, { signal: controller.signal })
     else res.end()
   } catch {

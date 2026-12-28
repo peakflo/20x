@@ -19,3 +19,10 @@ it('removes values in structured environment config and short command credential
   expect(tail.read()).toContain('diagnostic remains')
   expect(tail.read()).not.toMatch(/abc|synthetic-json-secret/)
 })
+
+it('keeps harmless paths, switches and short values readable while hiding secrets', () => {
+  const tail = new McpStderrTail(mcpDiagnosticSecrets({ NODE_NO_WARNINGS: '1', HOME: '/synthetic/home', PATH: '/bin', CUSTOM: '1', API_KEY: 'synthetic-real-secret' }, ['--verbose', '1', '--password=abc', '--api-key', 'xyz']))
+  tail.append('Error 1 in /synthetic/home /bin --verbose: abc xyz synthetic-real-secret')
+  expect(tail.read()).toContain('Error 1 in /synthetic/home /bin --verbose')
+  expect(tail.read()).not.toMatch(/abc|xyz|synthetic-real-secret/)
+})

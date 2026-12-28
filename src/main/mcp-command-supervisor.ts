@@ -41,7 +41,7 @@ export class McpCommandSupervisor {
       const runtime = await primeMcpWorkerRuntime({ PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
         TEMP: process.env.TEMP, SystemRoot: process.env.SystemRoot })
       if (this.ended) throw new Error('MCP session has ended')
-      if (!runtime) throw new Error('MCP command relay needs Node.js 22 or newer')
+      if (!runtime) throw new Error('MCP command relay needs Node.js 22.13 or newer (23.x requires 23.4)')
       this.worker = fork(unpackedMcpWorkerPath(this.workerPath), [], {
         execPath: runtime.execPath, execArgv: [], env: runtime.env,
         stdio: ['ignore', 'ignore', 'ignore', 'ipc']
