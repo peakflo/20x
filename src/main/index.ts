@@ -334,7 +334,7 @@ async function shutdownAppServices(): Promise<void> {
   mcpToolCaller?.destroy()
   oauthManager?.destroy()
   stopSecretBroker()
-  stopMcpAuthProxy()
+  await stopMcpAuthProxy()
   stopMobileApiServer()
   stopTaskApiServer()
 

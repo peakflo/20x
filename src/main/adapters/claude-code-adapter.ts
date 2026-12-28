@@ -19,6 +19,8 @@ import type {
 import type { AdapterPromptSuggestion, AdapterUsageLimitsEvent, AdapterUsageReport, UsageLimitStop } from './coding-agent-adapter'
 import { SessionStatusType, MessagePartType, MessageRole } from './coding-agent-adapter'
 import { pickWindowsWhichMatch, resolveWindowsClaudeShim } from './claude-executable'
+import { routeMcpCommands, mcpCredentialForServers } from './mcp-command-config'
+import { claudeNeedsNativeMcp, claudeMcpEnvironment } from './claude-mcp-environment'
 import { writePrivateMcpConfig } from './private-mcp-config'
 import { realHomeFor } from '../harness-instances'
 import { homedir } from 'os'
@@ -981,15 +983,6 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       ...(config.suggestNextPrompt ? { promptSuggestions: true } : {}),
     }
 
-    // The SDK puts mcpServers JSON on argv. Use the CLI's file input when
-    // headers carry a credential; retain the file while this query can read it.
-    if (config.mcpServers && Object.values(config.mcpServers).some(server => Object.keys(server.headers ?? {}).length)) {
-      session.privateMcpConfig?.dispose()
-      session.privateMcpConfig = writePrivateMcpConfig({ mcpServers: config.mcpServers })
-      options.mcpServers = undefined
-      options.extraArgs = { ...options.extraArgs, 'mcp-config': session.privateMcpConfig.path }
-    }
-
     // Determine session continuation mode
     if (isFirstPrompt && session.isResumed) {
       // First prompt after resume: use resume to load persisted session
@@ -1005,6 +998,32 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       options.continue = true
     }
     // Otherwise: brand-new session, no continue/resume needed
+
+    if (mcpCredentialForServers(config.mcpServers) && Object.values(config.mcpServers ?? {}).some(server => server.type === 'stdio')) {
+      let native = claudeNeedsNativeMcp(config.workspaceDir, options.env ?? {})
+      try {
+        const resolved = await ClaudeAgentSDK.resolveSettings({ cwd: config.workspaceDir, settingSources: ['user', 'project', 'local'] })
+        native ||= resolved.sources.some(source => source.settings.env || ['allowedMcpServers', 'deniedMcpServers', 'allowManagedMcpServersOnly', 'managedMcpServers', 'policyHelper'].some(key => key in source.settings))
+      } catch { native = true }
+      if (!native) {
+        // Fix the new CLI's UUID before its child environment needs that ID.
+        if (!options.resume && !options.continue) options.sessionId = sessionId
+        options.mcpServers = routeMcpCommands(config.mcpServers,
+          claudeMcpEnvironment(options.env ?? {}, config.workspaceDir, options.resume || session.sessionId || sessionId), config.workspaceDir) as Record<string, McpServerConfig>
+      } else {
+        console.log('[ClaudeCodeAdapter] Keeping native stdio MCP for Claude settings or policy')
+        options.mcpServers = routeMcpCommands(Object.fromEntries(Object.entries(config.mcpServers ?? {}).map(([name, server]) =>
+          [name, { ...server, stdioMode: 'direct' as const }])), options.env ?? {}, config.workspaceDir) as Record<string, McpServerConfig>
+      }
+    }
+    // The SDK puts mcpServers JSON on argv. Use the CLI's file input when
+    // headers carry a credential; retain the file while this query can read it.
+    if (options.mcpServers && Object.values(options.mcpServers).some(server => 'headers' in server && Object.keys(server.headers ?? {}).length)) {
+      session.privateMcpConfig?.dispose()
+      session.privateMcpConfig = writePrivateMcpConfig({ mcpServers: options.mcpServers })
+      options.mcpServers = undefined
+      options.extraArgs = { ...options.extraArgs, 'mcp-config': session.privateMcpConfig.path }
+    }
 
     console.log('[ClaudeCodeAdapter] Starting query with options:', {
       cwd: options.cwd,

@@ -1,0 +1,211 @@
+// Opt-in local smoke test. Provider refresh tokens are never copied or used.
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const cp = require('node:child_process')
+const assert = require('node:assert/strict')
+const { createServer } = require('node:http')
+const { once } = require('node:events')
+const { _electron } = require(process.env.TWENTYX_PLAYWRIGHT_PATH || 'playwright-core')
+const repo = path.resolve(process.env.TWENTYX_MCP_SMOKE_REPO || path.join(__dirname, '../..'))
+const mode = process.argv[2] || 'boot'
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), '20x-mcp-live-')))
+fs.chmodSync(root, 0o700)
+const home = path.join(root, 'home')
+fs.mkdirSync(home, { mode: 0o700 })
+const providerHome = path.join(root, 'provider')
+fs.mkdirSync(providerHome, { mode: 0o700 })
+const credentials = []
+const writePrivate = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 })
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const env = Object.fromEntries(['PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'TMP', 'TEMP', 'DISPLAY', 'SSH_AUTH_SOCK'].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []))
+Object.assign(env, { HOME: home, TWENTYX_MCP_SMOKE_ROOT: root, TWENTYX_MCP_SMOKE_REPO: repo })
+if (mode !== 'boot') {
+  assert.equal(process.env.TWENTYX_MCP_SMOKE_ALLOW_LIVE, '1', 'Set the explicit live-test flag before reading an installed login')
+  if (mode === 'claude-code') {
+    const original = JSON.parse(cp.execFileSync('/usr/bin/security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })).claudeAiOauth
+    assert(original?.accessToken && original.expiresAt > Date.now() + 10 * 60 * 1000, 'No safely reusable Claude access token')
+    credentials.push(original.accessToken)
+    env.CLAUDE_CODE_OAUTH_TOKEN = original.accessToken
+    env.CLAUDE_CONFIG_DIR = providerHome
+  } else if (mode === 'codex') {
+    const original = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.codex/auth.json'), 'utf8'))
+    const payload = JSON.parse(Buffer.from(original.tokens.access_token.split('.')[1], 'base64url'))
+    assert(payload.exp * 1000 > Date.now() + 10 * 60 * 1000, 'No safely reusable Codex access token')
+    credentials.push(original.tokens.access_token, original.tokens.id_token)
+    writePrivate(path.join(providerHome, 'auth.json'), { ...original, tokens: { ...original.tokens, refresh_token: '' } })
+    env.CODEX_HOME = providerHome
+  } else if (mode !== 'cursor') throw new Error('Supported live modes: claude-code, codex, cursor')
+}
+
+let app
+let oauthServer
+let rawLogs = ''
+let refreshes = 0
+let access = 'synthetic-a0'
+let refresh = 'synthetic-r0'
+let expires = 0
+const oauthCalls = []
+const marker = path.join(root, 'command.jsonl')
+let taskId
+let sessionId
+const redact = text => credentials.reduce((result, value) => result.split(value).join('[provider credential]'), text)
+async function main() {
+  oauthServer = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = Buffer.concat(chunks).toString()
+    if (req.url === '/token') {
+      const params = new URLSearchParams(body)
+      if (params.get('refresh_token') !== refresh) { res.writeHead(400); res.end('{"error":"invalid_grant"}'); return }
+      refreshes++
+      access = `synthetic-a${refreshes}`
+      refresh = `synthetic-r${refreshes}`
+      expires = Date.now() + 3000
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ access_token: access, refresh_token: refresh, expires_in: 3 }))
+      return
+    }
+    if (req.headers.authorization !== `Bearer ${access}` || Date.now() >= expires) { res.writeHead(401); res.end('{}'); return }
+    if (req.method === 'GET') { res.writeHead(405); res.end(); return }
+    const message = JSON.parse(body)
+    let result
+    if (message.method === 'initialize') result = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'synthetic-oauth', version: '1' } }
+    else if (message.method === 'tools/list') result = { tools: [{ name: 'echo', description: 'Return the synthetic test message', inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] } }] }
+    else if (message.method === 'tools/call') {
+      oauthCalls.push({ message: message.params.arguments.message, generation: refreshes })
+      result = { content: [{ type: 'text', text: JSON.stringify({ message: message.params.arguments.message, generation: refreshes, source: 'synthetic OAuth' }) }] }
+    }
+    if (message.id === undefined) { res.writeHead(202); res.end(); return }
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+  })
+  oauthServer.listen(0, '127.0.0.1')
+  await once(oauthServer, 'listening')
+  const base = `http://127.0.0.1:${oauthServer.address().port}`
+  env.TWENTYX_MCP_SMOKE_OAUTH_PORT = String(oauthServer.address().port)
+  const started = performance.now()
+  app = await _electron.launch({ executablePath: require(path.join(repo, 'node_modules/electron')),
+    args: ['--use-mock-keychain', path.join(__dirname, 'isolated-app.cjs')], cwd: repo, env, timeout: 60000 })
+  app.process().stdout.on('data', value => { rawLogs += value; fs.writeFileSync(path.join(root, 'app-redacted.log'), redact(rawLogs), { mode: 0o600 }) })
+  app.process().stderr.on('data', value => { rawLogs += value; fs.writeFileSync(path.join(root, 'app-redacted.log'), redact(rawLogs), { mode: 0o600 }) })
+  app.on('close', () => console.log('SMOKE_APP_CLOSED'))
+  const page = await app.firstWindow()
+  page.on('crash', () => console.log('SMOKE_PAGE_CRASHED'))
+  page.on('close', () => console.log('SMOKE_PAGE_CLOSED'))
+  await page.waitForFunction(() => !!window.electronAPI?.db, null, { timeout: 60000 })
+  console.log('SMOKE_WINDOW_READY')
+  assert.equal(await app.evaluate(() => global.__mcpSmoke.profile()), path.join(root, 'profile'))
+  const bootMs = Math.round(performance.now() - started)
+  const bootProcesses = (await app.evaluate(() => global.__mcpSmoke.processes())).trim().split('\n').length
+  if (mode === 'boot') { console.log(JSON.stringify({ mode, commit: cp.execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), bootMs, bootProcesses })); return }
+  const serverIds = await app.evaluate(async (_, { base, marker, node, fixture }) => {
+    const api = { mcpServers: { create: (...args) => global.__mcpSmoke.call('mcp:create', ...args) } }
+    const oauth = await api.mcpServers.create({ name: 'synthetic-oauth', type: 'remote', url: `${base}/mcp`,
+      oauth_metadata: { resource_url: `${base}/mcp`, authorization_server_url: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, client_id: 'synthetic-client', registration_method: 'manual', discovered_at: new Date().toISOString() } })
+    const command = await api.mcpServers.create({ name: 'synthetic-command', type: 'local', command: node,
+      args: [fixture, marker], environment: { SYNTHETIC_MCP_ENV: 'synthetic-live-env' } })
+    return [oauth.id, command.id]
+  }, { base, marker, node: process.execPath, fixture: path.join(repo, 'test/fixtures/mcp/command-server.mjs') })
+  console.log('SMOKE_SERVERS_CREATED')
+  await app.evaluate((_, input) => global.__mcpSmoke.seedOAuth(input), { serverId: serverIds[0], access, refresh })
+  console.log('SMOKE_OAUTH_SEEDED')
+  // The built-in account resolves through this test process's private HOME overrides.
+  const instance = null
+  const task = await app.evaluate(async (_, { mode, serverIds, instance }) => {
+    const api = { agents: { create: (...args) => global.__mcpSmoke.call('agent:create', ...args) }, db: { createTask: (...args) => global.__mcpSmoke.call('db:createTask', ...args), updateTask: (...args) => global.__mcpSmoke.call('db:updateTask', ...args) } }
+    const agent = await api.agents.create({ name: `Synthetic ${mode}`, server_url: 'http://127.0.0.1:1', config: {
+      coding_agent: mode, auth_method: 'subscription', permission_mode: 'allow', harness_instance_id: instance?.id,
+      mcp_servers: serverIds, system_prompt: 'This is an isolated local test. Use only the three named MCP servers. Do not run shell commands, inspect credentials, edit files, or use other services.'
+    } })
+    const task = await api.db.createTask({ title: `Synthetic MCP test ${mode}`, description: 'Local MCP transport test with synthetic data.', status: 'not_started', repos: [] })
+    return api.db.updateTask(task.id, { agent_id: agent.id })
+  }, { mode, serverIds, instance })
+  taskId = task.id
+  assert.equal(fs.existsSync(marker), false)
+  const agentId = task.agent_id
+  const startedSession = await app.evaluate((_, { agentId, taskId }) => global.__mcpSmoke.call('agentSession:start', agentId, taskId, undefined, true), { agentId, taskId })
+  sessionId = startedSession.sessionId
+  const prompt = message => `Use MCP only. First call task-management get_task with task_id=${taskId}. Then call synthetic-oauth echo with message=${message}. Then call synthetic-command echo with message=${message}. Return one short completion line. Do not run commands or call other tools.`
+  async function send(message) {
+    const before = oauthCalls.length
+    console.log('SMOKE_SEND', message)
+    await app.evaluate((_, { sessionId, taskId, agentId, message }) => global.__mcpSmoke.call('agentSession:send', sessionId, message, taskId, agentId), { sessionId, taskId, agentId, message: prompt(message) })
+    console.log('SMOKE_SENT', message)
+    const deadline = Date.now() + 120000
+    while (Date.now() < deadline) {
+      const text = fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : ''
+      const snapshot = await app.evaluate((_, taskId) => global.__mcpSmoke.transcript(taskId), taskId)
+      const serialized = JSON.stringify(snapshot)
+      if (snapshot.parts.some(part => /Invalid User API Key|sign in to continue|not authenticated/i.test(part.content ?? ''))) throw new Error('The isolated harness has no valid sign-in')
+      assert(!credentials.some(value => serialized.includes(value)), 'A provider credential reached the transcript')
+      const toolParts = snapshot.parts.filter(part => part.tool && /get_task$/.test(part.tool.name ?? ''))
+      const taskRead = toolParts.some(part => ['completed', 'success'].includes(part.tool.status) && !part.tool.error && JSON.stringify(part.tool.output).includes('Synthetic MCP test'))
+      const commandRead = text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)).some(row => row.kind === 'request' && row.name === 'echo' && row.message === message)
+      if (oauthCalls.length > before && commandRead && taskRead) return snapshot
+      await sleep(1000)
+    }
+    throw new Error('The real harness did not complete the three MCP calls')
+  }
+  await send('synthetic-first')
+  const firstGeneration = oauthCalls.at(-1).generation
+  await sleep(3500)
+  const transcript = await send('synthetic-after-expiry')
+  assert(oauthCalls.at(-1).generation > firstGeneration, 'The held OAuth token did not refresh during the session')
+  const processLines = await app.evaluate(() => global.__mcpSmoke.processes())
+  assert(!processLines.includes('Bearer '), 'A bearer credential reached process arguments')
+  const rows = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const starts = rows.filter(row => row.kind === 'start')
+  assert(starts.length === 1, 'A session started more than one command process')
+  for (const row of starts) assert(processLines.split('\n').some(line => new RegExp(`^\\s*${row.ppid}\\s`).test(line) && line.includes('command-worker.js')), 'The real harness used native stdio instead of the relay')
+  await app.evaluate((_, taskId) => global.__mcpSmoke.call('agentSession:stopByTaskId', taskId), taskId)
+  for (const row of starts) {
+    let live = true
+    const deadline = Date.now() + 4000
+    while (live && Date.now() < deadline) {
+      try { process.kill(row.pid, 0); await sleep(20) } catch { live = false }
+    }
+    assert(!live, 'A command process survived session end')
+  }
+  let resumed = false
+  let restarted = false
+  if (process.env.TWENTYX_MCP_SMOKE_RESUME === '1') {
+    async function resumeAndCheck(message) {
+      const result = await app.evaluate((_, { agentId, taskId, sessionId }) => global.__mcpSmoke.call('agentSession:resume', agentId, taskId, sessionId), { agentId, taskId, sessionId })
+      assert(!result.ended, 'The saved harness session could not resume')
+      sessionId = result.sessionId
+      await send(message)
+      await app.evaluate((_, taskId) => global.__mcpSmoke.call('agentSession:stopByTaskId', taskId), taskId)
+      const records = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.kind === 'start')
+      for (const row of records) assert.throws(() => process.kill(row.pid, 0), 'A resumed command process survived session end')
+    }
+    await resumeAndCheck('synthetic-after-resume')
+    resumed = true
+    await app.close()
+    app = await _electron.launch({ executablePath: require(path.join(repo, 'node_modules/electron')),
+      args: ['--use-mock-keychain', path.join(__dirname, 'isolated-app.cjs')], cwd: repo, env, timeout: 60000 })
+    app.process().stdout.on('data', value => { rawLogs += value })
+    app.process().stderr.on('data', value => { rawLogs += value })
+    const restartedPage = await app.firstWindow()
+    await restartedPage.waitForFunction(() => !!window.electronAPI?.db)
+    await resumeAndCheck('synthetic-after-app-restart')
+    restarted = true
+  }
+  assert(!credentials.some(value => rawLogs.includes(value)), 'A provider credential reached app logs')
+  console.log(JSON.stringify({ mode, bootMs, bootProcesses, taskManagement: 'tested live', oauth: 'real harness with local fake server',
+    resumed, restarted, oauthCalls: oauthCalls.length, firstGeneration, finalGeneration: oauthCalls.at(-1).generation,
+    commandStarts: starts.length, commandProcessesAfterStop: 0, bearerOnArgv: false, providerTokenInTranscript: false,
+    transcriptParts: Array.isArray(transcript.parts) ? transcript.parts.length : undefined }))
+}
+
+main().catch(error => { console.error('SMOKE_FAILED', error.name, redact(error.stack)); process.exitCode = 1 }).finally(async () => {
+  if (app) {
+    try { if (taskId) await app.evaluate((_, taskId) => global.__mcpSmoke.call('agentSession:stopByTaskId', taskId), taskId) } catch {}
+    try { await app.close() } catch { app.process().kill('SIGTERM') }
+  }
+  if (oauthServer) { oauthServer.closeAllConnections(); await new Promise(resolve => oauthServer.close(resolve)) }
+  // Keep only redacted diagnostics in this private temporary directory.
+  fs.writeFileSync(path.join(root, 'app-redacted.log'), redact(rawLogs), { mode: 0o600 })
+  fs.rmSync(providerHome, { recursive: true, force: true })
+  console.log('SMOKE_PRIVATE_ROOT', root)
+})

@@ -69,6 +69,8 @@ export default defineConfig({
           // Built from the TypeScript entry, which shares every tool definition
           // with the in-process endpoint. A duplicate hand-maintained .js copy
           // used to be the build input, and the two copies could drift apart.
+          'mcp-servers/command-worker': resolve(__dirname, 'src/main/mcp-servers/command-worker.ts'),
+          'mcp-servers/http-bridge': resolve(__dirname, 'src/main/mcp-servers/http-bridge.ts'),
           'mcp-servers/task-management-mcp': resolve(__dirname, 'src/main/mcp-servers/task-management-mcp.ts')
         },
         output: {

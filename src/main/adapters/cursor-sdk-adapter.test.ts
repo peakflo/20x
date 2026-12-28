@@ -1,3 +1,5 @@
+import { mcpSessionRegistry } from '../mcp-session-registry'
+import * as gateway from '../mcp-auth-proxy'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -855,4 +857,28 @@ describe('CursorSdkAdapter.whoAmI', () => {
     expect(result.reason).toMatch(/plan doesn't support the sdk/i)
     expect(result.reason).toMatch(/plan_required/i)
   })
+})
+
+it.skipIf(process.platform === 'win32')('gives the Cursor SDK named HTTP entries on create and resume, without the command settings', async () => {
+  const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: 'synthetic', scope: {
+    taskId: 'synthetic', parentTaskId: null, artifactTaskId: 'synthetic'
+  } })
+  const relay = vi.spyOn(gateway, 'registerMcpCommandTarget').mockReturnValue('http://127.0.0.1:1234/command')
+  try {
+    const adapter = new CursorSdkAdapter({ db: makeMockDb() })
+    sdkMocks.AgentCreateMock.mockResolvedValue(makeFakeAgent('synthetic-agent'))
+    sdkMocks.AgentResumeMock.mockResolvedValue(makeFakeAgent('synthetic-agent'))
+    const config = baseConfig({ mcpServers: {
+      'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
+      synthetic: { type: 'stdio', command: 'synthetic-command', args: [] }
+    } })
+    await adapter.createSession(config)
+    await adapter.resumeSession('synthetic-agent', config)
+    for (const mock of [sdkMocks.AgentCreateMock, sdkMocks.AgentResumeMock]) {
+      const args = mock.mock.calls.at(-1)![mock === sdkMocks.AgentResumeMock ? 1 : 0]
+      expect(args.mcpServers.synthetic).toEqual({ type: 'http', url: 'http://127.0.0.1:1234/command', headers: { Authorization: credential.authorization } })
+      expect(Object.keys(args.mcpServers)).toEqual(['task-management', 'synthetic'])
+    }
+    expect(relay).toHaveBeenCalledTimes(2)
+  } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
 })

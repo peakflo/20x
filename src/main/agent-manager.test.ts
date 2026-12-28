@@ -86,6 +86,7 @@ vi.mock('./adapters/codex-app-server-adapter', () => ({ CodexAppServerAdapter: v
 vi.mock('./adapters/pi-adapter', () => ({ PiAdapter: vi.fn() }))
 vi.mock('./mcp-auth-proxy', () => ({
   getMcpAuthProxyPort: vi.fn(() => 4567),
+  waitForMcpSessionCleanup: vi.fn(async () => undefined),
   registerMcpProxyTarget: vi.fn((key: string) => `http://127.0.0.1:4567/${key}`),
 }))
 vi.mock('./task-api-server', () => ({ getTaskApiPort: vi.fn(), getTaskApiToken: vi.fn(() => 'test-task-api-token'), waitForTaskApiServer: vi.fn() }))

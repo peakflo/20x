@@ -31,7 +31,7 @@ import { buildTaskMcpUrl } from './task-mcp-endpoint'
 import { guardChildStreams, writeToChildStdin } from './child-stream-guards'
 import { randomUUID } from 'crypto'
 import { registerSecretSession, unregisterSecretSession, getSecretBrokerPort, writeSecretShellWrapper } from './secret-broker'
-import { registerMcpProxyTarget, getMcpAuthProxyPort } from './mcp-auth-proxy'
+import { registerMcpProxyTarget, getMcpAuthProxyPort, waitForMcpSessionCleanup } from './mcp-auth-proxy'
 import { analytics } from './analytics-service'
 import { UsageTracker, type UsageLimitsProbeTarget } from './usage/usage-tracker'
 import { RateTableService } from './usage/usage-pricing-service'
@@ -1605,12 +1605,13 @@ export class AgentManager extends EventEmitter {
     return credential
   }
 
-  private revokeMcpCredential(agentId: string, taskId: string): void {
+  private revokeMcpCredential(agentId: string, taskId: string): string | undefined {
     const key = JSON.stringify([agentId, taskId])
     const credential = this.mcpCredentials.get(key)
     if (credential) mcpSessionRegistry.revoke(credential.sessionId)
     this.mcpCredentials.delete(key)
     this.mcpUnavailableWarnings.delete(key)
+    return credential?.sessionId
   }
 
   private async buildMcpServersForAdapter(agentId: string, opts?: { sessionTaskId?: string; ensureTaskManagement?: boolean; taskScope?: { taskId: string; parentTaskId: string }; artifactTaskId?: string }): Promise<Record<string, McpServerConfig>> {
@@ -1638,6 +1639,9 @@ export class AgentManager extends EventEmitter {
       } else if (mcpServer.type === 'local') {
         result[mcpRuntimeName(mcpServer)] = {
           type: 'stdio',
+          stdioMode: typeof entry === 'string' ? undefined : entry.stdioMode,
+          isAllowed: () => (this.db.getAgent(agentId)?.config?.mcp_servers ?? []).some(assigned =>
+            (typeof assigned === 'string' ? assigned : assigned.serverId) === mcpServer.id),
           command: mcpServer.command,
           args: mcpServer.args,
           env: { ...mcpServer.environment }
@@ -2217,10 +2221,10 @@ export class AgentManager extends EventEmitter {
       return { type: 'Local (HTTP, in-process)', detail: '**Endpoint:** Provided through the session MCP configuration.' }
     }
     if (injected?.type === 'stdio') {
-      return { type: 'Local (stdio)', detail: `**Command:** \`${injected.command} ${(injected.args || []).join(' ')}\`` }
+      return { type: 'Local (stdio)', detail: 'Launch settings are held by 20x.' }
     }
     return entry.server.type === 'local'
-      ? { type: 'Local (stdio)', detail: `**Command:** \`${entry.server.command} ${entry.server.args.join(' ')}\`` }
+      ? { type: 'Local (stdio)', detail: 'Launch settings are held by 20x.' }
       : { type: 'Remote (HTTP)', detail: `**URL:** \`${entry.server.url}\`` }
   }
 
@@ -5602,9 +5606,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     this.promptSuggestions.endSession(sessionId)
 
     this.stopAdapterPolling(sessionId)
-    this.revokeMcpCredential(session.agentId, session.taskId)
+    const credentialId = this.revokeMcpCredential(session.agentId, session.taskId)
     const adapter = session.adapter ?? this.getAdapter(session.agentId)
-    if (!adapter) return
+    if (!adapter) { if (credentialId) await waitForMcpSessionCleanup(credentialId); return }
     try {
       // Teardown must not issue a fresh credential or race a new task session.
       await adapter.destroySession(sessionId, {
@@ -5614,6 +5618,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       console.log(`[AgentManager] Released backend session ${sessionId} (${reason})`)
     } catch (error) {
       console.error(`[AgentManager] Error releasing backend session ${sessionId} (${reason}):`, error)
+    } finally {
+      if (credentialId) await waitForMcpSessionCleanup(credentialId)
     }
   }
 
@@ -5648,7 +5654,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     // Cancel any pending serverOverloaded retry — the session is going away.
     this.overloadRetryTracker.reset(sessionId)
 
-    this.revokeMcpCredential(session.agentId, session.taskId)
+    const credentialId = this.revokeMcpCredential(session.agentId, session.taskId)
 
     // Destroy via adapter
     const adapter = this.getAdapter(session.agentId)
@@ -5660,6 +5666,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         console.error(`[AgentManager] Error destroying adapter session:`, error)
       }
     }
+
+    if (credentialId) await waitForMcpSessionCleanup(credentialId)
 
     // Clean up secret broker session
     if (session.secretSessionToken) {

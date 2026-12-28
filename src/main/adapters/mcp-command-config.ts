@@ -1,0 +1,41 @@
+import { mcpSessionRegistry } from '../mcp-session-registry'
+import { registerMcpCommandTarget } from '../mcp-auth-proxy'
+import type { McpServerConfig } from './coding-agent-adapter'
+
+/** Extract client delivery data only from the host-issued task-management entry. */
+export function mcpCredentialForServers(servers: Record<string, McpServerConfig> | undefined) {
+  const task = servers?.['task-management']
+  if (!task?.url) return null
+  try {
+    const sessionId = new URL(task.url).searchParams.get('session')
+    const authorization = Object.entries(task.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization')?.[1]
+    const identity = mcpSessionRegistry.resolve(authorization, sessionId)
+    return identity && authorization ? { ...identity, authorization } : null
+  } catch { return null }
+}
+
+/** Called by each adapter with the same environment and cwd it gives its harness. */
+export function routeMcpCommands(
+  servers: Record<string, McpServerConfig> | undefined,
+  env: NodeJS.ProcessEnv,
+  cwd: string
+): Record<string, McpServerConfig> | undefined {
+  if (!servers) return servers
+  const credential = mcpCredentialForServers(servers)
+  const taskUrl = servers['task-management']?.url
+  if (taskUrl && new URL(taskUrl).searchParams.has('session') && !credential) throw new Error('MCP session has ended')
+  return Object.fromEntries(Object.entries(servers).map(([name, original]) => {
+    const server = { ...original }
+    delete server.stdioMode
+    delete server.isAllowed
+    // Windows keeps the harness's own launcher and process-tree management.
+    if (!credential || process.platform === 'win32' || original.stdioMode === 'direct'
+      || original.type !== 'stdio' || !original.command) return [name, server]
+    const url = registerMcpCommandTarget(credential.sessionId, name, {
+      command: original.command, args: original.args ?? [], cwd,
+      env: { ...env, ...original.env }
+    }, { isAllowed: original.isAllowed })
+    if (!url) throw new Error('MCP command gateway is not available')
+    return [name, { type: 'http', url, headers: { Authorization: credential.authorization } }]
+  }))
+}

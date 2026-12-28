@@ -1,3 +1,5 @@
+import { mcpSessionRegistry } from '../mcp-session-registry'
+import * as gateway from '../mcp-auth-proxy'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { OpencodeAdapter, describeOpencodeServerError } from './opencode-adapter'
 import { SessionStatusType } from './coding-agent-adapter'
@@ -1171,4 +1173,24 @@ describe('OpencodeAdapter', () => {
       expect(result).toEqual([])
     })
   })
+})
+
+it.skipIf(process.platform === 'win32')('registers assigned command servers as separate remote entries in the session directory', async () => {
+  const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: 'synthetic', scope: {
+    taskId: 'synthetic', parentTaskId: null, artifactTaskId: 'synthetic'
+  } })
+  const relay = vi.spyOn(gateway, 'registerMcpCommandTarget').mockReturnValue('http://127.0.0.1:1234/command')
+  try {
+    const add = vi.fn(async ({ body }) => ({ data: { [body.name]: { status: 'connected' } } }))
+    const adapter = new OpencodeAdapter() as unknown as {
+      registerMcpServers(client: unknown, servers: unknown, directory: string): Promise<unknown>
+    }
+    await adapter.registerMcpServers({ mcp: { add } }, {
+      'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
+      synthetic: { type: 'stdio', command: 'synthetic-command', args: [] }
+    }, '/synthetic')
+    expect(add).toHaveBeenCalledWith({ body: { name: 'synthetic', config: { type: 'remote',
+      url: 'http://127.0.0.1:1234/command', headers: { Authorization: credential.authorization } } }, query: { directory: '/synthetic' } })
+    expect(add).toHaveBeenCalledTimes(2)
+  } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
 })

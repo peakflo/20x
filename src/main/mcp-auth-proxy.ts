@@ -7,6 +7,11 @@ import { fetchMcp } from './mcp-http-fetch'
  */
 
 import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'http'
+import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { McpCommandRelay } from './mcp-command-relay'
+import { McpCommandSupervisor } from './mcp-command-supervisor'
+import type { McpCommandSpec } from './mcp-command-protocol'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { mcpSessionRegistry } from './mcp-session-registry'
@@ -33,6 +38,10 @@ const sessionOwners = new Map<string, string>()
 const routePolicies = new Map<string, () => boolean>()
 const enterpriseOrigins = new Map<string, string>()
 const upstreamSessions = new Map<string, Set<string>>()
+const commandRoutes = new Map<string, McpCommandRelay>()
+const commandSupervisors = new Map<string, McpCommandSupervisor>()
+const commandClosures = new Map<string, Promise<void>>()
+
 const activeRequests = new Map<string, Set<AbortController>>()
 let removeRevocationListener: (() => void) | undefined
 
@@ -140,9 +149,43 @@ export function registerMcpProxyTarget(
   return `http://127.0.0.1:${port}/${id}`
 }
 
+/** Register a lazy command transport on this same authenticated gateway. */
+export function registerMcpCommandTarget(
+  sessionId: string, serverKey: string, spec: McpCommandSpec,
+  options: { workerPath?: string; idleMs?: number; isAllowed?: () => boolean } = {}
+): string | null {
+  if (!port) return null
+  const signature = createHash('sha256').update(JSON.stringify({ ...spec, env: Object.fromEntries(Object.entries(spec.env).sort(([a], [b]) => a.localeCompare(b))) })).digest('hex')
+  const key = JSON.stringify([sessionId, 'command', serverKey, signature])
+  const existing = targetsByKey.get(key)
+  if (existing) return `http://127.0.0.1:${port}/${existing}`
+  let supervisor = commandSupervisors.get(sessionId)
+  if (!supervisor) {
+    supervisor = new McpCommandSupervisor(options.workerPath ?? join(__dirname, 'mcp-servers', 'command-worker.js'))
+    commandSupervisors.set(sessionId, supervisor)
+  }
+  const id = randomBytes(16).toString('hex')
+  targets.set(id, 'http://stdio.invalid/')
+  targetsByKey.set(key, id)
+  keyById.set(id, key)
+  sessionOwners.set(id, sessionId)
+  upstreamSessions.set(id, new Set())
+  if (options.isAllowed) routePolicies.set(id, options.isAllowed)
+  commandRoutes.set(id, new McpCommandRelay(supervisor, spec, options.idleMs))
+  return `http://127.0.0.1:${port}/${id}`
+}
+
+/** Await process exit after the credential has already been revoked. */
+export async function waitForMcpSessionCleanup(sessionId: string): Promise<void> {
+  await commandClosures.get(sessionId)
+  commandClosures.delete(sessionId)
+}
+
 function unregisterById(id: string): void {
   if (!targets.has(id)) return
   targets.delete(id)
+  const command = commandRoutes.get(id)
+  if (command) { void command.close(); commandRoutes.delete(id) }
   sessionOwners.delete(id)
   routePolicies.delete(id)
   upstreamSessions.delete(id)
@@ -195,6 +238,11 @@ export function startMcpAuthProxy(auth?: EnterpriseAuth): Promise<number> {
 
   removeRevocationListener ??= mcpSessionRegistry.onRevoke(sessionId => {
     for (const [id, owner] of sessionOwners) if (owner === sessionId) unregisterById(id)
+    const supervisor = commandSupervisors.get(sessionId)
+    if (supervisor) {
+      commandSupervisors.delete(sessionId)
+      commandClosures.set(sessionId, supervisor.close())
+    }
   })
   return new Promise((resolve, reject) => {
     server = createServer(handleRequest)
@@ -215,7 +263,7 @@ export function startMcpAuthProxy(auth?: EnterpriseAuth): Promise<number> {
   })
 }
 
-export function stopMcpAuthProxy(): void {
+export async function stopMcpAuthProxy(): Promise<void> {
   for (const id of [...targets.keys()]) unregisterById(id)
   removeRevocationListener?.()
   removeRevocationListener = undefined
@@ -232,6 +280,10 @@ export function stopMcpAuthProxy(): void {
   staticHeaders.clear()
   notifiedJwtFailures.clear()
   authRef = null
+  await Promise.all([...commandSupervisors.values()].map(supervisor => supervisor.close()))
+  commandSupervisors.clear()
+  await Promise.all(commandClosures.values())
+  commandClosures.clear()
 }
 
 // ── Request handler ───────────────────────────────────────────────
@@ -304,6 +356,20 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       chunks.push(Buffer.from(chunk))
     }
     const body = bytes ? Buffer.concat(chunks, bytes) : undefined
+    const command = commandRoutes.get(id)
+    let commandResponse: Response | undefined
+    if (command) {
+      if (subpath.length) { refuse(res, 400, 'invalid_proxy_path'); return }
+      const headers = new Headers()
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value)
+      }
+      if (!authorized()) { refuse(res, 401, 'invalid_mcp_credential'); return }
+      commandResponse = await command.handle(new Request(`http://${host}${req.url}`, {
+        method: req.method, headers, signal: controller.signal,
+        body: body as BodyInit | undefined
+      }), body)
+    }
     const forwarded: Record<string, string> = {}
     for (const [key, value] of Object.entries(req.headers)) {
       if (!hopHeaders.has(key) && value !== undefined) forwarded[key] = Array.isArray(value) ? value.join(', ') : value
@@ -336,7 +402,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!token) { signInRequired(); return }
     }
     if (!authorized() || targets.get(id) !== base || controller.signal.aborted) { refuse(res, 401, 'invalid_mcp_credential'); return }
-    let response = await send(token)
+    let response = commandResponse ?? await send(token)
     if (response.status === 401 && tokenProvider) {
       await response.body?.cancel()
       let refreshed: string | null | undefined

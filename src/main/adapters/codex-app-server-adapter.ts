@@ -1,3 +1,4 @@
+import { routeMcpCommands, mcpCredentialForServers } from './mcp-command-config'
 /**
  * Codex App Server adapter.
  *
@@ -823,6 +824,8 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
     const executable = await this.findCodexExecutable()
     const authEnv = this.buildEnvironment(config)
     const env = authEnv.env
+    const mcpCredential = mcpCredentialForServers(config.mcpServers)
+    if (mcpCredential) env.TWENTYX_MCP_SESSION_AUTHORIZATION = mcpCredential.authorization
     const needsShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
     const child = spawn(executable, ['app-server', '--stdio'], {
       cwd: config.workspaceDir,
@@ -1019,7 +1022,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       }
     }
     if (config.mcpServers && Object.keys(config.mcpServers).length > 0) {
-      overrides.mcp_servers = this.convertMcpServers(config.mcpServers)
+      overrides.mcp_servers = this.convertMcpServers(routeMcpCommands(config.mcpServers, this.buildEnvironment(config).env, config.workspaceDir)!)
     }
     return overrides
   }
@@ -1071,7 +1074,9 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
       } else {
         const remoteConfig: Record<string, unknown> = { url: server.url }
         if (server.headers && Object.keys(server.headers).length > 0) {
-          remoteConfig.http_headers = server.headers
+          const session = mcpCredentialForServers(servers)
+          remoteConfig[session && server.headers.Authorization === session.authorization ? 'env_http_headers' : 'http_headers'] =
+            session && server.headers.Authorization === session.authorization ? { Authorization: 'TWENTYX_MCP_SESSION_AUTHORIZATION' } : server.headers
         }
         result[codexName] = remoteConfig
       }

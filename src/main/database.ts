@@ -40,6 +40,7 @@ export interface AgentRecord {
 }
 
 export interface AgentMcpServerEntry {
+  stdioMode?: 'direct'
   serverId: string
   enabledTools?: string[]
 }

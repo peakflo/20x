@@ -1,3 +1,4 @@
+import { routeMcpCommands } from './mcp-command-config'
 /**
  * Cursor Adapter — implements CodingAgentAdapter on the official `@cursor/sdk`
  * package (local runtime only; this app never sets `cloud` on any SDK call).
@@ -289,7 +290,7 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
       model: this.toModelSelection(config.model),
       apiKey,
       local: this.localAgentOptions(config),
-      mcpServers: this.convertMcpServers(config.mcpServers),
+      mcpServers: this.convertMcpServers(routeMcpCommands(config.mcpServers, process.env, config.workspaceDir)),
       mode: 'agent'
     } satisfies AgentOptions)
     const session = this.initSession(agent.agentId, agent, config, false)
@@ -320,7 +321,7 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
         model: this.toModelSelection(config.model),
         apiKey,
         local: this.localAgentOptions(config),
-        mcpServers: this.convertMcpServers(config.mcpServers),
+        mcpServers: this.convertMcpServers(routeMcpCommands(config.mcpServers, process.env, config.workspaceDir)),
         mode: 'agent'
       })
     } catch (error) {
@@ -390,7 +391,7 @@ export class CursorSdkAdapter implements CodingAgentAdapter {
 
     const sendOptions: SendOptions = {
       model: this.toModelSelection(config.model),
-      mcpServers: this.convertMcpServers(config.mcpServers),
+      mcpServers: this.convertMcpServers(routeMcpCommands(config.mcpServers, process.env, config.workspaceDir)),
       mode: 'agent',
       onDelta: ({ update }) => this.handleDelta(session, update)
     }

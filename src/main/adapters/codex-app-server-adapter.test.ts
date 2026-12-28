@@ -4,6 +4,8 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { CodexAppServerAdapter } from './codex-app-server-adapter'
 import { MessagePartType, MessageRole, SessionStatusType } from './coding-agent-adapter'
+import { mcpSessionRegistry } from '../mcp-session-registry'
+import * as gateway from '../mcp-auth-proxy'
 import { isWindows } from '../../../test/helpers/can-symlink'
 
 vi.mock('child_process', () => ({
@@ -1488,4 +1490,27 @@ describe('Codex resume missing-thread classification', () => {
     await expect(adapter.resumeThread(createSession(), 'saved-thread', { workspaceDir: '/tmp' })).rejects.toThrow(expected)
     expect(create).not.toHaveBeenCalled()
   })
+})
+
+it.skipIf(isWindows)('keeps the session bearer in an environment reference and routes commands through the host', () => {
+  const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: 'synthetic', scope: {
+    taskId: 'synthetic', parentTaskId: null, artifactTaskId: 'synthetic'
+  } })
+  const relay = vi.spyOn(gateway, 'registerMcpCommandTarget').mockReturnValue('http://127.0.0.1:1234/command')
+  try {
+    const config = adapterPrivate(new CodexAppServerAdapter()).buildConfigOverrides({ workspaceDir: '/synthetic',
+      mcpServers: {
+        'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
+        synthetic: { type: 'stdio', command: 'synthetic-command', args: ['synthetic-argument'] }
+      }
+    })
+    const serialized = JSON.stringify(config)
+    expect(serialized).not.toContain(credential.authorization)
+    expect(serialized).not.toContain('synthetic-command')
+    expect(config.mcp_servers).toMatchObject({
+      'task-management': { env_http_headers: { Authorization: 'TWENTYX_MCP_SESSION_AUTHORIZATION' } },
+      synthetic: { url: 'http://127.0.0.1:1234/command', env_http_headers: { Authorization: 'TWENTYX_MCP_SESSION_AUTHORIZATION' } }
+    })
+    expect(relay).toHaveBeenCalledTimes(1)
+  } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
 })

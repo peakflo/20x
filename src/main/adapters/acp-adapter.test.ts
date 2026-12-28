@@ -12,7 +12,7 @@
 
 import { ChildProcess } from 'child_process'
 import { EventEmitter } from 'events'
-import { mkdtempSync, symlinkSync, writeFileSync } from 'fs'
+import { mkdtempSync, symlinkSync, writeFileSync, readFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -541,21 +541,28 @@ describe('AcpAgentAdapter - mcpServers passthrough', () => {
     })
   })
 
-  it('skips an http MCP server when the agent does not advertise http transport support', async () => {
+  it('bridges an HTTP MCP server when the agent has no HTTP transport, without putting headers on argv', async () => {
     const adapter = new AcpAgentAdapter({ command: 'fake-agent', args: [] })
     const sessionNewSpy = vi.fn(() => ({ sessionId: 'mcp-2' }))
     const { proc } = createFakeProcess({ initialize: () => v1InitResponse, 'session/new': sessionNewSpy })
     spawnMock.mockReturnValue(proc)
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    await adapter.createSession({
+    const sessionId = await adapter.createSession({
       agentId: 'a', taskId: 'mcp-task-2', workspaceDir: '/tmp',
-      mcpServers: { remote: { type: 'http', url: 'https://example.com/mcp' } }
+      mcpServers: { remote: { type: 'http', url: 'https://example.com/mcp', headers: { Authorization: 'Bearer synthetic-bridge-secret' } } }
     } as SessionConfig)
 
-    expect(sessionNewSpy).toHaveBeenCalledWith({ cwd: '/tmp', mcpServers: [] })
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Skipping MCP server "remote"'))
-    warnSpy.mockRestore()
+    expect(sessionNewSpy).toHaveBeenCalledWith({ cwd: '/tmp', mcpServers: [expect.objectContaining({
+      name: 'remote', command: process.execPath,
+      args: [expect.stringContaining('http-bridge.js'), expect.any(String)],
+      env: [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }]
+    })] })
+    const [payload] = sessionNewSpy.mock.calls[0] as unknown as [{ mcpServers: Array<{ args: string[] }> }]
+    expect(JSON.stringify(payload)).not.toContain('synthetic-bridge-secret')
+    const path = payload.mcpServers[0].args[1]
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ headers: { Authorization: 'Bearer synthetic-bridge-secret' } })
+    await adapter.destroySession(sessionId, {} as SessionConfig)
+    expect(existsSync(path)).toBe(false)
   })
 
   it('injects an http MCP server when the agent advertises http transport support', async () => {

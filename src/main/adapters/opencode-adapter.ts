@@ -1,3 +1,4 @@
+import { routeMcpCommands } from './mcp-command-config'
 import { Agent as UndiciAgent } from 'undici'
 import { mkdirSync, writeFileSync, rmSync, existsSync, unlinkSync, readFileSync } from 'fs'
 import { join, delimiter } from 'path'
@@ -213,11 +214,11 @@ export class OpencodeAdapter implements CodingAgentAdapter {
           } else if (serverStatus.status === 'failed') {
             states.set(name, 'failed')
             pending.delete(name)
-            console.error(`[OpencodeAdapter] MCP server '${name}' status: failed${serverStatus.error ? ` - ${serverStatus.error}` : ''}`)
+            console.error(`[OpencodeAdapter] MCP server '${name}' status: failed`)
           }
         }
-      } catch (statusErr) {
-        console.warn('[OpencodeAdapter] Failed to query MCP status:', statusErr)
+      } catch {
+        console.warn('[OpencodeAdapter] Failed to query MCP status')
       }
 
       if (pending.size > 0 && attempt < maxAttempts - 1 && delayMs > 0) {
@@ -322,7 +323,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
     const attached: string[] = []
     const failed: string[] = []
 
-    for (const [name, mcpConfig] of Object.entries(mcpServers)) {
+    for (const [name, mcpConfig] of Object.entries(routeMcpCommands(mcpServers, process.env, workspaceDir ?? process.cwd())!)) {
       try {
         const mcpAddConfig = mcpConfig.type === 'http'
           ? { type: 'remote' as const, url: mcpConfig.url ?? '', headers: mcpConfig.headers }
@@ -336,7 +337,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         })
 
         if (addResult.error) {
-          console.error(`[OpencodeAdapter] mcp.add error for ${name}:`, addResult.error)
+          console.error(`[OpencodeAdapter] MCP registration failed for ${name}`)
           failed.push(name)
           continue
         }
@@ -344,9 +345,9 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         // Check the add response for immediate server status
         const addStatus = addResult.data?.[name] as { status: string; error?: string } | undefined
         if (addStatus) {
-          console.log(`[OpencodeAdapter] mcp.add status for '${name}': ${addStatus.status}${addStatus.error ? ` - ${addStatus.error}` : ''}`)
+          console.log(`[OpencodeAdapter] mcp.add status for '${name}': ${addStatus.status}`)
           if (addStatus.status === 'failed') {
-            console.error(`[OpencodeAdapter] MCP server '${name}' failed immediately after add: ${addStatus.error}`)
+            console.error(`[OpencodeAdapter] MCP server '${name}' failed immediately after add`)
             failed.push(name)
             continue
           }
@@ -364,7 +365,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         })
 
         if (connectResult.error) {
-          console.error(`[OpencodeAdapter] mcp.connect error for ${name}:`, connectResult.error)
+          console.error(`[OpencodeAdapter] mcp.connect failed for ${name}`)
           failed.push(name)
           continue
         }
@@ -376,8 +377,8 @@ export class OpencodeAdapter implements CodingAgentAdapter {
           continue
         }
         connectCandidates.push(name)
-      } catch (mcpError) {
-        console.error(`[OpencodeAdapter] Failed to register MCP server ${name}:`, mcpError)
+      } catch {
+        console.error(`[OpencodeAdapter] Failed to register MCP server ${name}`)
         failed.push(name)
       }
     }
@@ -497,12 +498,12 @@ export class OpencodeAdapter implements CodingAgentAdapter {
           ...(workspaceDir && { query: { directory: workspaceDir } })
         })
         if (result?.error) {
-          console.warn(`[OpencodeAdapter] mcp.disconnect error for ${name}:`, result.error)
+          console.warn(`[OpencodeAdapter] mcp.disconnect failed for ${name}`)
         } else {
           console.log(`[OpencodeAdapter] Disconnected MCP server '${name}' for session ${sessionId}`)
         }
-      } catch (err) {
-        console.warn(`[OpencodeAdapter] mcp.disconnect failed for ${name}:`, err instanceof Error ? err.message : err)
+      } catch {
+        console.warn(`[OpencodeAdapter] mcp.disconnect failed for ${name}`)
       }
     }
   }

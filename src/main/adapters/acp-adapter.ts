@@ -1,3 +1,7 @@
+import { routeMcpCommands } from './mcp-command-config'
+import { writePrivateMcpConfig } from './private-mcp-config'
+import { stopMcpProcessGroup } from '../mcp-process-group'
+import { join } from 'node:path'
 import { sessionErrorClass } from '../../shared/session-lifecycle'
 /**
  * Generic ACP (Agent Client Protocol) client for ACP-compatible coding agent
@@ -183,6 +187,8 @@ interface AcpTerminalProcess {
 }
 
 interface AcpSession {
+  mcpEnvironment?: NodeJS.ProcessEnv
+  mcpBridgeFiles?: Map<string, { signature: string; file: ReturnType<typeof writePrivateMcpConfig> }>
   sessionId: string
   acpSessionId: string | null
   process: ChildProcess
@@ -410,10 +416,12 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     const acpProcess = spawn(this.processConfig.command, this.processConfig.args, {
       cwd: config.workspaceDir,
       env,
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
       ...(needsShell ? { shell: true } : {})
     })
     const session = this.initSessionState(sessionId, acpProcess, config, createdInApp)
+    session.mcpEnvironment = { ...env }
     acpProcess.on('error', (error: NodeJS.ErrnoException) => {
       const message = this.describeSpawnError(error, config.workspaceDir, env)
       session.status = SessionStatusType.ERROR
@@ -664,10 +672,9 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     const session = this.sessions.get(sessionId)
     if (!session) return
     console.log(`[AcpAgentAdapter] Destroying session ${sessionId}`)
-    session.process.kill('SIGTERM')
-    setTimeout(() => {
-      if (!session.process.killed) session.process.kill('SIGKILL')
-    }, 1000)
+    await stopMcpProcessGroup(session.process)
+    for (const entry of session.mcpBridgeFiles?.values() ?? []) entry.file.dispose()
+    session.mcpBridgeFiles?.clear()
     for (const terminal of session.terminals.values()) {
       try { terminal.process.kill('SIGTERM') } catch { /* already gone */ }
     }
@@ -1062,7 +1069,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
 
   private handleRpcMessage(session: AcpSession, message: JsonRpcMessage): void {
     if (this.debugRpcLogs) {
-      console.log('[AcpAgentAdapter] Received RPC message:', JSON.stringify(message))
+      console.log('[AcpAgentAdapter] Received RPC message:', 'method' in message ? message.method : 'response')
     }
 
     // Responses to our own requests
@@ -1605,14 +1612,25 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
   private convertMcpServers(servers: Record<string, McpServerConfig> | undefined, session: AcpSession): AcpV1McpServer[] {
     if (!servers) return []
     const result: AcpV1McpServer[] = []
-    for (const [name, config] of Object.entries(servers)) {
+    for (const [name, config] of Object.entries(routeMcpCommands(servers, session.mcpEnvironment ?? this.buildEnv(session.config), session.config.workspaceDir)!)) {
       if (config.type === 'stdio') {
         const envArray = config.env ? Object.entries(config.env).map(([k, v]) => ({ name: k, value: v })) : []
         result.push({ name, command: config.command ?? '', args: config.args || [], env: envArray } as AcpV1McpServer)
         continue
       }
       if (config.type === 'http' && !session.capabilities.mcpHttp) {
-        console.warn(`[AcpAgentAdapter] Skipping MCP server "${name}": agent does not advertise http MCP transport support`)
+        const signature = JSON.stringify([config.url, config.headers])
+        const files = session.mcpBridgeFiles ??= new Map()
+        let entry = files.get(name)
+        if (entry?.signature !== signature) {
+          entry?.file.dispose()
+          entry = { signature, file: writePrivateMcpConfig({ url: config.url, headers: config.headers }) }
+          files.set(name, entry)
+        }
+        result.push({ name, command: process.execPath,
+          args: [join(__dirname, 'mcp-servers', 'http-bridge.js'), entry.file.path],
+          env: [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }]
+        } as AcpV1McpServer)
         continue
       }
       if (config.type === 'sse' && !session.capabilities.mcpSse) {
