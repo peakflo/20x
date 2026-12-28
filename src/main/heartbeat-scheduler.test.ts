@@ -1425,6 +1425,19 @@ describe('HeartbeatScheduler', () => {
       }
     })
 
+    it('redacts secrets in the task title sent to the renderer alert', async () => {
+      const sendSpy = vi.spyOn(scheduler as unknown as { sendToRenderer: (c: string, d: unknown) => void }, 'sendToRenderer')
+        .mockImplementation(() => undefined)
+
+      await forward(scheduler).call(scheduler, makeTask({ title: 'Rotate DB_PASSWORD=hunter2 now' }), 'Deploy to production now.', 'agent-1')
+
+      const alert = sendSpy.mock.calls.find(([channel]) => channel === 'heartbeat:alert')
+      expect(alert).toBeDefined()
+      const payload = alert![1] as { title: string }
+      expect(payload.title).not.toContain('hunter2')
+      expect(payload.title).toContain('DB_PASSWORD=[REDACTED]')
+    })
+
     it('refuses a manual run while a scheduled run is in flight (no second mastermind prompt)', async () => {
       const inProgress = (scheduler as unknown as { inProgress: Set<string> }).inProgress
       inProgress.add('task-1')

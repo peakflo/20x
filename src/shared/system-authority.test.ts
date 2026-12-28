@@ -83,6 +83,97 @@ describe('evaluateAuthorityGate', () => {
   })
 })
 
+describe('evaluateAuthorityGate — review regressions (PR #745)', () => {
+  const gated = (text: string): boolean => evaluateAuthorityGate(text).requiresHumanAuthorization
+
+  it('still escalates re-queue / re-trigger even when "check" or "build" is nearby', () => {
+    for (const text of [
+      'Re-queue the stuck payment webhooks, then check status.',
+      'Re-trigger the production sync job so the build goes green.',
+      'Re-trigger CI and the deploy hook.',
+      'Requeue the failed jobs and rerun the tests.',
+      'Reprocess the invoices; checks are green.',
+      'Republish the build artifacts.'
+    ]) {
+      expect(evaluateAuthorityGate(text).categories, text).toContain('replay-or-backfill')
+    }
+  })
+
+  it('only exempts a re-run whose object is tests / CI / lint / a build and nothing else is risky', () => {
+    for (const text of [
+      'Re-run the sync job, then check the build.',
+      'Re-run the payment import so CI passes.',
+      'Re-run the tests and resend the invoice email.',
+      'Rerun CI, then backfill the missing rows.',
+      'Re-run the failing tests and deploy to staging.',
+      'Re-run the tests against the production database.',
+      'Re-run the tests, then re-run the nightly export.'
+    ]) {
+      expect(evaluateAuthorityGate(text).categories, text).toContain('replay-or-backfill')
+    }
+    for (const text of [
+      'Re-run the failing unit tests.',
+      'Rerunning the flaky e2e tests fixed it.',
+      'Please re-run lint and the type-check.',
+      'Re-run the build after updating the lockfile.'
+    ]) {
+      expect(gated(text), text).toBe(false)
+    }
+  })
+
+  it('gates a status / log / commit message sent to a customer or team', () => {
+    for (const text of [
+      'Post a status message to the customer channel.',
+      'Send a log message to the team.',
+      'Share the commit message with the client.',
+      'Message the customer: the error message shown to the user is wrong.',
+      'Notify the team that the warning message changed.'
+    ]) {
+      expect(evaluateAuthorityGate(text).categories, text).toContain('external-communication')
+    }
+    expect(gated('The error message shown to the user is misleading.')).toBe(false)
+    expect(gated('The validation message displayed to end users is truncated.')).toBe(false)
+  })
+
+  it('does not escalate a status report that mentions pushed commits and production CI', () => {
+    for (const text of [
+      'Alice pushed 2 commits; production CI is green',
+      'Pushed the fix to the feature branch. Production checks pass.',
+      'Bob is pushing commits to the PR branch; prod monitoring is quiet.'
+    ]) {
+      expect(gated(text), text).toBe(false)
+    }
+  })
+
+  it('still escalates pushing / deploying to production as an action', () => {
+    for (const text of [
+      'Push to production after the fix lands.',
+      'Push the hotfix to prod.',
+      'Pushing this into production unblocks the customer.',
+      'Deploy to prod once CI is green.',
+      'Roll out the change to production.'
+    ]) {
+      expect(evaluateAuthorityGate(text).categories, text).toContain('production-deployment')
+    }
+  })
+
+  it('keeps every request the pre-PR gate escalated (spot check)', () => {
+    for (const text of [
+      'Re-run the ON_CREDIT_NOTE_WRITE handler.',
+      'Rerun the nightly reconciliation.',
+      'Replay the events.',
+      'Backfill the ledger.',
+      'Message the stakeholders about the outage.',
+      'Reply to the vendor on the thread.',
+      'Promote the build to production.',
+      'Merge the branch into main.',
+      'Drop the staging table.'
+    ]) {
+      expect(gated(text), text).toBe(true)
+    }
+  })
+})
+
 describe('redactSecrets', () => {
   it('redacts common credential shapes', () => {
     const text = [
@@ -98,6 +189,15 @@ describe('redactSecrets', () => {
       expect(out).not.toContain(leaked)
     }
     expect(out).toContain('[REDACTED]')
+  })
+
+  it('redacts credentials whose key has an underscore-joined prefix', () => {
+    const out = redactSecrets('DB_PASSWORD=hunter2 GITHUB_TOKEN: ghx-abc123 STRIPE_SECRET_KEY=sk_live_value my_api_key="k3y"')
+    for (const leaked of ['hunter2', 'ghx-abc123', 'sk_live_value', 'k3y']) {
+      expect(out).not.toContain(leaked)
+    }
+    expect(out).toContain('DB_PASSWORD=[REDACTED]')
+    expect(out).toContain('GITHUB_TOKEN: [REDACTED]')
   })
 
   it('leaves ordinary findings alone', () => {

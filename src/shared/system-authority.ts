@@ -41,20 +41,61 @@ export type SystemMessageOriginValue = (typeof SystemMessageOrigin)[keyof typeof
  * Each entry has patterns that match the *intent* of the finding text.
  */
 const PRIVILEGED_PATTERNS: Array<{ category: string; pattern: RegExp }> = [
-  { category: 'production-deployment', pattern: /\b(deploy(?:ed|ing|ment)?|promot(?:e|ed|ing|ion)|releas(?:e|ed|ing)|roll(?:ed|ing)?[ -]?(?:back|out)|cutover|ship(?:ped|ping)?|push(?:ed|ing)?)\b[^.\n]{0,80}\b(prod|production|live|customer[- ]facing)\b/i },
+  { category: 'production-deployment', pattern: /\b(deploy(?:ed|ing|ment)?|promot(?:e|ed|ing|ion)|releas(?:e|ed|ing)|roll(?:ed|ing)?[ -]?(?:back|out)|cutover|ship(?:ped|ping)?)\b[^.\n]{0,80}\b(prod|production|live|customer[- ]facing)\b/i },
   { category: 'production-deployment', pattern: /\b(prod|production)\b[^.\n]{0,80}\b(deploy(?:ed|ing|ment)?|promot(?:e|ed|ing|ion)|releas(?:e|ed|ing)|roll(?:ed|ing)?[ -]?(?:back|out))\b/i },
+  // "push" only as an action aimed at production ("push the fix to prod"). "Pushed 2
+  // commits; production CI is green" is a status report, not a deployment request.
+  { category: 'production-deployment', pattern: /\bpush(?:es|ed|ing)?\b[^.;\n]{0,40}?\b(?:to|into|onto)\s+(?:the\s+)?(?:prod|production|live)\b/i },
   { category: 'production-deployment', pattern: /\bgo(?:es|ing)? live\b/i },
   // "merge conflict" is an observation, not a request to merge.
   { category: 'merge-or-review-bypass', pattern: /\b(merge[ds]?(?!\s+conflicts?\b)|merging|land(?:ed|ing)?|force[- ]push(?:ed|ing)?|approve[ds]?|approving)\b[^.\n]{0,60}\b(pr|pull request|branch|#\d+)\b/i },
   { category: 'merge-or-review-bypass', pattern: /\b(bypass|skip|override)\b[^.\n]{0,40}\b(review|approval|ci|checks?|protection)\b/i },
-  { category: 'replay-or-backfill', pattern: /\b(replay(?:s|ed|ing)?|backfill(?:s|ed|ing)?)\b/i },
-  // Re-running tests, CI, lint or a build is ordinary workspace work, not a replay.
-  { category: 'replay-or-backfill', pattern: /\b(re-?run|re-?process|re-?trigger|re-?queue|re-?publish)\b(?![^.\n]{0,40}\b(tests?|specs?|test suite|suite|ci|checks?|lint(?:er|ing)?|build|type-?check(?:s|ing)?|unit tests?|e2e)\b)/i },
+  // Replay / backfill / re-process / re-trigger / re-queue / re-publish are always gated,
+  // whatever words sit nearby. Bare "re-run" is checked separately (rerunNeedsHuman).
+  { category: 'replay-or-backfill', pattern: /\b(replay(?:s|ed|ing)?|backfill(?:s|ed|ing)?|re-?process(?:es|ed|ing)?|re-?trigger(?:s|ed|ing)?|re-?queue(?:s|d|ing)?|re-?publish(?:es|ed|ing)?)\b/i },
   { category: 'destructive-data-operation', pattern: /\b(delete|drop|truncate|purge|wipe|restore|migrat(?:e|ion)|seed|overwrite)\b[^.\n]{0,60}\b(database|collection|table|index|records?|data|bucket)\b/i },
   { category: 'destructive-data-operation', pattern: /\b(run|apply|execute|start)\b[^.\n]{0,30}\bmigrations?\b/i },
-  // "error message shown to the user" describes UI text; it is not a request to message anyone.
-  { category: 'external-communication', pattern: /\b(email|slack|whatsapp|notify|(?<!(?:error|commit|log|warning|status|validation|exception) )message|reply to|respond to)\b[^.\n]{0,60}\b(customer|client|vendor|user|team|channel|stakeholder)s?\b/i }
+  // Any outbound message (status, log, commit, ...) to a customer/team is gated. Only
+  // the UI-copy phrase in UI_MESSAGE_COPY is removed before this check.
+  { category: 'external-communication', pattern: /\b(email|slack|whatsapp|notify|message|reply to|respond to)\b[^.\n]{0,60}\b(customer|client|vendor|user|team|channel|stakeholder)s?\b/i }
 ]
+
+/** Every form of "re-run" / "rerun". */
+const RERUN_PATTERN = /\bre-?run(?:s|ning)?\b/gi
+
+/**
+ * A "re-run" whose direct object is tests / CI / lint / a build ("re-run the failing
+ * unit tests", "rerun CI"). Only articles and a few qualifiers may sit between the verb
+ * and the object; a test/build word merely appearing nearby does not count.
+ */
+const SAFE_RERUN_PATTERN =
+  /\bre-?run(?:s|ning)?\s+(?:(?:the|all|failed|failing|flaky|broken|affected|unit|e2e|integration)\s+)*(?:tests?|specs?|test[- ]suites?|ci|checks?|lint(?:er|ing)?|builds?|type-?check(?:s|ing)?|e2e)\b/gi
+
+/**
+ * Disqualifies the re-run exemption when it appears anywhere in the findings: another
+ * replay-like or outward-facing action, or a production target.
+ */
+const RERUN_DISQUALIFIER =
+  /\b(?:replay|backfill|re-?(?:process|trigger|queue|publish|send|deliver|import|sync|submit|play)|resen[dt]|deploy|releas|promot|ship|migrat|roll(?:ed|ing)?[ -]?(?:back|out)|merg(?:e|ed|es|ing)\b|publish|send|email|notify|customer|(?:prod|production|live)\b)/i
+
+/**
+ * Bare "re-run" needs a human unless EVERY re-run in the text re-runs tests / CI / lint /
+ * a build and nothing else in the text names a risky action or a production target.
+ */
+function rerunNeedsHuman(findings: string): boolean {
+  const reruns = findings.match(RERUN_PATTERN)?.length ?? 0
+  if (reruns === 0) return false
+  const safe = findings.match(SAFE_RERUN_PATTERN)?.length ?? 0
+  return reruns !== safe || RERUN_DISQUALIFIER.test(findings)
+}
+
+/**
+ * UI copy such as "the error message shown to the user" describes text on screen, not a
+ * request to message anyone. Only this exact shape is blanked out before the
+ * external-communication check; "status/log/commit message to the team" stays gated.
+ */
+const UI_MESSAGE_COPY =
+  /\b(?:error|warning|validation|exception)\s+message\s+(?:(?:that\s+)?(?:is|was|gets|being)\s+)?(?:shown|displayed|rendered)\s+to\s+(?:the\s+|an?\s+)?(?:end[- ])?users?\b/gi
 
 export interface AuthorityGateResult {
   /** True when the findings ask for (or imply) an operation only a human may authorize. */
@@ -66,14 +107,17 @@ export interface AuthorityGateResult {
 /**
  * Inspect machine-generated findings for privileged-operation intent.
  * Read-only monitoring language ("CI passed", "PR has a new comment") returns false.
+ * This is a safety backstop: when unsure, it escalates.
  */
 export function evaluateAuthorityGate(findings: string): AuthorityGateResult {
-  const categories: string[] = []
+  const detected = new Set<string>()
+  const withoutUiCopy = findings.replace(UI_MESSAGE_COPY, ' ')
   for (const { category, pattern } of PRIVILEGED_PATTERNS) {
-    if (pattern.test(findings) && !categories.includes(category)) {
-      categories.push(category)
-    }
+    if (pattern.test(category === 'external-communication' ? withoutUiCopy : findings)) detected.add(category)
   }
+  if (rerunNeedsHuman(findings)) detected.add('replay-or-backfill')
+  // Report categories in declaration order.
+  const categories = [...new Set(PRIVILEGED_PATTERNS.map((p) => p.category))].filter((c) => detected.has(c))
   return { requiresHumanAuthorization: categories.length > 0, categories }
 }
 
@@ -181,7 +225,7 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED]'],
   [/(\/\/)[^\s/:@]+:[^\s/@]+@/g, '$1[REDACTED]@'],
   [
-    /\b(password|passwd|pwd|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?access[_-]?key|aws_secret_access_key|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|private[_-]?key)(["']?\s*[=:]\s*["']?)(?!\[REDACTED)[^\s"',;&]+/gi,
+    /\b([A-Za-z0-9_]*?(?:password|passwd|pwd|secret|secret[_-]?key|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?access[_-]?key|aws_secret_access_key|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|private[_-]?key))(["']?\s*[=:]\s*["']?)(?!\[REDACTED)[^\s"',;&]+/gi,
     '$1$2[REDACTED]'
   ]
 ]

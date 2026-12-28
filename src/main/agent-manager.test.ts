@@ -242,6 +242,38 @@ describe('AgentManager heartbeat file appearance', () => {
     expect(db.updateTask).not.toHaveBeenCalled()
   })
 
+  it.each([TaskStatus.Cancelled, TaskStatus.Expired])('keeps heartbeat off for a %s task', (status) => {
+    const { db, mgr, session } = setup(false)
+    vi.mocked(db.getTask).mockReturnValue({ id: 'task-1', status } as never)
+    ;(mgr as any).autoEnableHeartbeat(session)
+    expect(db.updateTask).not.toHaveBeenCalled()
+  })
+
+  it.each([TaskStatus.Cancelled, TaskStatus.Expired])('keeps heartbeat off for a subtask whose parent is %s', (status) => {
+    const { db, mgr, session } = setup(false)
+    vi.mocked(db.getTask).mockImplementation(((id: string) => id === 'parent-1'
+      ? { id: 'parent-1', status }
+      : { id: 'task-1', status: TaskStatus.ReadyForReview, parent_task_id: 'parent-1' }) as never)
+    ;(mgr as any).autoEnableHeartbeat(session)
+    expect(db.updateTask).not.toHaveBeenCalled()
+  })
+
+  it.each([TaskStatus.Cancelled, TaskStatus.Expired])('does not run a heartbeat for a %s task or a task under a %s parent', (status) => {
+    const { db, mgr } = setup(false)
+    vi.mocked(db.getTask).mockReturnValue({ id: 'task-1', status, heartbeat_enabled: true } as never)
+    expect((mgr as any).canRunHeartbeatForTask('task-1')).toBe(false)
+
+    vi.mocked(db.getTask).mockImplementation(((id: string) => id === 'parent-1'
+      ? { id: 'parent-1', status }
+      : { id: 'task-1', status: TaskStatus.ReadyForReview, heartbeat_enabled: true, parent_task_id: 'parent-1' }) as never)
+    expect((mgr as any).canRunHeartbeatForTask('task-1')).toBe(false)
+
+    vi.mocked(db.getTask).mockImplementation(((id: string) => id === 'parent-1'
+      ? { id: 'parent-1', status: TaskStatus.AgentWorking }
+      : { id: 'task-1', status: TaskStatus.ReadyForReview, heartbeat_enabled: true, parent_task_id: 'parent-1' }) as never)
+    expect((mgr as any).canRunHeartbeatForTask('task-1')).toBe(true)
+  })
+
   it('does not send a heartbeat prompt for a completed task', async () => {
     const { db, mgr } = setup(false)
     vi.mocked(db.getTask).mockReturnValue({
@@ -1275,6 +1307,31 @@ describe('AgentManager OS notifications', () => {
     })
 
     expect(notificationInstances).toHaveLength(0)
+  })
+
+  it.each([TaskStatus.Cancelled, TaskStatus.Expired])('skips OS notification and phone push for a subtask whose parent is %s', (status) => {
+    const mockDb = createMockDb({})
+    mockDb.getTask = vi.fn((id: string) => {
+      if (id === 'subtask-1') return { id: 'subtask-1', title: 'Subtask', parent_task_id: 'parent-1', repos: [], skill_ids: [] }
+      if (id === 'parent-1') return { id: 'parent-1', title: 'Parent Task', status, repos: [], skill_ids: [] }
+      return null
+    }) as any
+    const mgr = new AgentManager(mockDb)
+    mgr.setMainWindow({
+      isDestroyed: vi.fn(() => false),
+      isFocused: vi.fn(() => false),
+      show: vi.fn(),
+      focus: vi.fn(),
+      webContents: { send: vi.fn() },
+    } as any)
+    vi.spyOn(mgr as any, 'persistTranscriptEvent').mockImplementation(() => undefined)
+
+    ;(mgr as any).sendToRenderer('agent:status', { sessionId: 's1', agentId: 'a1', taskId: 'subtask-1', status: SessionStatus.WORKING })
+    ;(mgr as any).sendToRenderer('agent:output', { sessionId: 's1', taskId: 'subtask-1', data: { id: 'tool-1', partType: 'question', tool: { name: 'AskUserQuestion', status: 'pending' } } })
+    ;(mgr as any).sendToRenderer('agent:status', { sessionId: 's1', agentId: 'a1', taskId: 'subtask-1', status: SessionStatus.IDLE })
+
+    expect(notificationInstances).toHaveLength(0)
+    expect(sendMobilePush).not.toHaveBeenCalled()
   })
 
   it('shows notification for subtask of a non-completed parent task', () => {
@@ -4143,6 +4200,41 @@ describe('AgentManager event-driven parent wake-up', () => {
     await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
 
     expect(wakeSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a wake-up whose fire-and-forget adapter send fails after the session resolved', async () => {
+    const { mgr, wakeSpy } = buildManager({ 'parent-1': parentTask }, [
+      { id: 'sub-1', title: 'Child A', status: TaskStatus.ReadyForReview, updated_at: '2026-01-01T00:00:00.000Z' },
+    ])
+    // First call resolves (session found) but the adapter send fails afterwards.
+    wakeSpy.mockImplementationOnce(async (_taskId, _message, _attachments, opts) => {
+      queueMicrotask(() => opts?.onSendError?.(new Error('adapter send failed')))
+      return { sessionId: 'parent-session' }
+    })
+
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+    // A successful delivery is still deduped.
+    await mgr.notifyParentOfSubtaskCompletion('parent-1', 'sub-1')
+
+    expect(wakeSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('continueTask reports a failed adapter send to the caller', async () => {
+    const mockDb = createMockDb({})
+    const mgr = new AgentManager(mockDb)
+    vi.spyOn(mgr as any, 'sendToRenderer').mockImplementation(() => undefined)
+    const session = { taskId: 'parent-1', agentId: 'agent-1', status: 'idle' }
+    vi.spyOn(mgr as any, 'withTaskSessionLock').mockResolvedValue({ sessionId: 'sess-1', session })
+    vi.spyOn(mgr as any, 'dispatchInitialTaskPrompt').mockImplementation(() => undefined)
+    vi.spyOn(mgr as any, 'doSendAdapterMessage').mockRejectedValue(new Error('adapter down'))
+    const onSendError = vi.fn()
+
+    await mgr.sendByTaskId('parent-1', 'wake up', undefined, { onSendError })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(onSendError).toHaveBeenCalledWith(expect.objectContaining({ message: 'adapter down' }))
   })
 
   it('does not wake a completed parent task', async () => {

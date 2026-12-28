@@ -4452,7 +4452,12 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     return sessionId
   }
 
-  async continueTask(taskId: string, message: string, attachments?: MessageAttachmentRef[], opts: { automatic?: boolean; caller?: string; agentId?: string } = {}): Promise<{ newSessionId: string }> {
+  async continueTask(
+    taskId: string,
+    message: string,
+    attachments?: MessageAttachmentRef[],
+    opts: { automatic?: boolean; caller?: string; agentId?: string; onSendError?: (error: unknown) => void } = {}
+  ): Promise<{ newSessionId: string }> {
     const resolved = await this.withTaskSessionLock(taskId, async () => {
       const live = this.findSessionByTaskId(taskId)
       const task = this.db.getTask(taskId)
@@ -4466,7 +4471,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     })
     const { sessionId, session } = resolved
     this.dispatchInitialTaskPrompt(sessionId)
-    this.doSendAdapterMessage(session, sessionId, message, attachments, opts.automatic ? { automatic: true } : {}).catch(error => this.handleSessionError(sessionId, session, error))
+    this.doSendAdapterMessage(session, sessionId, message, attachments, opts.automatic ? { automatic: true } : {}).catch(error => {
+      this.handleSessionError(sessionId, session, error)
+      opts.onSendError?.(error)
+    })
     return { newSessionId: sessionId }
   }
 
@@ -4804,9 +4812,26 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         instructions
       )
       console.log(`[AgentManager] Waking parent coordinator ${parentTaskId}: no subtask in agent_working (${subtasks.length} subtask(s))`)
-      await this.sendByTaskId(parentTaskId, message)
-      // Recorded only after a successful send so a failed delivery is retried.
-      this.deliveredWakeups.set(deliveryId, Date.now())
+      // The adapter send is fire-and-forget inside continueTask, so resolving here does
+      // not mean the message was delivered. Reserve the id now (blocks duplicate routes)
+      // and release it if the session cannot resume or the adapter send fails later,
+      // so a failed wake-up is retried instead of being skipped for the dedupe window.
+      const reservedAt = Date.now()
+      this.deliveredWakeups.set(deliveryId, reservedAt)
+      const release = (): void => {
+        if (this.deliveredWakeups.get(deliveryId) === reservedAt) this.deliveredWakeups.delete(deliveryId)
+      }
+      try {
+        await this.sendByTaskId(parentTaskId, message, undefined, {
+          onSendError: (error) => {
+            console.warn(`[AgentManager] Wake-up ${deliveryId} for parent ${parentTaskId} failed to send — will retry on the next trigger:`, error)
+            release()
+          }
+        })
+      } catch (error) {
+        release()
+        throw error
+      }
     } finally {
       this.wakingParents.delete(parentTaskId)
     }
@@ -5714,9 +5739,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
   async sendByTaskId(
     taskId: string,
     message: string,
-    attachments?: MessageAttachmentRef[]
+    attachments?: MessageAttachmentRef[],
+    opts: { onSendError?: (error: unknown) => void } = {}
   ): Promise<{ sessionId: string | null; newSessionId?: string }> {
-    const result = await this.continueTask(taskId, message, attachments, { caller: 'sendByTaskId' })
+    const result = await this.continueTask(taskId, message, attachments, { caller: 'sendByTaskId', onSendError: opts.onSendError })
     return { sessionId: result.newSessionId, ...result }
   }
 
@@ -7118,8 +7144,10 @@ Important:
 
   private canRunHeartbeatForTask(taskId: string): boolean {
     const task = this.db.getTask(taskId)
-    if (!task?.heartbeat_enabled || task.status === TaskStatus.Completed) return false
-    return !task.parent_task_id || this.db.getTask(task.parent_task_id)?.status !== TaskStatus.Completed
+    if (!task?.heartbeat_enabled || isTaskClosed(task.status)) return false
+    if (!task.parent_task_id) return true
+    const parent = this.db.getTask(task.parent_task_id)
+    return !parent || !isTaskClosed(parent.status)
   }
 
   /** Check whether the task workspace has useful heartbeat instructions. */
@@ -7136,6 +7164,13 @@ Important:
     }
   }
 
+  /** True when the task has a parent and that parent is completed, cancelled or expired. */
+  private isParentClosed(parentTaskId: string | null | undefined): boolean {
+    if (!parentTaskId) return false
+    const parent = this.db.getTask(parentTaskId)
+    return !!parent && isTaskClosed(parent.status)
+  }
+
   /** Auto-enable only when the agent added a useful heartbeat file in this turn. */
   private autoEnableHeartbeat(session: AgentSession): void {
     const taskId = session.taskId
@@ -7143,8 +7178,7 @@ Important:
     if (session.heartbeatDisableVersionAtTurnStart !== this.db.getSetting(`heartbeat-manual-disable:${taskId}`)) return
 
     const task = this.db.getTask(taskId)
-    if (!task || task.status === TaskStatus.Completed ||
-      (task.parent_task_id && this.db.getTask(task.parent_task_id)?.status === TaskStatus.Completed)) return
+    if (!task || isTaskClosed(task.status) || this.isParentClosed(task.parent_task_id)) return
 
     const defaultInterval = parseInt(this.db.getSetting('heartbeat_default_interval') || '30', 10)
     const nextCheck = new Date(Date.now() + defaultInterval * 60_000)
@@ -7695,8 +7729,8 @@ Important:
       const newQuestions = output.sessionId ? parts.filter(part => this.pushEvents.questionStarted(output.sessionId!, part)) : []
       if (output.taskId && newQuestions.length > 0) {
         const task = this.db.getTask(output.taskId)
-        const parentCompleted = task?.parent_task_id && this.db.getTask(task.parent_task_id)?.status === TaskStatus.Completed
-        if (task && !parentCompleted && !task.id.startsWith('heartbeat-') && task.id !== 'mastermind-session') {
+        const parentClosed = this.isParentClosed(task?.parent_task_id)
+        if (task && !parentClosed && !task.id.startsWith('heartbeat-') && task.id !== 'mastermind-session') {
           const isWindowInactive = !this.mainWindow || this.mainWindow.isDestroyed() || !this.mainWindow.isFocused()
           if (isWindowInactive) {
             for (let i = 0; i < newQuestions.length; i++) {
@@ -7732,8 +7766,8 @@ Important:
         const isWindowInactive = !this.mainWindow || this.mainWindow.isDestroyed() || !this.mainWindow.isFocused()
         if (pushEvent && taskId && isWindowInactive) {
           const task = this.db.getTask(taskId)
-          const parentCompleted = task?.parent_task_id && this.db.getTask(task.parent_task_id)?.status === TaskStatus.Completed
-          if (task && !parentCompleted && !taskId.startsWith('heartbeat-') && taskId !== 'mastermind-session') {
+          const parentClosed = this.isParentClosed(task?.parent_task_id)
+          if (task && !parentClosed && !taskId.startsWith('heartbeat-') && taskId !== 'mastermind-session') {
             void sendMobilePush(this.db, pushEvent, taskId, task.title).catch(error => console.error('[MobilePush] Send failed:', error))
           }
         }
@@ -7753,12 +7787,10 @@ Important:
               const task = taskId ? this.db.getTask(taskId) : undefined
               const taskTitle = task?.title
 
-              // Skip notifications for subtasks whose parent task is already completed
-              if (task?.parent_task_id) {
-                const parentTask = this.db.getTask(task.parent_task_id)
-                if (parentTask?.status === TaskStatus.Completed) {
-                  return
-                }
+              // Skip notifications for subtasks whose parent task is already closed
+              // (completed / cancelled / expired).
+              if (this.isParentClosed(task?.parent_task_id)) {
+                return
               }
 
               let title: string

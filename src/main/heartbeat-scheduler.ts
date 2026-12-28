@@ -428,7 +428,7 @@ export class HeartbeatScheduler {
         this.logResult(task.id, HeartbeatStatus.Ok, this.extractSummary(mastermindResult, HeartbeatStatus.Ok), mastermindSessionId)
         this.advanceNextCheck(task, true)
       } else if (classification === 'info') {
-        console.log(`[HeartbeatScheduler] Info for task "${task.title}": ${redactSecrets(mastermindResult).substring(0, 100)}`)
+        console.log(`[HeartbeatScheduler] Info for task "${redactSecrets(task.title)}": ${redactSecrets(mastermindResult).substring(0, 100)}`)
         this.logResult(task.id, HeartbeatStatus.Info, this.extractSummary(mastermindResult, HeartbeatStatus.Info), mastermindSessionId)
         this.advanceNextCheck(task, true) // no action needed, treat like OK for interval
       } else {
@@ -698,7 +698,7 @@ export class HeartbeatScheduler {
       this.logResult(task.id, HeartbeatStatus.Ok, this.extractSummary(result, HeartbeatStatus.Ok), sessionId)
       this.advanceNextCheck(task, true) // adaptive: may increase interval
     } else {
-      console.log(`[HeartbeatScheduler] Attention needed for task "${task.title}": ${redactSecrets(result).substring(0, 100)}`)
+      console.log(`[HeartbeatScheduler] Attention needed for task "${redactSecrets(task.title)}": ${redactSecrets(result).substring(0, 100)}`)
       this.logResult(task.id, HeartbeatStatus.AttentionNeeded, this.extractSummary(result, HeartbeatStatus.AttentionNeeded), sessionId)
       this.notifyAttentionNeeded(task, result)
       this.advanceNextCheck(task, false) // reset to base interval
@@ -753,7 +753,7 @@ export class HeartbeatScheduler {
     // Renderer notification
     this.sendToRenderer('heartbeat:alert', {
       taskId: task.id,
-      title: task.title,
+      title: redactSecrets(task.title),
       summary: summary.substring(0, 500)
     })
 
