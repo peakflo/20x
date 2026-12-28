@@ -387,6 +387,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       console.log(`[AcpAgentAdapter] Session loaded successfully: ${sessionId}`)
       const messages = await this.getAllMessages(sessionId, config)
       session.messageBuffer = []
+      session.foregroundTools?.clear()
       return messages
     } catch (error: unknown) {
       const message = errMsg(error)
@@ -428,6 +429,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     acpProcess.on('error', (error: NodeJS.ErrnoException) => {
       const message = this.describeSpawnError(error, config.workspaceDir, env)
       session.status = SessionStatusType.ERROR
+      session.foregroundTools?.clear()
       session.lastError = message
       for (const pending of session.pendingRequests.values()) pending.reject(new Error(message))
       session.pendingRequests.clear()
@@ -517,6 +519,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     })
     acpProcess.on('exit', (code, signal) => {
       console.log(`[AcpAgentAdapter] Process exited: code=${code}, signal=${signal}`)
+      session.foregroundTools?.clear()
       session.status = code === 0 ? SessionStatusType.IDLE : SessionStatusType.ERROR
     })
   }
@@ -588,6 +591,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     // Clear stale buffered events from the previous turn (see historical
     // comment in getAllMessages for why this matters for dedup).
     session.messageBuffer = []
+    session.foregroundTools?.clear()
 
     this.addToPermanentMessages(session, {
       jsonrpc: '2.0',
@@ -849,6 +853,8 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       result: { outcome: { outcome: 'selected', optionId: selectedOptionId } }
     })
     session.pendingApproval = null
+    const approvedAt = Date.now()
+    for (const tool of session.foregroundTools?.values() ?? []) tool.lastActivityTime = approvedAt
   }
 
   // ==========================================================================
@@ -1071,6 +1077,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
   }
 
   private handleRpcMessage(session: AcpSession, message: JsonRpcMessage): void {
+    for (const tool of session.foregroundTools?.values() ?? []) tool.lastActivityTime = Date.now()
     if (this.debugRpcLogs) {
       console.log('[AcpAgentAdapter] Received RPC message:', 'method' in message ? message.method : 'response')
     }
@@ -1083,6 +1090,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       if (pending) {
         session.pendingRequests.delete(message.id)
         if ('error' in response && response.error) {
+          session.foregroundTools?.clear()
           this.handlePossibleProviderError(session, response.error)
           pending.reject(new Error(response.error.message))
         } else if ('result' in response) {
@@ -1092,6 +1100,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       }
 
       if ('error' in response && response.error) {
+        session.foregroundTools?.clear()
         if (this.handlePossibleProviderError(session, response.error)) return
         console.error('[AcpAgentAdapter] Unexpected error response:', response.error)
         const errorEvent = { _isError: true, message: response.error.message, data: response.error.data }
@@ -1243,6 +1252,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
 
     console.warn(`[AcpAgentAdapter] Provider error (${classification}):`, userMessage)
     session.status = SessionStatusType.ERROR
+    session.foregroundTools?.clear()
     session.lastError = userMessage
     session.activeTurnId = null
     if (classification === 'rate-limit' || classification === 'usage-limit') {
@@ -1269,10 +1279,11 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       if (!update) return
       if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
         session.foregroundTools ??= new Map()
-        if (update.toolCallId) updateForegroundTool(session.foregroundTools, update.toolCallId, update.title ?? update.kind ?? 'tool', update.status === 'completed' || update.status === 'failed')
+        if (update.toolCallId) updateForegroundTool(session.foregroundTools, update.toolCallId, update.title ?? update.kind ?? 'tool', update.status === 'completed' || update.status === 'failed', update.rawInput as Record<string, unknown> | undefined)
         session.status = SessionStatusType.BUSY
       } else if (update.sessionUpdate === 'error' || update.sessionUpdate === 'failed') {
         session.status = SessionStatusType.ERROR
+        session.foregroundTools?.clear()
       } else if (update.sessionUpdate === 'completed' || update.sessionUpdate === 'finished') {
         session.status = SessionStatusType.IDLE
         session.foregroundTools?.clear()
@@ -1282,6 +1293,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       session.foregroundTools?.clear()
     } else if (notification.method.includes('error') || notification.method.includes('failed')) {
       session.status = SessionStatusType.ERROR
+      session.foregroundTools?.clear()
     } else if (notification.method.includes('started') || notification.method.includes('working')) {
       session.status = SessionStatusType.BUSY
     }

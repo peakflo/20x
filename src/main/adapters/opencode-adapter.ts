@@ -1,3 +1,4 @@
+import { secretShellExports } from '../secret-env-name'
 import { routeMcpCommands } from './mcp-command-config'
 import { Agent as UndiciAgent } from 'undici'
 import { mkdirSync, writeFileSync, rmSync, existsSync, unlinkSync, readFileSync } from 'fs'
@@ -1879,9 +1880,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
 
     // 1. Write pre-formatted export commands to a secrets file.
     //    The plugin reads this file on every bash invocation so updates take effect immediately.
-    const exportLines = Object.entries(config.secretEnvVars)
-      .map(([k, v]) => 'export ' + k + "='" + v.replace(/'/g, "'\\''" ) + "'")
-      .join('\n')
+    const exportLines = secretShellExports(config.secretEnvVars)
 
     const secretsPath = join(openCodeDir, '.20x-secrets')
     writeFileSync(secretsPath, exportLines, 'utf-8')

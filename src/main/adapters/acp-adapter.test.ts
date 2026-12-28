@@ -898,3 +898,28 @@ it('exposes foreground ACP calls to the bounded tool watchdog until completion',
   update('completed')
   expect(await adapter.getRunningTools('foreground')).toEqual([])
 })
+
+it('refreshes tool inactivity on approval and clears foreground calls on error and a new prompt', async () => {
+  const adapter = new AcpAgentAdapter({ command: 'fake-agent', args: [] })
+  const session = createMockSession('approval')
+  const internal = adapter as unknown as { sessions: Map<string, unknown>; sendRpcResponse: (...args: unknown[]) => void; sendRpcRequestNoWait: (...args: unknown[]) => void; handleRpcMessage(s: unknown, n: unknown): void; updateSessionStatus(s: unknown, n: unknown): void }
+  internal.sessions.set('approval', session)
+  vi.spyOn(internal, 'sendRpcResponse').mockImplementation(() => undefined)
+  vi.spyOn(internal, 'sendRpcRequestNoWait').mockImplementation(() => undefined)
+  const old = Date.now() - 31 * 60_000
+  const tools = new Map([['call', { partId: 'call', toolName: 'execute', foreground: true as const, startTime: old, lastActivityTime: old }]])
+  Object.assign(session, { foregroundTools: tools, status: SessionStatusType.BUSY, pendingApproval: { requestId: 1, toolCallId: 'call', question: 'Synthetic approval', options: [{ optionId: 'approved', label: 'Approve' }] } })
+  await adapter.respondToApproval('approval', true, 'approved')
+  expect((await adapter.getRunningTools('approval'))[0].lastActivityTime).toBeGreaterThan(old)
+  tools.get('call')!.lastActivityTime = old
+  internal.handleRpcMessage(session, { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Still working' } } } })
+  expect(tools.get('call')!.lastActivityTime).toBeGreaterThan(old)
+  internal.updateSessionStatus(session, { method: 'session/update', params: { update: { sessionUpdate: 'error' } } })
+  expect(tools.size).toBe(0)
+  tools.set('failed', { partId: 'failed', toolName: 'execute', foreground: true, startTime: old, lastActivityTime: old })
+  internal.handleRpcMessage(session, { jsonrpc: '2.0', id: 99, error: { code: -32603, message: 'Synthetic unclassified failure' } })
+  expect(tools.size).toBe(0)
+  tools.set('stale', { partId: 'stale', toolName: 'execute', foreground: true, startTime: old, lastActivityTime: old })
+  await adapter.sendPrompt('approval', [{ type: MessagePartType.TEXT, text: 'new synthetic turn' }], {} as SessionConfig)
+  expect(tools.size).toBe(0)
+})

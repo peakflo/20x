@@ -20,14 +20,14 @@ export function SecretsSettings() {
   }, [])
 
   const handleCreate = async (data: CreateSecretDTO | UpdateSecretDTO) => {
-    await createSecret(data as CreateSecretDTO)
-    setDialog({ open: false })
+    const created = await createSecret(data as CreateSecretDTO)
+    if (!created) throw new Error(useSecretStore.getState().error || 'Secret was not saved.')
   }
 
   const handleUpdate = async (data: CreateSecretDTO | UpdateSecretDTO) => {
     if (dialog.secret) {
-      await updateSecret(dialog.secret.id, data as UpdateSecretDTO)
-      setDialog({ open: false })
+      const updated = await updateSecret(dialog.secret.id, data as UpdateSecretDTO)
+      if (!updated) throw new Error(useSecretStore.getState().error || 'Secret was not saved.')
     }
   }
 

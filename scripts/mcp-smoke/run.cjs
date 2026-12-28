@@ -42,6 +42,7 @@ if (mode !== 'boot') {
 }
 
 let app
+let mainRedirectHits = 0
 let fakeServerError
 let interrupted = false
 process.on('SIGTERM', () => { interrupted = true })
@@ -65,6 +66,10 @@ const redact = text => credentials.reduce((result, value) => result.split(value)
 async function main() {
   oauthServer = createServer((req, res) => {
     const work = async () => {
+    if (req.url === '/iframe-redirect') { res.writeHead(302, { Location: '/iframe-final' }); res.end(); return }
+    if (req.url === '/iframe-final') { res.setHeader('Content-Type', 'text/html'); res.end('<script>parent.postMessage("synthetic-iframe-redirect-ok", "*")</script>'); return }
+    if (req.url === '/main-redirect') { res.writeHead(302, { Location: '/main-redirect-target' }); res.end(); return }
+    if (req.url === '/main-redirect-target') { mainRedirectHits++; res.end('synthetic non-app page'); return }
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const body = Buffer.concat(chunks).toString()
@@ -131,6 +136,19 @@ async function main() {
   assert.equal(await app.evaluate(() => global.__mcpSmoke.profile()), path.join(root, 'profile'))
   const bootMs = Math.round(performance.now() - started)
   const bootProcesses = (await app.evaluate(() => global.__mcpSmoke.processes())).trim().split('\n').length
+  if (process.env.TWENTYX_MCP_SMOKE_NAVIGATION === '1') {
+    await page.evaluate(base => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Iframe redirect did not load')), 5000)
+      const listener = event => { if (event.origin === base && event.data === 'synthetic-iframe-redirect-ok') { clearTimeout(timer); window.removeEventListener('message', listener); resolve(true) } }
+      window.addEventListener('message', listener)
+      const frame = document.createElement('iframe'); frame.src = base + '/iframe-redirect'; document.body.append(frame)
+    }), base)
+    const original = page.url()
+    await app.evaluate(async ({ BrowserWindow }, base) => { try { await BrowserWindow.getAllWindows()[0].loadURL(base + '/main-redirect') } catch { /* expected blocked redirect */ } }, base)
+    assert.equal(mainRedirectHits, 0, 'Main-frame redirect escaped the app guard')
+    assert.equal(page.url(), original, 'Privileged main frame navigated off-app')
+    console.log('SMOKE_NAVIGATION_PASSED iframe-302-allowed main-302-blocked')
+  }
   if (mode === 'boot') { console.log(JSON.stringify({ mode, commit: cp.execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), bootMs, bootProcesses })); return }
   const serverIds = await app.evaluate(async (_, { base, marker, nativeMarker, bridgeFile, bridgePath, node, fixture }) => {
     const api = { mcpServers: { create: (...args) => global.__mcpSmoke.call('mcp:create', ...args) } }

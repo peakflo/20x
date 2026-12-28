@@ -2,16 +2,17 @@ import { mcpSessionRegistry } from './mcp-session-registry'
 
 /** Only authenticated tool calls pin the host watchdog; GET streams do not. */
 class PendingMcpCalls {
-  private calls = new Map<string, Map<() => void, number>>()
+  private calls = new Map<string, Map<() => void, { startTime: number; toolName: string; input?: Record<string, unknown> }>>()
   constructor() { mcpSessionRegistry.onRevoke(id => { for (const done of this.calls.get(id)?.keys() ?? []) done() }) }
   begin(authorization: string | undefined, sessionId: string | null | undefined, body: string | undefined): () => void {
     const identity = mcpSessionRegistry.resolve(authorization, sessionId ?? null)
     if (!identity) return () => undefined
+    let message
     try {
-      const message = JSON.parse(body ?? '')
+      message = JSON.parse(body ?? '')
       if (message.method !== 'tools/call' || message.id === undefined) return () => undefined
     } catch { return () => undefined }
-    const calls = this.calls.get(identity.sessionId) ?? new Map<() => void, number>()
+    const calls = this.calls.get(identity.sessionId) ?? new Map<() => void, { startTime: number; toolName: string; input?: Record<string, unknown> }>()
     let finished = false
     const done = (): void => {
       if (finished) return
@@ -19,12 +20,15 @@ class PendingMcpCalls {
       calls.delete(done)
       if (!calls.size && this.calls.get(identity.sessionId) === calls) this.calls.delete(identity.sessionId)
     }
-    calls.set(done, Date.now()); this.calls.set(identity.sessionId, calls)
+    calls.set(done, { startTime: Date.now(), toolName: message.params?.name ?? 'MCP call', input: message.params?.arguments }); this.calls.set(identity.sessionId, calls)
     return done
+  }
+  running(sessionId: string | undefined) {
+    return [...(sessionId ? this.calls.get(sessionId)?.values() ?? [] : [])].map(value => ({ ...value, partId: 'local-mcp', foreground: true }))
   }
   oldest(sessionId: string | undefined): number | undefined {
     const values = sessionId ? this.calls.get(sessionId) : undefined
-    return values?.size ? Math.min(...values.values()) : undefined
+    return values?.size ? Math.min(...[...values.values()].map(value => value.startTime)) : undefined
   }
   has(sessionId: string | undefined): boolean { return !!sessionId && !!this.calls.get(sessionId)?.size }
 }

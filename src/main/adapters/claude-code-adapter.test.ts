@@ -1561,3 +1561,24 @@ describe('ClaudeCodeAdapter abort classification (regression)', () => {
     expect(session.lastError).toBe('socket hang up')
   })
 })
+
+it('counts foreground sub-agent output after 31 minutes as fresh tool activity', async () => {
+  const { adapter, session } = createAdapterWithSession('s1', [])
+  await adapter.initialize()
+  ;(adapter as any).findClaudeExecutable = vi.fn().mockResolvedValue('/usr/local/bin/claude')
+  const now = Date.now()
+  const clock = vi.spyOn(Date, 'now')
+  let finish!: () => void
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  vi.mocked(query).mockImplementation(() => (async function* () {
+    clock.mockReturnValue(now - 31 * 60_000)
+    yield { type: 'assistant', message: { id: 'start', content: [{ type: 'tool_use', id: 'foreground', name: 'Task', input: {} }] } }
+    clock.mockReturnValue(now)
+    yield { type: 'assistant', parent_tool_use_id: 'foreground', message: { id: 'child', content: [{ type: 'text', text: 'Synthetic child progress' }] } }
+    await gate
+  })() as any)
+  try {
+    await adapter.sendPrompt('s1', [{ type: MessagePartType.TEXT, text: 'synthetic' }], { agentId: 'a', taskId: 't', workspaceDir: '/tmp/workspace' })
+    await vi.waitFor(async () => expect((await adapter.getRunningTools('s1', {} as any))[0]).toMatchObject({ startTime: now - 31 * 60_000, lastActivityTime: now }))
+  } finally { clock.mockRestore(); finish(); await session.streamTask; await adapter.destroySession('s1', {} as any) }
+})

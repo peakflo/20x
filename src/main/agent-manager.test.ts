@@ -3900,6 +3900,7 @@ describe('AgentManager delegation-aware watchdogs', () => {
     const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })),
       getRunningTools: vi.fn(async () => [{ partId: 'foreground', toolName, startTime, foreground: true }]), abortPrompt: vi.fn(async () => undefined) }
     const { entry } = buildBusySession(mgr, adapter)
+    entry.lastPartReceivedAt = Date.now() - 31 * 60_000
     vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
     await (mgr as any).pollSingleSession(entry)
     expect(adapter.abortPrompt).toHaveBeenCalledOnce()
@@ -3917,6 +3918,40 @@ describe('AgentManager delegation-aware watchdogs', () => {
     await (mgr as any).pollSingleSession(entry)
     expect(adapter.abortPrompt).toHaveBeenCalledOnce()
     done(); mcpSessionRegistry.revoke(credential.sessionId)
+  })
+
+  it('keeps a foreground sub-agent alive on fresh output after 31 minutes', async () => {
+    const { mgr } = buildManager()
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [{ partId: 'call', toolName: 'Task', foreground: true, startTime: Date.now() - 31 * 60_000 }]), abortPrompt: vi.fn() }
+    const { entry } = buildBusySession(mgr, adapter)
+    entry.lastPartReceivedAt = Date.now()
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
+  })
+
+  it.each(['agent_working', 'triaging'])('keeps a waited-for %s child alive, but not unrelated active children', async status => {
+    const { mgr } = buildManager({ getSubtasks: vi.fn(() => [{ id: 'selected', status }, { id: 'other', status: 'agent_working' }]) })
+    const tool = { partId: 'call', toolName: 'wait_for_subtasks', foreground: true, startTime: Date.now() - 31 * 60_000, input: { subtask_ids: ['selected'] } }
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [tool]), abortPrompt: vi.fn() }
+    const { entry } = buildBusySession(mgr, adapter)
+    entry.lastPartReceivedAt = Date.now() - 31 * 60_000
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
+    tool.input.subtask_ids = ['not-working']
+    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a selected working sibling alive during a foreground wait', async () => {
+    const getSubtasks = vi.fn(() => [{ id: 'sibling', status: 'agent_working' }])
+    const { mgr } = buildManager({ getTask: vi.fn(() => ({ id: 'task-1', parent_task_id: 'parent' })), getSubtasks })
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [{ partId: 'wait', toolName: 'wait_for_sibling_subtasks', foreground: true, startTime: Date.now() - 31 * 60_000, input: { task_ids: ['sibling'] } }]), abortPrompt: vi.fn() }
+    const { entry } = buildBusySession(mgr, adapter)
+    entry.lastPartReceivedAt = Date.now() - 31 * 60_000
+    await (mgr as any).pollSingleSession(entry)
+    expect(getSubtasks).toHaveBeenCalledWith('parent')
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
   })
 
   it('stuck-session watchdog still aborts a truly silent session with no delegation', async () => {

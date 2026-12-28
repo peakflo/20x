@@ -508,7 +508,7 @@ function createWindow(): void {
   })
 
   mainWindow.webContents.on('will-redirect', (event, url) => {
-    if (!isAppUrl(url)) {
+    if (event.isMainFrame && !isAppUrl(url)) {
       console.warn(`[Main] Blocked redirect of main window to: ${url}`)
       event.preventDefault()
     }

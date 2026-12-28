@@ -1,3 +1,4 @@
+import { secretShellExports } from '../secret-env-name'
 import { updateForegroundTool, type ForegroundTool } from './foreground-tools'
 /**
  * Claude Code Adapter
@@ -120,6 +121,7 @@ interface BackgroundTask {
 
 interface ClaudeSession {
   foregroundTools?: Map<string, ForegroundTool>
+  lastToolDataAt?: number
   privateMcpConfig?: ReturnType<typeof writePrivateMcpConfig>
   sessionId: string // Claude's internal session ID
   queryIterator: Query | null
@@ -383,9 +385,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     }
 
     // Build shell export lines — single-quote values, escape embedded quotes
-    const exportLines = Object.entries(secretEnvVars)
-      .map(([k, v]) => `export ${k}='${v.replace(/'/g, "'\\''")}'`)
-      .join('\n')
+    const exportLines = secretShellExports(secretEnvVars)
 
     console.log(`[ClaudeCodeAdapter] Registering PreToolUse hook for secrets: [${Object.keys(secretEnvVars).join(', ')}]`)
 
@@ -1103,6 +1103,8 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
 
     console.log('[ClaudeCodeAdapter] Query created, starting stream consumption')
 
+    session.foregroundTools?.clear()
+    session.lastToolDataAt = Date.now()
     session.queryIterator = query
     session.status = 'busy'
     session.lastError = null // Clear any previous error (e.g., rate limit) for recovery
@@ -1172,7 +1174,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     // long-running by design, so it must be exempt from BOTH the 90s stuck-tool
     // detector and the 5min stuck-session watchdog; naming a backgrounded bash
     // 'bash' would instead get the session aborted after 90 seconds.
-    return [...(session.foregroundTools?.values() ?? []), ...[...session.backgroundTasks.values()].map((t) => ({
+    return [...[...(session.foregroundTools?.values() ?? [])].map(tool => ({ ...tool, lastActivityTime: Math.max(tool.lastActivityTime, session.lastToolDataAt ?? 0) })), ...[...session.backgroundTasks.values()].map((t) => ({
       partId: `task-${t.taskId}`,
       toolName: 'task',
       startTime: t.startedAt,
@@ -1488,6 +1490,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     try {
       let messagesSinceYield = 0
       for await (const message of session.queryIterator) {
+        session.lastToolDataAt = Date.now()
         // Guard against undefined/null messages from the SDK (can happen during
         // process crashes, lock acquisition failures, or SDK bugs)
         if (!message || typeof message !== 'object') {
@@ -1673,10 +1676,10 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         // Buffer message (only if we didn't throw above)
         session.foregroundTools ??= new Map()
         if (message.type === 'result') session.foregroundTools.clear()
-        const foregroundMessage = message as unknown as { type: string; parent_tool_use_id?: string; message?: { content?: Array<{ type: string; id?: string; name?: string; tool_use_id?: string }> } }
+        const foregroundMessage = message as unknown as { type: string; parent_tool_use_id?: string; message?: { content?: Array<{ type: string; id?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string }> } }
         if (!foregroundMessage.parent_tool_use_id && Array.isArray(foregroundMessage.message?.content)) {
           for (const block of foregroundMessage.message.content) {
-            if (block.type === 'tool_use' && block.id) updateForegroundTool(session.foregroundTools, block.id, block.name ?? 'tool', false)
+            if (block.type === 'tool_use' && block.id) updateForegroundTool(session.foregroundTools, block.id, block.name ?? 'tool', false, block.input)
             if (block.type === 'tool_result' && block.tool_use_id) updateForegroundTool(session.foregroundTools, block.tool_use_id, '', true)
           }
         }
