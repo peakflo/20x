@@ -85,8 +85,9 @@ const originalExecSync = cp.execSync
 const originalKill = process.kill.bind(process)
 const owned = new Set([process.pid])
 function ownedProcessLines() {
-  const lines = originalExecSync('ps -eo pid=,ppid=,command=', { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).trim().split('\n')
-  const rows = lines.map(line => { const match = /^\s*(\d+)\s+(\d+)\s/.exec(line); return { line, pid: Number(match?.[1]), parent: Number(match?.[2]) } })
+  // Read only process IDs globally; read arguments only for this test's tree.
+  const lines = cp.execFileSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8', maxBuffer: 1024 * 1024 }).trim().split('\n')
+  const rows = lines.map(line => { const match = /^\s*(\d+)\s+(\d+)(?:\s|$)/.exec(line); return { line, pid: Number(match?.[1]), parent: Number(match?.[2]) } })
   const current = new Set([process.pid])
   let changed = true
   while (changed) {
@@ -94,7 +95,7 @@ function ownedProcessLines() {
     for (const row of rows) if (current.has(row.parent) && !current.has(row.pid)) { current.add(row.pid); changed = true }
   }
   for (const pid of current) owned.add(pid)
-  return rows.filter(row => current.has(row.pid)).map(row => row.line).join('\n')
+  return cp.execFileSync('ps', ['-p', [...current].join(','), '-o', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).trim()
 }
 cp.execSync = function (command, options) {
   if (command === 'ps -eo pid=,ppid=,command=') return ownedProcessLines()
