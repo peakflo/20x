@@ -1583,6 +1583,7 @@ export class AgentManager extends EventEmitter {
   // Client delivery state is kept only while this host owns the session. The
   // authentication registry retains only hashes. Nothing is saved to the DB.
   private mcpCredentials = new Map<string, McpSessionCredential>()
+  private mcpUnavailableWarnings = new Map<string, Set<string>>()
 
   private mcpCredential(agentId: string, taskId: string): McpSessionCredential {
     const key = JSON.stringify([agentId, taskId])
@@ -1609,6 +1610,7 @@ export class AgentManager extends EventEmitter {
     const credential = this.mcpCredentials.get(key)
     if (credential) mcpSessionRegistry.revoke(credential.sessionId)
     this.mcpCredentials.delete(key)
+    this.mcpUnavailableWarnings.delete(key)
   }
 
   private async buildMcpServersForAdapter(agentId: string, opts?: { sessionTaskId?: string; ensureTaskManagement?: boolean; taskScope?: { taskId: string; parentTaskId: string }; artifactTaskId?: string }): Promise<Record<string, McpServerConfig>> {
@@ -1666,7 +1668,7 @@ export class AgentManager extends EventEmitter {
         const needsProxy = !!getToken || Object.keys(finalHeaders).length > 0
         if (needsProxy) {
           if (!opts?.sessionTaskId || !getMcpAuthProxyPort() || !finalUrl) {
-            this.warnMcpServerUnavailable(mcpServer.name, opts?.sessionTaskId)
+            this.warnMcpServerUnavailable(agentId, mcpServer.name, opts?.sessionTaskId)
             continue
           }
           const credential = this.mcpCredential(agentId, opts.sessionTaskId)
@@ -1677,7 +1679,7 @@ export class AgentManager extends EventEmitter {
               && current?.url === mcpServer.url
               && (!enterpriseApiUrl || enterpriseAuth?.getApiUrl() === enterpriseApiUrl)
           })
-          if (!proxyUrl) { this.warnMcpServerUnavailable(mcpServer.name, opts?.sessionTaskId); continue }
+          if (!proxyUrl) { this.warnMcpServerUnavailable(agentId, mcpServer.name, opts?.sessionTaskId); continue }
           result[mcpRuntimeName(mcpServer)] = { type: 'http', url: proxyUrl, headers: { Authorization: credential.authorization } }
         } else {
           result[mcpRuntimeName(mcpServer)] = { type: 'http', url: finalUrl, headers: finalHeaders }
@@ -1694,7 +1696,14 @@ export class AgentManager extends EventEmitter {
     return result
   }
 
-  private warnMcpServerUnavailable(name: string, taskId?: string): void {
+  private warnMcpServerUnavailable(agentId: string, name: string, taskId?: string): void {
+    if (taskId) {
+      const key = JSON.stringify([agentId, taskId])
+      const warned = this.mcpUnavailableWarnings.get(key) ?? new Set<string>()
+      if (warned.has(name)) return
+      warned.add(name)
+      this.mcpUnavailableWarnings.set(key, warned)
+    }
     const content = `MCP server "${name}" was not attached. Check its address and the local gateway in Settings → Tools.`
     console.warn('[AgentManager] MCP server was not attached')
     if (taskId) this.sendToRenderer('agent:output', { taskId, sessionId: '', data: {

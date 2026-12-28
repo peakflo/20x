@@ -1639,6 +1639,11 @@ describe('AgentManager MCP server routing', () => {
     vi.mocked(registerMcpProxyTarget).mockReturnValueOnce(null)
     expect(await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })).not.toHaveProperty('Synthetic OAuth')
     expect(output).toHaveBeenCalledWith('agent:output', expect.objectContaining({ taskId: 'task-current', data: expect.objectContaining({ content: expect.stringContaining('not attached') }) }))
+    expect(output.mock.calls.filter(([channel]) => channel === 'agent:output')).toHaveLength(1)
+    ;(manager as any).revokeMcpCredential('agent-1', 'task-current')
+    vi.mocked(registerMcpProxyTarget).mockReturnValueOnce(null)
+    await (manager as any).buildMcpServersForAdapter('agent-1', { sessionTaskId: 'task-current' })
+    expect(output.mock.calls.filter(([channel]) => channel === 'agent:output')).toHaveLength(2)
   })
 
   it('canonicalizes [Workflo] server URLs with the flag off', async () => {
