@@ -3792,7 +3792,12 @@ describe('AgentManager delegation-aware watchdogs', () => {
       await (mgr as any).pollSingleSession(entry)
       expect(adapter.abortPrompt).not.toHaveBeenCalled()
       done()
+      // The SDK can publish the tool error on a later poll than the HTTP reply.
+      await (mgr as any).pollSingleSession(entry)
+      expect(adapter.abortPrompt).not.toHaveBeenCalled()
       adapter.getRunningTools = async () => []
+      await (mgr as any).pollSingleSession(entry)
+      expect(adapter.abortPrompt).not.toHaveBeenCalled()
       parts.push({ type: MessagePartType.TOOL, tool: { name: 'slow', status: 'error', error: 'Remote MCP server sent no response data or progress for 30 minutes.' } })
       await (mgr as any).pollSingleSession(entry)
       parts.push({ type: MessagePartType.TEXT, text: 'The next call succeeded.' })

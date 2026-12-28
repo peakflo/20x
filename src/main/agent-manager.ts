@@ -3685,7 +3685,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           //
           // Delegation tools (subagent spawns, subtask waits) are exempt: they
           // run for minutes by design, and aborting them kills the child work.
-          if (!peBusy.watchdogFired && runningTools.length > 0 && !waitingForActiveSubtasks && !pendingMcpCalls.hasRemote(credential?.sessionId)) {
+          if (!peBusy.watchdogFired && runningTools.length > 0 && !waitingForActiveSubtasks && !pendingMcpCalls.hasRemote(credential?.sessionId) && !pendingMcpCalls.hasRemoteDelivery(credential?.sessionId)) {
             try {
               const now = Date.now()
               const monotonicNow = performance.now()
@@ -3810,7 +3810,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
               console.log(
                 `[AgentManager] Session ${sessionId} BUSY for ${Math.round(silentDuration / 1000)}s but has active delegation (subagents/subtasks in progress) — not aborting`
               )
-            } else if (runningTools.length > 0) {
+            } else if (runningTools.length > 0 || pendingMcpCalls.hasRemoteDelivery(credential?.sessionId)) {
               console.log(
                 `[AgentManager] Session ${sessionId} BUSY for ${Math.round(silentDuration / 1000)}s but has an active tool — using the tool-specific inactivity deadline`
               )

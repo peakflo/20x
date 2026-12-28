@@ -1,9 +1,12 @@
 import { mcpSessionRegistry } from './mcp-session-registry'
 
+const REMOTE_RESULT_DELIVERY_GRACE_MS = 30_000
+
 /** Only authenticated tool calls pin the host watchdog; GET streams do not. */
 class PendingMcpCalls {
+  private remoteDeliveries = new Map<string, number>()
   private calls = new Map<string, Map<() => void, { startTime: number; toolName: string; input?: Record<string, unknown>; remote?: boolean }>>()
-  constructor() { mcpSessionRegistry.onRevoke(id => { for (const done of this.calls.get(id)?.keys() ?? []) done() }) }
+  constructor() { mcpSessionRegistry.onRevoke(id => { for (const done of this.calls.get(id)?.keys() ?? []) done(); this.remoteDeliveries.delete(id) }) }
   begin(authorization: string | undefined, sessionId: string | null | undefined, body: string | undefined, remote = false): () => void {
     const identity = mcpSessionRegistry.resolve(authorization, sessionId ?? null)
     if (!identity) return () => undefined
@@ -17,6 +20,7 @@ class PendingMcpCalls {
     const done = (): void => {
       if (finished) return
       finished = true
+      if (remote) this.remoteDeliveries.set(identity.sessionId, Date.now())
       calls.delete(done)
       if (!calls.size && this.calls.get(identity.sessionId) === calls) this.calls.delete(identity.sessionId)
     }
@@ -29,6 +33,14 @@ class PendingMcpCalls {
   oldest(sessionId: string | undefined): number | undefined {
     const values = sessionId ? this.calls.get(sessionId) : undefined
     return values?.size ? Math.min(...[...values.values()].map(value => value.startTime)) : undefined
+  }
+  /** The HTTP reply can finish before the harness publishes its tool result. */
+  hasRemoteDelivery(sessionId: string | undefined): boolean {
+    if (!sessionId) return false
+    const at = this.remoteDeliveries.get(sessionId)
+    if (at !== undefined && Date.now() - at < REMOTE_RESULT_DELIVERY_GRACE_MS) return true
+    this.remoteDeliveries.delete(sessionId)
+    return false
   }
   hasRemote(sessionId: string | undefined): boolean { return !!sessionId && [...(this.calls.get(sessionId)?.values() ?? [])].some(call => call.remote) }
   has(sessionId: string | undefined): boolean { return !!sessionId && !!this.calls.get(sessionId)?.size }
