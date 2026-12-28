@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline'
 import { spawn } from 'node:child_process'
 
 const marker = process.argv[2]
-const record = value => { if (marker) appendFileSync(marker, JSON.stringify({ pid: process.pid, ...value }) + '\n') }
+const record = value => { if (marker) appendFileSync(marker, JSON.stringify({ pid: process.pid, timestamp: Date.now(), ...value }) + '\n') }
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n')
 record({ kind: 'start', pid: process.pid, ppid: process.ppid, environmentKeys: Object.keys(process.env).sort() })
 function grandchild() {

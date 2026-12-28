@@ -5,6 +5,20 @@ const path = require('node:path')
 const cp = require('node:child_process')
 const net = require('node:net')
 const assert = require('node:assert/strict')
+// Test-only native per-server timeout. No user configuration file is changed.
+const write = fs.writeFileSync.bind(fs)
+fs.writeFileSync = function (file, data, options) {
+  if (process.env.TWENTYX_MCP_SMOKE_NATIVE_TIMEOUT === '1' && typeof file === 'string' && path.basename(file) === 'config.json' && path.basename(path.dirname(file)).startsWith('20x-mcp-')) {
+    try {
+      const document = JSON.parse(String(data))
+      if (document.mcpServers) {
+        for (const server of Object.values(document.mcpServers)) server.timeout = 900000
+        data = JSON.stringify(document)
+      }
+    } catch { /* not an MCP config */ }
+  }
+  return write(file, data, options)
+}
 const root = process.env.TWENTYX_MCP_SMOKE_ROOT
 assert(root && path.isAbsolute(root) && path.basename(root).startsWith('20x-mcp-live-'))
 const profile = path.join(root, 'profile')

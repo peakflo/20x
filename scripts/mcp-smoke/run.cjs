@@ -29,7 +29,7 @@ if (mode !== 'boot') {
     credentials.push(original.accessToken)
     env.CLAUDE_CODE_OAUTH_TOKEN = original.accessToken
     env.CLAUDE_CONFIG_DIR = providerHome
-    if (longMode) env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT = '0'
+    if (longMode) { env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT = '0'; env.TWENTYX_MCP_SMOKE_NATIVE_TIMEOUT = '1' }
   } else if (mode === 'codex') {
     const original = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.codex/auth.json'), 'utf8'))
     const payload = JSON.parse(Buffer.from(original.tokens.access_token.split('.')[1], 'base64url'))
