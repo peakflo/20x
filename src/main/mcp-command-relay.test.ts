@@ -1,5 +1,6 @@
+import { mcpWorkerRuntime } from './mcp-worker-runtime'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync, rmSync, copyFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fork } from 'node:child_process'
@@ -61,8 +62,11 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     if (useBridge) {
       const file = writePrivateMcpConfig({ url, headers: { Authorization: authorization } })
       privateFiles.push(file)
-      await client.connect(new StdioClientTransport({ command: process.execPath, args: [bridge, file.path],
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } as Record<string, string> }))
+      const runtime = mcpWorkerRuntime()!
+      const standalone = join(directory, 'standalone-bridge.cjs')
+      copyFileSync(bridge, standalone)
+      await client.connect(new StdioClientTransport({ command: runtime.execPath, args: [standalone, file.path],
+        env: runtime.env as Record<string, string> }))
     } else {
       await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: authorization } } }))
     }
@@ -96,7 +100,21 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     expect(JSON.stringify(roundtrip)).toContain('synthetic answer')
     expect(JSON.stringify(roundtrip)).toContain('file:///synthetic')
     const progress: number[] = []
+    const wire: string[] = []
+    const transport = client.transport!
+    const dispatch = transport.onmessage!
+    let incoming = Promise.resolve()
+    // The pinned SDK defers notification handlers but handles replies inline.
+    // Keep a coalesced stdio read from removing the callback before it runs.
+    // The separate wire assertion still detects dropped or reordered progress.
+    transport.onmessage = (message, extra) => {
+      if ('method' in message && message.method === 'notifications/progress') wire.push('progress')
+      else if ('result' in message) wire.push('result')
+      incoming = incoming.then(() => { dispatch(message, extra) })
+    }
     await client.callTool({ name: 'progress', arguments: {} }, { onprogress: value => progress.push(value.progress) })
+    expect(wire.indexOf('progress')).toBeGreaterThanOrEqual(0)
+    expect(wire.indexOf('progress')).toBeLessThan(wire.indexOf('result'))
     expect(progress).toContain(1)
     let notifications = 0
     client.setNotificationHandler('notifications/tools/list_changed', () => { notifications++ })

@@ -1,3 +1,4 @@
+vi.mock('../mcp-worker-runtime', () => ({ mcpWorkerRuntime: () => ({ execPath: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } }), unpackedMcpWorkerPath: (path: string) => path }))
 import { describe, it, expect, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'

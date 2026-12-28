@@ -1,3 +1,4 @@
+import { mcpWorkerRuntime } from '../mcp-worker-runtime'
 import { mcpSessionRegistry } from '../mcp-session-registry'
 import { registerMcpCommandTarget } from '../mcp-auth-proxy'
 import type { McpServerConfig } from './coding-agent-adapter'
@@ -30,7 +31,7 @@ export function routeMcpCommands(
     delete server.isAllowed
     // Windows keeps the harness's own launcher and process-tree management.
     if (!credential || process.platform === 'win32' || original.stdioMode === 'direct'
-      || original.type !== 'stdio' || !original.command) return [name, server]
+      || original.type !== 'stdio' || !original.command || !mcpWorkerRuntime()) return [name, server]
     const url = registerMcpCommandTarget(credential.sessionId, name, {
       command: original.command, args: original.args ?? [], cwd,
       env: { ...env, ...original.env }

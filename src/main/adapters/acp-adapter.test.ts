@@ -1,3 +1,5 @@
+import { mcpWorkerRuntime } from '../mcp-worker-runtime'
+vi.mock('../mcp-worker-runtime', () => ({ mcpWorkerRuntime: vi.fn(() => ({ execPath: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } })), unpackedMcpWorkerPath: (path: string) => path }))
 /**
  * Tests for the generic ACP client/adapter.
  *
@@ -563,6 +565,20 @@ describe('AcpAgentAdapter - mcpServers passthrough', () => {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ headers: { Authorization: 'Bearer synthetic-bridge-secret' } })
     await adapter.destroySession(sessionId, {} as SessionConfig)
     expect(existsSync(path)).toBe(false)
+  })
+
+  it('keeps an ACP agent usable when no runtime can bridge HTTP', async () => {
+    const adapter = new AcpAgentAdapter({ command: 'fake-agent', args: [] })
+    const sessionNewSpy = vi.fn(() => ({ sessionId: 'synthetic-no-node' }))
+    const { proc } = createFakeProcess({ initialize: () => v1InitResponse, 'session/new': sessionNewSpy })
+    spawnMock.mockReturnValue(proc)
+    vi.mocked(mcpWorkerRuntime).mockReturnValueOnce(null)
+    const sessionId = await adapter.createSession({
+      agentId: 'a', taskId: 'synthetic-no-node', workspaceDir: '/tmp',
+      mcpServers: { remote: { type: 'http', url: 'https://example.com/mcp' } }
+    } as SessionConfig)
+    expect(sessionNewSpy).toHaveBeenCalledWith({ cwd: '/tmp', mcpServers: [] })
+    await adapter.destroySession(sessionId, {} as SessionConfig)
   })
 
   it('injects an http MCP server when the agent advertises http transport support', async () => {

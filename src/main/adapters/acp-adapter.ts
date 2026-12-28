@@ -1,3 +1,4 @@
+import { mcpWorkerRuntime, unpackedMcpWorkerPath } from '../mcp-worker-runtime'
 import { routeMcpCommands } from './mcp-command-config'
 import { writePrivateMcpConfig } from './private-mcp-config'
 import { stopMcpProcessGroup } from '../mcp-process-group'
@@ -1607,7 +1608,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
    * array. `stdio` entries are always injected (every ACP agent must support
    * stdio). `http`/`sse` entries are injected only when the negotiated
    * agent capabilities advertise that transport; otherwise that one entry
-   * is skipped (with a warning) rather than failing the whole session.
+   * uses a private stdio bridge when the agent has no HTTP transport.
    */
   private convertMcpServers(servers: Record<string, McpServerConfig> | undefined, session: AcpSession): AcpV1McpServer[] {
     if (!servers) return []
@@ -1619,6 +1620,11 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
         continue
       }
       if (config.type === 'http' && !session.capabilities.mcpHttp) {
+        const runtime = mcpWorkerRuntime()
+        if (!runtime) {
+          console.warn('[AcpAgentAdapter] MCP HTTP bridge is unavailable. Install Node.js 22 or newer in Settings.')
+          continue
+        }
         const signature = JSON.stringify([config.url, config.headers])
         const files = session.mcpBridgeFiles ??= new Map()
         let entry = files.get(name)
@@ -1627,9 +1633,9 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
           entry = { signature, file: writePrivateMcpConfig({ url: config.url, headers: config.headers }) }
           files.set(name, entry)
         }
-        result.push({ name, command: process.execPath,
-          args: [join(__dirname, 'mcp-servers', 'http-bridge.js'), entry.file.path],
-          env: [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }]
+        result.push({ name, command: runtime.execPath,
+          args: [unpackedMcpWorkerPath(join(__dirname, 'mcp-servers', 'http-bridge.js')), entry.file.path],
+          env: runtime.env.ELECTRON_RUN_AS_NODE ? [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }] : []
         } as AcpV1McpServer)
         continue
       }

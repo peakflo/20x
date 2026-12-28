@@ -1,3 +1,5 @@
+import { mcpWorkerRuntime } from '../mcp-worker-runtime'
+vi.mock('../mcp-worker-runtime', () => ({ mcpWorkerRuntime: vi.fn(() => ({ execPath: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } })), unpackedMcpWorkerPath: (path: string) => path }))
 import { afterEach, expect, it, vi } from 'vitest'
 import { mcpSessionRegistry } from '../mcp-session-registry'
 import { routeMcpCommands } from './mcp-command-config'
@@ -29,5 +31,17 @@ it('keeps an explicit plain stdio fallback and removes host-only fields', () => 
   const result = routeMcpCommands({ synthetic: { type: 'stdio', command: 'synthetic', args: [],
     stdioMode: 'direct', isAllowed: () => true } }, { PATH: '/synthetic' }, '/synthetic')!
   expect(result.synthetic).toEqual({ type: 'stdio', command: 'synthetic', args: [] })
+  expect(registerMcpCommandTarget).not.toHaveBeenCalled()
+})
+
+it('keeps native stdio when the host has no supported worker runtime', () => {
+  const credential = mcpSessionRegistry.issue({ agentId: 'synthetic', taskId: 'synthetic', scope: {
+    taskId: 'synthetic', parentTaskId: null, artifactTaskId: 'synthetic'
+  } })
+  vi.mocked(mcpWorkerRuntime).mockReturnValueOnce(null)
+  expect(routeMcpCommands({
+    'task-management': { type: 'http', url: `http://127.0.0.1:1234/mcp?session=${credential.sessionId}`, headers: { Authorization: credential.authorization } },
+    synthetic: { type: 'stdio', command: 'synthetic-command', args: [] }
+  }, {}, '/synthetic')!.synthetic).toEqual({ type: 'stdio', command: 'synthetic-command', args: [] })
   expect(registerMcpCommandTarget).not.toHaveBeenCalled()
 })

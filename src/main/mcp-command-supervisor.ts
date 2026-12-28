@@ -1,3 +1,4 @@
+import { mcpWorkerRuntime, unpackedMcpWorkerPath } from './mcp-worker-runtime'
 import { fork, type ChildProcess } from 'node:child_process'
 import type { McpCommandSpec, McpCommandWorkerMessage, McpCommandHostMessage } from './mcp-command-protocol'
 
@@ -28,9 +29,11 @@ export class McpCommandSupervisor {
     if (existing) return existing.ready
     if (this.stopping) return Promise.reject(new Error('MCP session has ended'))
     if (!this.worker) {
-      this.worker = fork(this.workerPath, [], {
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
-          TEMP: process.env.TEMP, SystemRoot: process.env.SystemRoot, ELECTRON_RUN_AS_NODE: '1' },
+      const runtime = mcpWorkerRuntime({ PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
+        TEMP: process.env.TEMP, SystemRoot: process.env.SystemRoot })
+      if (!runtime) throw new Error('MCP command relay needs Node.js 22 or newer')
+      this.worker = fork(unpackedMcpWorkerPath(this.workerPath), [], {
+        execPath: runtime.execPath, execArgv: [], env: runtime.env,
         stdio: ['ignore', 'ignore', 'ignore', 'ipc']
       })
       const worker = this.worker

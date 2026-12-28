@@ -1,3 +1,4 @@
+vi.mock('../mcp-worker-runtime', () => ({ mcpWorkerRuntime: () => ({ execPath: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } }), unpackedMcpWorkerPath: (path: string) => path }))
 import { mcpSessionRegistry } from '../mcp-session-registry'
 import * as gateway from '../mcp-auth-proxy'
 /* eslint-disable @typescript-eslint/no-explicit-any */
