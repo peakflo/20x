@@ -367,7 +367,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     }
     const body = bytes ? Buffer.concat(chunks, bytes) : undefined
     const command = commandRoutes.get(id)
-    finishCall = pendingMcpCalls.begin(req.headers.authorization, owner, body?.toString(), !command)
+    finishCall = pendingMcpCalls.begin(req.headers.authorization, owner, body?.toString())
     if (controller.signal.aborted) finishCall()
     let commandResponse: Response | undefined
     if (command) {
@@ -420,6 +420,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     try { rpc = JSON.parse(body?.toString() ?? '') } catch { /* non-RPC request */ }
     const watched = !command && rpc?.id !== undefined && rpc?.id !== null
       && !/wait_for_(sibling_)?subtasks$/.test(rpc?.params?.name ?? '')
+    let responseContentType = ''
     const remoteWatch = watched ? watchRemoteMcpCall(activityKey, () => {
       const message = 'Remote MCP server sent no response data or progress for 30 minutes. Try this tool again.'
       const result = rpc?.method === 'tools/call'
@@ -427,7 +428,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         : { error: { code: -32000, message } }
       const reply = JSON.stringify({ jsonrpc: '2.0', id: rpc!.id, ...result })
       if (!res.destroyed && !res.writableEnded) {
-        if (res.headersSent) res.end(`data: ${reply}\n\n`)
+        if (res.headersSent) {
+          if (/text\/event-stream/i.test(responseContentType)) res.end(`\n\ndata: ${reply}\n\n`)
+          else res.destroy()
+        }
         else { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(reply) }
       }
       finishCall()
@@ -465,12 +469,13 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (issued) ownedSessions.add(issued)
       if (req.method === 'DELETE' && typeof sessionHeader === 'string') ownedSessions.delete(sessionHeader)
     }
+    responseContentType = response.headers.get('content-type') ?? ''
     const responseHeaders: Record<string, string> = { 'cache-control': 'no-store, no-transform' }
     response.headers.forEach((value, key) => {
       if (!hopHeaders.has(key) && !['content-encoding', 'content-length', 'set-cookie', 'www-authenticate', 'cache-control'].includes(key)) responseHeaders[key] = value
     })
     if (!command) {
-      await forwardRemoteMcpResponse(response, res, controller.signal, responseHeaders, !!watched, releaseDeadline, responseActivity)
+      await forwardRemoteMcpResponse(response, res, controller.signal, responseHeaders, releaseDeadline, responseActivity)
       return
     }
     res.writeHead(response.status, responseHeaders)

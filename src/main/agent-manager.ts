@@ -648,16 +648,6 @@ export class AgentManager extends EventEmitter {
    * silent while its subtask agents run is NOT stuck and must not be aborted
    * or reaped, otherwise the child work gets orphaned or cascaded-killed.
    */
-  private hasWaitedSubtaskWork(taskId: string, input: Record<string, unknown> | undefined, name: string): boolean {
-    try {
-      const parentId = /sibling/.test(name) ? this.db.getTask(taskId)?.parent_task_id : (input?.parent_task_id ?? taskId)
-      if (typeof parentId !== 'string') return false
-      const selectedIds = /sibling/.test(name) ? input?.task_ids : input?.subtask_ids
-      const targets = Array.isArray(selectedIds) ? new Set(selectedIds.map(String)) : null
-      return this.db.getSubtasks(parentId).some(child => child.id !== taskId && (!targets || !targets.size || targets.has(child.id)) && (child.status === TaskStatus.AgentWorking || child.status === TaskStatus.Triaging))
-    } catch { return false }
-  }
-
   private hasActiveSubtaskWork(taskId: string): boolean {
     try {
       const subtasks = this.db.getSubtasks(taskId)
@@ -3670,10 +3660,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
           // An authenticated MCP call uses its harness timeout. Stop is still available.
           const credential = this.mcpCredentials.get(JSON.stringify([config.agentId, config.taskId]))
-          runningTools.push(...pendingMcpCalls.running(credential?.sessionId))
 
           const foregroundActivity = Math.max(peBusy.lastPartReceivedAt ?? 0, ...runningTools.filter(tool => tool.foreground).map(tool => tool.lastActivityTime ?? 0))
-          const waitingForActiveSubtasks = runningTools.some(tool => /wait_for_(sibling_)?subtasks/.test(tool.toolName) && this.hasWaitedSubtaskWork(config.taskId, tool.input, tool.toolName))
 
           // ── Fast stuck-tool detector ──
           // Some tools (notably `read` on cross-workspace files) silently hang
@@ -3685,15 +3673,15 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           //
           // Delegation tools (subagent spawns, subtask waits) are exempt: they
           // run for minutes by design, and aborting them kills the child work.
-          if (!peBusy.watchdogFired && runningTools.length > 0 && !waitingForActiveSubtasks && !pendingMcpCalls.hasRemote(credential?.sessionId) && !pendingMcpCalls.hasRemoteDelivery(credential?.sessionId)) {
+          if (!peBusy.watchdogFired && runningTools.length > 0) {
             try {
               const now = Date.now()
               const monotonicNow = performance.now()
               for (const tool of runningTools) {
                 if (!tool.startTime) continue
                 const isWait = /wait_for_(sibling_)?subtasks/.test(tool.toolName)
-                if (isWait && this.hasWaitedSubtaskWork(config.taskId, tool.input, tool.toolName)) continue
-                if (!isWait && !tool.foreground && AgentManager.isDelegationTool(tool.toolName)) continue
+                if (isWait) continue
+                if (!tool.foreground && AgentManager.isDelegationTool(tool.toolName)) continue
                 const elapsed = now - tool.startTime
                 const inactiveFor = tool.foreground
                   ? now - Math.max(tool.startTime, foregroundActivity)
@@ -3810,9 +3798,9 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
               console.log(
                 `[AgentManager] Session ${sessionId} BUSY for ${Math.round(silentDuration / 1000)}s but has active delegation (subagents/subtasks in progress) — not aborting`
               )
-            } else if (runningTools.length > 0 || pendingMcpCalls.hasRemoteDelivery(credential?.sessionId)) {
+            } else if (runningTools.length > 0 || pendingMcpCalls.has(credential?.sessionId)) {
               console.log(
-                `[AgentManager] Session ${sessionId} BUSY for ${Math.round(silentDuration / 1000)}s but has an active tool — using the tool-specific inactivity deadline`
+                `[AgentManager] Session ${sessionId} BUSY for ${Math.round(silentDuration / 1000)}s but has an active tool or pending MCP call — not applying the session timeout`
               )
             } else {
               // Mark the watchdog as fired BEFORE sending the message/abort.

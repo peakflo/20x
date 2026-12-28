@@ -3715,10 +3715,17 @@ describe('AgentManager delegation-aware watchdogs', () => {
     ['Cursor shell output', 'cursor', 'output', 35],
     ['Pi empty tool updates', 'pi', 'empty', 8],
     ['OpenCode thinking output', 'opencode', 'thinking', 8],
+    ['Pi silent command-server call', 'pi', 'silent-command', 45],
+    ['Pi silent task-management call', 'pi', 'silent-task', 45],
+    ['Codex wait with inactive child', 'codex', 'wait', 45],
+    ['Pi wait with inactive child', 'pi', 'wait', 45],
   ])('keeps the main-compatible activity case alive: %s', async (_label, provider, kind, minutes) => {
     const old = Date.now() - 60 * 60_000
     const clock = vi.spyOn(Date, 'now').mockReturnValue(old)
     let adapter: any, state: any, emit: (n: number) => void
+    let pendingCredential: any
+    let finishPending = (): void => undefined
+    let childStatus = TaskStatus.NotStarted
     const baseState = { sessionId: 'session-1', id: 'session-1', status: 'busy', config: {}, messageBuffer: [], messageCursor: 0, backgroundTasks: new Map(), foregroundTools: new Map(), permanentMessages: [], pendingRequests: new Map(), currentTurnId: 1, currentUserTurnId: 1, responseCounter: 0, lastChunkTime: null, lastSessionUpdateType: null, toolCallMetadata: new Map(), streamedTextByItemId: new Map(), assistantTextKeysByTurn: new Map(), runningTools: new Map(), toolParts: new Map(), parts: [], finalizedParts: new Map(), partOrder: [], toolAccum: new Map() }
     try {
       state = baseState
@@ -3741,8 +3748,8 @@ describe('AgentManager delegation-aware watchdogs', () => {
       } else if (provider === 'codex') {
         const { CodexAppServerAdapter } = await vi.importActual<any>('./adapters/codex-app-server-adapter')
         adapter = new CodexAppServerAdapter()
-        state.runningTools.set('tool-mcp', { partId: 'tool-mcp', toolName: 'mcp_tool', startTime: old, lastActivityTime: old })
-        emit = n => state.messageBuffer.push({ method: 'item/mcpToolCall/progress', params: { itemId: 'mcp', message: `progress-${n}` } })
+        state.runningTools.set('tool-mcp', { partId: 'tool-mcp', toolName: kind === 'wait' ? 'wait_for_subtasks' : 'mcp_tool', startTime: old, lastActivityTime: old })
+        emit = kind === 'wait' ? () => undefined : n => state.messageBuffer.push({ method: 'item/mcpToolCall/progress', params: { itemId: 'mcp', message: `progress-${n}` } })
       } else if (provider === 'cursor') {
         const { CursorSdkAdapter } = await vi.importActual<any>('./adapters/cursor-sdk-adapter')
         adapter = new CursorSdkAdapter({ db: { getSetting: () => null, setSetting: () => undefined, deleteSetting: () => undefined } })
@@ -3752,7 +3759,9 @@ describe('AgentManager delegation-aware watchdogs', () => {
       } else if (provider === 'pi') {
         const { PiAdapter } = await vi.importActual<any>('./adapters/pi-adapter')
         adapter = new PiAdapter({ getSetting: () => null })
-        emit = () => adapter.handleToolEvent(state, { toolCallId: 'c', toolName: 'bash', args: {} }, 'running')
+        if (kind === 'wait') adapter.handleToolEvent(state, { toolCallId: 'c', toolName: 'wait_for_subtasks', args: {} }, 'running')
+        state.parts = []
+        emit = kind === 'empty' ? () => adapter.handleToolEvent(state, { toolCallId: 'c', toolName: 'bash', args: {} }, 'running') : () => undefined
       } else {
         const { OpencodeAdapter } = await vi.importActual<any>('./adapters/opencode-adapter')
         adapter = new OpencodeAdapter()
@@ -3766,44 +3775,24 @@ describe('AgentManager delegation-aware watchdogs', () => {
       const tools = adapter.getRunningTools?.bind(adapter)
       const abort = vi.spyOn(adapter, 'abortPrompt').mockResolvedValue(undefined)
       const bridge = { pollMessages: poll, getRunningTools: tools, getStatus: async () => ({ type: SessionStatusType.BUSY }), abortPrompt: abort }
-      const { mgr } = buildManager()
+      const { mgr } = buildManager({ getSubtasks: () => [{ id: 'inactive-child', status: childStatus }] })
       const { entry, session } = buildBusySession(mgr, bridge)
+      if (kind === 'wait' || String(kind).startsWith('silent-')) {
+        pendingCredential = (mgr as any).mcpCredential('agent-1', 'task-1')
+        const name = kind === 'wait' ? 'wait_for_subtasks' : kind === 'silent-task' ? 'get_task' : 'echo'
+        finishPending = pendingMcpCalls.begin(pendingCredential.authorization, pendingCredential.sessionId, JSON.stringify({ id: 1, method: 'tools/call', params: { name } }))
+      }
       entry.lastPartReceivedAt = old
       entry.createdAt = old
       if (kind === 'timer') session.seenPartIds.add('tool-silent')
       for (let n = 1; n <= Number(minutes) * 2; n++) {
         clock.mockReturnValue(old + n * 30_000)
+        childStatus = n % 2 ? TaskStatus.NotStarted : TaskStatus.ModelError
         emit!(n)
         await (mgr as any).pollSingleSession(entry)
         expect(abort, `${_label} at ${n / 2} minutes; main stays alive`).not.toHaveBeenCalled()
       }
-    } finally { clock.mockRestore() }
-  })
-
-  it('leaves an in-flight remote call to the gateway deadline and keeps the turn usable', async () => {
-    const { mgr } = buildManager()
-    const parts: any[] = []
-    const adapter = { pollMessages: async () => parts.splice(0), getStatus: async () => ({ type: SessionStatusType.BUSY }), getRunningTools: async () => [{ partId: 'remote', toolName: 'mcp_tool', startTime: Date.now() - 31 * 60_000 }], abortPrompt: vi.fn() }
-    const { entry } = buildBusySession(mgr, adapter)
-    const credential = (mgr as any).mcpCredential('agent-1', 'task-1')
-    const done = pendingMcpCalls.begin(credential.authorization, credential.sessionId, JSON.stringify({ id: 1, method: 'tools/call', params: { name: 'slow' } }), true)
-    entry.lastPartReceivedAt = Date.now() - 31 * 60_000
-    try {
-      await (mgr as any).pollSingleSession(entry)
-      expect(adapter.abortPrompt).not.toHaveBeenCalled()
-      done()
-      // The SDK can publish the tool error on a later poll than the HTTP reply.
-      await (mgr as any).pollSingleSession(entry)
-      expect(adapter.abortPrompt).not.toHaveBeenCalled()
-      adapter.getRunningTools = async () => []
-      await (mgr as any).pollSingleSession(entry)
-      expect(adapter.abortPrompt).not.toHaveBeenCalled()
-      parts.push({ type: MessagePartType.TOOL, tool: { name: 'slow', status: 'error', error: 'Remote MCP server sent no response data or progress for 30 minutes.' } })
-      await (mgr as any).pollSingleSession(entry)
-      parts.push({ type: MessagePartType.TEXT, text: 'The next call succeeded.' })
-      await (mgr as any).pollSingleSession(entry)
-      expect(adapter.abortPrompt).not.toHaveBeenCalled()
-    } finally { done(); mcpSessionRegistry.revoke(credential.sessionId) }
+    } finally { finishPending(); if (pendingCredential) mcpSessionRegistry.revoke(pendingCredential.sessionId); clock.mockRestore() }
   })
 
   it('classifies delegation tools correctly', () => {
@@ -3996,7 +3985,7 @@ describe('AgentManager delegation-aware watchdogs', () => {
     mcpSessionRegistry.revoke(credential.sessionId)
   })
 
-  it.each(['ordinary MCP', 'wait_for_subtasks', 'wait_for_sibling_subtasks'])('bounds foreground %s calls to thirty minutes', async toolName => {
+  it.each(['ordinary MCP'])('bounds foreground %s calls to thirty minutes', async toolName => {
     const { mgr } = buildManager()
     const startTime = Date.now() - 31 * 60_000
     const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })),
@@ -4008,7 +3997,7 @@ describe('AgentManager delegation-aware watchdogs', () => {
     expect(adapter.abortPrompt).toHaveBeenCalledOnce()
   })
 
-  it('bounds an authenticated gateway call even when there is no adapter tool event', async () => {
+  it('keeps a pending MCP call out of the stuck-tool detector when no adapter event exists', async () => {
     const { mgr } = buildManager()
     const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), abortPrompt: vi.fn(async () => undefined) }
     const { entry } = buildBusySession(mgr, adapter)
@@ -4018,7 +4007,7 @@ describe('AgentManager delegation-aware watchdogs', () => {
     clock.mockRestore()
     vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
     await (mgr as any).pollSingleSession(entry)
-    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
     done(); mcpSessionRegistry.revoke(credential.sessionId)
   })
 
@@ -4031,7 +4020,7 @@ describe('AgentManager delegation-aware watchdogs', () => {
     expect(adapter.abortPrompt).not.toHaveBeenCalled()
   })
 
-  it.each(['agent_working', 'triaging'])('keeps a waited-for %s child alive, but not unrelated active children', async status => {
+  it.each(['agent_working', 'triaging'])('keeps a wait alive for %s and inactive children', async status => {
     const { mgr } = buildManager({ getSubtasks: vi.fn(() => [{ id: 'selected', status }, { id: 'other', status: 'agent_working' }]) })
     const tool = { partId: 'call', toolName: 'wait_for_subtasks', foreground: true, startTime: Date.now() - 31 * 60_000, input: { subtask_ids: ['selected'] } }
     const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [tool]), abortPrompt: vi.fn() }
@@ -4042,7 +4031,7 @@ describe('AgentManager delegation-aware watchdogs', () => {
     tool.input.subtask_ids = ['not-working']
     vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
     await (mgr as any).pollSingleSession(entry)
-    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
+    expect(adapter.abortPrompt).not.toHaveBeenCalled()
   })
 
   it('keeps a selected working sibling alive during a foreground wait', async () => {
@@ -4052,7 +4041,6 @@ describe('AgentManager delegation-aware watchdogs', () => {
     const { entry } = buildBusySession(mgr, adapter)
     entry.lastPartReceivedAt = Date.now() - 31 * 60_000
     await (mgr as any).pollSingleSession(entry)
-    expect(getSubtasks).toHaveBeenCalledWith('parent')
     expect(adapter.abortPrompt).not.toHaveBeenCalled()
   })
 
