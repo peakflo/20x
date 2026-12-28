@@ -41,9 +41,24 @@ export type EnterpriseStepRequired =
 export interface EnterpriseUnavailable {
   status: 'unavailable'
   message: string
+  /** Parsed Retry-After header (seconds), when the server sent one. */
+  retryAfterSeconds?: number
 }
 
 export type EnterpriseRefusal = EnterpriseStepRequired | EnterpriseUnavailable
+
+export interface EnterpriseLoginSuccess {
+  userId: string
+  email: string
+  companies: { id: string; name: string; isPrimary: boolean }[]
+}
+
+/**
+ * Result of a password/browser sign-in or a re-verification after a security
+ * step. Old servers return companies directly; new servers can refuse at
+ * /verify before returning any companies.
+ */
+export type EnterpriseLoginOutcome = EnterpriseLoginSuccess | EnterpriseRefusal
 
 export interface EnterpriseSelectTenantSuccess {
   status: 'ok'

@@ -5,6 +5,7 @@ import {
   ENTERPRISE_STEP_REQUIRED_CHANNEL,
   type EnterpriseEnrollResult,
   type EnterpriseEnrollVerifyResult,
+  type EnterpriseLoginOutcome,
   type EnterpriseMfaVerifyResult,
   type EnterprisePasswordChangeResult,
   type EnterpriseRecoveryResult,
@@ -594,16 +595,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('mobile:device-connected', (_, data) => fn(data))
   },
   enterprise: {
-    signupInBrowser: (mode: 'register' | 'login'): Promise<{
-      userId: string
-      email: string
-      companies: { id: string; name: string; isPrimary: boolean }[]
-    }> => ipcRenderer.invoke('enterprise:signupInBrowser', mode),
-    login: (email: string, password: string): Promise<{
-      userId: string
-      email: string
-      companies: { id: string; name: string; isPrimary: boolean }[]
-    }> => ipcRenderer.invoke('enterprise:login', email, password),
+    signupInBrowser: (mode: 'register' | 'login'): Promise<EnterpriseLoginOutcome> =>
+      ipcRenderer.invoke('enterprise:signupInBrowser', mode),
+    login: (email: string, password: string): Promise<EnterpriseLoginOutcome> =>
+      ipcRenderer.invoke('enterprise:login', email, password),
+    verifySignIn: (): Promise<EnterpriseLoginOutcome> =>
+      ipcRenderer.invoke('enterprise:verifySignIn'),
     listCompanies: (): Promise<{ id: string; name: string; isPrimary: boolean }[]> =>
       ipcRenderer.invoke('enterprise:listCompanies'),
     selectTenant: (tenantId: string): Promise<EnterpriseSelectTenantOutcome> =>

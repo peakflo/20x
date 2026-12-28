@@ -4,11 +4,16 @@ import type {
   EnterpriseAuthStep,
   EnterpriseEnrollResult,
   EnterpriseEnrollVerifyResult,
+  EnterpriseLoginOutcome,
+  EnterpriseLoginSuccess,
   EnterpriseMfaFactor,
   EnterpriseMfaVerifyResult,
   EnterprisePasswordChangeResult,
   EnterpriseRecoveryResult,
-  EnterpriseStepRequired
+  EnterpriseRefusal,
+  EnterpriseSelectTenantSuccess,
+  EnterpriseStepRequired,
+  EnterpriseUnavailable
 } from '@shared/enterprise-auth'
 import { RECOVERY_CODE_ACCEPTED } from '@/components/settings/tabs/enterprise/enterprise-auth-messages'
 
@@ -66,6 +71,8 @@ interface EnterpriseState {
 
   // Required in-window security step (2FA / setup / expired password)
   authStep: EnterpriseAuthStepState | null
+  /** Temporary 503 refusal from /verify; keeps the session for a retry. */
+  authUnavailable: EnterpriseUnavailable | null
   /** True only for a background-refresh refusal that should open its own dialog. */
   stepPromptOpen: boolean
   /** Shown once after authenticator enrollment; never persisted. */
@@ -83,6 +90,7 @@ interface EnterpriseState {
   // Actions
   login: (email: string, password: string) => Promise<void>
   signupInBrowser: (mode?: 'register' | 'login') => Promise<void>
+  retrySignInVerification: () => Promise<void>
   selectTenant: (tenantId: string) => Promise<void>
   switchOrg: () => Promise<void>
   logout: () => Promise<void>
@@ -105,7 +113,7 @@ interface EnterpriseState {
   continueAfterStep: () => Promise<void>
   cancelAuthStep: () => Promise<void>
   closeStepPrompt: () => Promise<void>
-  handleStepRequired: (event: EnterpriseStepRequired | { status: 'unavailable'; message: string }) => void
+  handleStepRequired: (event: EnterpriseRefusal) => void
 }
 
 function authStepFromRefusal(
@@ -145,6 +153,7 @@ function authStepFromRefusal(
 
 const STEP_RESET = {
   authStep: null,
+  authUnavailable: null,
   stepPromptOpen: false,
   recoveryCodes: null
 } as const
@@ -189,7 +198,69 @@ async function resetRefreshPromptFlag(): Promise<void> {
   }
 }
 
-export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
+export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
+  // Apply a /verify-sourced sign-in result: either companies (show the list or
+  // auto-select a single company) or a refusal step/503 that keeps the pending
+  // session in main without asking for the password again.
+  const applySignInOutcome = async (
+    result: EnterpriseLoginOutcome,
+    emailHint: string | null
+  ): Promise<void> => {
+    if ('status' in result) {
+      if (result.status === 'step_required') {
+        set({
+          isLoading: false,
+          userEmail: emailHint ?? get().userEmail,
+          userId: null,
+          currentTenant: null,
+          availableTenants: null,
+          isAuthenticated: false,
+          error: null,
+          authStep: authStepFromRefusal(result, null, 'login'),
+          authUnavailable: null,
+          stepPromptOpen: false,
+          recoveryCodes: null
+        })
+        return
+      }
+      set({
+        isLoading: false,
+        userEmail: emailHint ?? get().userEmail,
+        userId: null,
+        currentTenant: null,
+        availableTenants: null,
+        isAuthenticated: false,
+        error: result.message,
+        authStep: null,
+        authUnavailable: result,
+        stepPromptOpen: false,
+        recoveryCodes: null
+      })
+      return
+    }
+
+    set({
+      isLoading: false,
+      userEmail: result.email || emailHint || get().userEmail,
+      userId: result.userId,
+      currentTenant: null,
+      availableTenants: result.companies,
+      isAuthenticated: false,
+      error: null,
+      authStep: null,
+      authUnavailable: null,
+      stepPromptOpen: false,
+      recoveryCodes: null
+    })
+
+    // If user has exactly one company, auto-select it
+    // Otherwise show the tenant selection UI
+    if (result.companies.length === 1) {
+      await get().selectTenant(result.companies[0].id)
+    }
+  }
+
+  return {
   isAuthenticated: false,
   isLoading: false,
   isSyncing: false,
@@ -199,6 +270,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
   currentTenant: null,
   availableTenants: null,
   authStep: null,
+  authUnavailable: null,
   stepPromptOpen: false,
   recoveryCodes: null,
   activeLoginModals: 0,
@@ -209,19 +281,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
     set({ isLoading: true, error: null })
     try {
       const result = await enterpriseApi.login(email, password)
-      set({
-        isLoading: false,
-        userEmail: result.email,
-        userId: result.userId,
-        availableTenants: result.companies,
-        isAuthenticated: false
-      })
-
-      // If user has exactly one company, auto-select it
-      // Otherwise show the tenant selection UI
-      if (result.companies.length === 1) {
-        await get().selectTenant(result.companies[0].id)
-      }
+      await applySignInOutcome(result, email)
     } catch (err) {
       set({
         isLoading: false,
@@ -234,21 +294,24 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
     set({ isLoading: true, error: null })
     try {
       const result = await enterpriseApi.signupInBrowser(mode)
-      set({
-        isLoading: false,
-        userEmail: result.email,
-        userId: result.userId,
-        availableTenants: result.companies,
-        isAuthenticated: false
-      })
-
-      if (result.companies.length === 1) {
-        await get().selectTenant(result.companies[0].id)
-      }
+      await applySignInOutcome(result, get().userEmail)
     } catch (err) {
       set({
         isLoading: false,
         error: err instanceof Error ? err.message : 'Browser sign up failed'
+      })
+    }
+  },
+
+  retrySignInVerification: async () => {
+    set({ isLoading: true, error: null })
+    try {
+      const result = await enterpriseApi.verifySignIn()
+      await applySignInOutcome(result, get().userEmail)
+    } catch (err) {
+      set({
+        isLoading: false,
+        error: err instanceof Error ? err.message : 'Sign in failed'
       })
     }
   },
@@ -446,43 +509,78 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
     const state = get()
     const step = state.authStep
     if (!step) return
+    const verifySourced = step.tenantId === null
     const tenantId = step.tenantId ?? state.currentTenant?.id ?? null
-    if (!tenantId) {
+    if (!verifySourced && !tenantId) {
       set({ isLoading: false, error: 'No organization selected. Please try again.' })
       return
     }
     set({ isLoading: true, error: null })
     try {
-      const result = await enterpriseApi.selectTenant(tenantId)
-      if (result.status === 'step_required') {
+      const result = verifySourced
+        ? await enterpriseApi.verifySignIn()
+        : await enterpriseApi.selectTenant(tenantId as string)
+      if ('status' in result) {
+        if (result.status === 'step_required') {
+          set({
+            isLoading: false,
+            error: null,
+            recoveryCodes: null,
+            authUnavailable: null,
+            authStep: authStepFromRefusal(result, verifySourced ? null : tenantId, step.source)
+          })
+          return
+        }
+        if (result.status === 'unavailable') {
+          if (isSessionLostMessage(result.message)) {
+            set(sessionLostState())
+          } else {
+            set({
+              isLoading: false,
+              error: result.message,
+              ...(verifySourced ? { authUnavailable: result } : {})
+            })
+          }
+          return
+        }
+      }
+
+      if (verifySourced) {
+        // /verify succeeded after the step: show the company list, or continue
+        // directly when there is only one company. No second code is requested
+        // at select-tenant because the session is already upgraded.
+        const verified = result as EnterpriseLoginSuccess
         set({
           isLoading: false,
+          isAuthenticated: false,
+          isSyncing: false,
+          userEmail: verified.email || state.userEmail,
+          userId: verified.userId || state.userId,
+          currentTenant: null,
+          availableTenants: verified.companies,
           error: null,
-          recoveryCodes: null,
-          authStep: authStepFromRefusal(result, tenantId, step.source)
+          ...STEP_RESET
         })
-        return
-      }
-      if (result.status === 'unavailable') {
-        if (isSessionLostMessage(result.message)) {
-          set(sessionLostState())
-        } else {
-          set({ isLoading: false, error: result.message })
+        await resetRefreshPromptFlag()
+        if (verified.companies.length === 1) {
+          await get().selectTenant(verified.companies[0].id)
         }
         return
       }
+
+      const selected = result as EnterpriseSelectTenantSuccess
       set({
         isLoading: false,
         isAuthenticated: true,
         isSyncing: true,
-        currentTenant: result.tenant,
+        currentTenant: selected.tenant,
         availableTenants: null,
         error: null,
         ...STEP_RESET
       })
       await resetRefreshPromptFlag()
-      if (result.warnings?.length) {
-        for (const w of result.warnings) {
+      if (selected.warnings?.length) {
+        for (const w of selected.warnings) {
           console.warn('[enterprise]', w)
         }
       }
@@ -500,6 +598,29 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
     const state = get()
     const step = state.authStep
     if (!step) {
+      if (state.authUnavailable) {
+        // Fresh sign-in paused on a 503: clear the pending session in main.
+        await resetRefreshPromptFlag()
+        try {
+          await enterpriseApi.logout()
+        } catch {
+          // Ignore — clear local state regardless
+        }
+        set({
+          isLoading: false,
+          isAuthenticated: false,
+          isSyncing: false,
+          userEmail: null,
+          userId: null,
+          currentTenant: null,
+          availableTenants: null,
+          error: null,
+          lastSyncStats: null,
+          lastSyncMs: null,
+          ...STEP_RESET
+        })
+        return
+      }
       set({ stepPromptOpen: false })
       await resetRefreshPromptFlag()
       return
@@ -565,4 +686,5 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => ({
       error: null
     })
   }
-}))
+  }
+})

@@ -9,6 +9,8 @@ import {
 import type {
   EnterpriseAuthStep,
   EnterpriseEnrollResult,
+  EnterpriseLoginOutcome,
+  EnterpriseLoginSuccess,
   EnterpriseEnrollVerifyResult,
   EnterpriseMfaEnrollment,
   EnterpriseMfaFactor,
@@ -84,6 +86,7 @@ interface PendingSignInState {
   reason?: string
   factors?: EnterpriseMfaFactor[]
   passwordExpiredAt?: string
+  retryAfterSeconds?: number
 }
 
 // ── Types ──────────────────────────────────────────────────────────
@@ -94,11 +97,7 @@ export interface EnterpriseCompany {
   isPrimary: boolean
 }
 
-export interface EnterpriseLoginResult {
-  userId: string
-  email: string
-  companies: EnterpriseCompany[]
-}
+export type EnterpriseLoginResult = EnterpriseLoginSuccess
 
 export interface EnterpriseSelectTenantResult {
   token: string
@@ -270,7 +269,7 @@ export class EnterpriseAuth {
 
   // ── Login with raw Supabase tokens (from browser signup/login callback) ───
 
-  async loginWithTokens(accessToken: string, refreshToken: string): Promise<EnterpriseLoginResult> {
+  async loginWithTokens(accessToken: string, refreshToken: string): Promise<EnterpriseLoginOutcome> {
     // Set the session in Supabase client so it can be used for refresh later
     const { data, error } = await this.supabase.auth.setSession({
       access_token: accessToken,
@@ -297,19 +296,22 @@ export class EnterpriseAuth {
     this.signInInProgress = true
     this.markPendingSignIn({ stage: 'tenant_selection' })
 
-    // Fetch user's companies from the workflow-api
-    const companies = await this.fetchCompanies(data.session.access_token)
-
-    return {
-      userId: data.user.id,
-      email: data.user.email || '',
-      companies
+    // Verify the new session. New servers can require 2FA/setup/retry here;
+    // old servers return companies directly and ask for 2FA at select-tenant.
+    const outcome = await this.verifySignInAccessToken(
+      data.session.access_token,
+      data.user.id,
+      data.user.email || ''
+    )
+    if ('status' in outcome) {
+      this.markPendingSignIn(this.pendingStateFromRefusal(outcome))
     }
+    return outcome
   }
 
   // ── Login (email/password via Supabase) ───────────────────────────
 
-  async login(email: string, password: string): Promise<EnterpriseLoginResult> {
+  async login(email: string, password: string): Promise<EnterpriseLoginOutcome> {
     if (!email || !password) {
       throw new Error('Email and password are required')
     }
@@ -340,14 +342,44 @@ export class EnterpriseAuth {
     this.signInInProgress = true
     this.markPendingSignIn({ stage: 'tenant_selection' })
 
-    // Fetch user's companies from the workflow-api
-    const companies = await this.fetchCompanies(data.session.access_token)
-
-    return {
-      userId: data.user.id,
-      email: data.user.email || email,
-      companies
+    // Verify the new session. New servers can require 2FA/setup/retry here;
+    // old servers return companies directly and ask for 2FA at select-tenant.
+    const outcome = await this.verifySignInAccessToken(
+      data.session.access_token,
+      data.user.id,
+      data.user.email || email
+    )
+    if ('status' in outcome) {
+      this.markPendingSignIn(this.pendingStateFromRefusal(outcome))
     }
+    return outcome
+  }
+
+  // ── Re-verify the sign-in session after a /verify-sourced step ────
+
+  /**
+   * Called after a 2FA / setup / password step that was requested by
+   * /verify. Re-checks the upgraded session with /verify, then returns the
+   * company list (or another refusal). Never calls select-tenant here so a
+   * second code is not requested at tenant selection.
+   */
+  async verifySignInSession(): Promise<EnterpriseLoginOutcome> {
+    const accessToken = this.getStoredSupabaseAccessToken()
+    if (!accessToken) {
+      throw new Error('Not authenticated — please sign in first')
+    }
+    const userId = this.db.getSetting(KEYS.USER_ID) || ''
+    const email = this.db.getSetting(KEYS.USER_EMAIL) || ''
+    const outcome = await this.verifySignInAccessToken(accessToken, userId, email)
+    if ('status' in outcome) {
+      this.signInInProgress = true
+      this.markPendingSignIn(this.pendingStateFromRefusal(outcome))
+      return outcome
+    }
+    // Keep the fresh sign-in pending until an organization is selected.
+    this.signInInProgress = true
+    this.markPendingSignIn({ stage: 'tenant_selection' })
+    return outcome
   }
 
   // ── Select Tenant ────────────────────────────────────────────────
@@ -392,7 +424,7 @@ export class EnterpriseAuth {
     // token — refreshing/retrying would be wrong and must never clear the session.
     if (response.status === 401) {
       responseBody = await this.readJsonBody(response)
-      const refusal = this.parseRefusal(response.status, responseBody)
+      const refusal = this.parseRefusal(response.status, responseBody, response.headers)
       if (refusal) {
         this.logAuthEvent('auth_select_tenant_step_required', this.describeRefusal(refusal))
         this.persistPendingRefusal(refusal)
@@ -416,7 +448,7 @@ export class EnterpriseAuth {
         code: responseBody.code ?? null
       })
 
-      const refusal = this.parseRefusal(response.status, responseBody)
+      const refusal = this.parseRefusal(response.status, responseBody, response.headers)
       if (refusal) {
         this.logAuthEvent('auth_select_tenant_step_required', this.describeRefusal(refusal))
         this.persistPendingRefusal(refusal)
@@ -597,7 +629,7 @@ export class EnterpriseAuth {
 
     if (!response.ok) {
       const body = await this.readJsonBody(response)
-      const refusal = this.parseRefusal(response.status, body)
+      const refusal = this.parseRefusal(response.status, body, response.headers)
       if (refusal) {
         // Keep the stored session (do not clear) and surface the required step.
         // Prompt the renderer once while its prompt is open.
@@ -864,9 +896,25 @@ export class EnterpriseAuth {
     return error
   }
 
+  private parseRetryAfter(headers?: Pick<Headers, 'get'>): number | undefined {
+    if (!headers) return undefined
+    let raw: string | null = null
+    try {
+      raw = headers.get('retry-after')
+    } catch {
+      return undefined
+    }
+    if (!raw) return undefined
+    const trimmed = raw.trim()
+    if (!/^\d+$/.test(trimmed)) return undefined
+    const seconds = Number(trimmed)
+    return Number.isFinite(seconds) ? seconds : undefined
+  }
+
   private parseRefusal(
     httpStatus: number,
-    body: Record<string, unknown>
+    body: Record<string, unknown>,
+    headers?: Pick<Headers, 'get'>
   ): EnterpriseRefusal | null {
     const code = asNonEmptyString(body.code)
     const reason = asNonEmptyString(body.reason) ?? undefined
@@ -913,11 +961,13 @@ export class EnterpriseAuth {
     }
 
     if (code === 'SIGN_IN_POLICY_UNAVAILABLE' || (httpStatus === 503 && code === 'SIGN_IN_POLICY_UNAVAILABLE')) {
+      const retryAfterSeconds = this.parseRetryAfter(headers)
       return {
         status: 'unavailable',
         message:
           this.bodyMessage(body) ||
-          'Sign-in checks are temporarily unavailable. Try again.'
+          'Sign-in checks are temporarily unavailable. Try again.',
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {})
       }
     }
 
@@ -934,7 +984,13 @@ export class EnterpriseAuth {
 
   private pendingStateFromRefusal(refusal: EnterpriseRefusal): PendingSignInState {
     if (refusal.status === 'unavailable') {
-      return { stage: 'unavailable', message: refusal.message }
+      return {
+        stage: 'unavailable',
+        message: refusal.message,
+        ...(refusal.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: refusal.retryAfterSeconds }
+          : {})
+      }
     }
     if (refusal.step === 'mfa_code') {
       return {
@@ -1351,6 +1407,37 @@ export class EnterpriseAuth {
   }
 
   // ── Private helpers ──────────────────────────────────────────────
+
+  private async verifySignInAccessToken(
+    accessToken: string,
+    userId: string,
+    email: string
+  ): Promise<EnterpriseLoginOutcome> {
+    const response = await fetch(`${this.apiUrl}/api/20x/auth/verify`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`
+      }
+    })
+
+    const body = await this.readJsonBody(response)
+    if (!response.ok) {
+      const refusal = this.parseRefusal(response.status, body, response.headers)
+      if (refusal) {
+        this.logAuthEvent('auth_verify_step_required', {
+          status: response.status,
+          ...this.describeRefusal(refusal)
+        })
+        return refusal
+      }
+      throw new Error(this.bodyMessage(body) || `Failed to fetch companies (${response.status})`)
+    }
+
+    const companies = Array.isArray(body.companies)
+      ? (body.companies as EnterpriseCompany[])
+      : []
+    return { userId, email, companies }
+  }
 
   private async fetchCompanies(accessToken: string): Promise<EnterpriseCompany[]> {
     const response = await fetch(`${this.apiUrl}/api/20x/auth/verify`, {

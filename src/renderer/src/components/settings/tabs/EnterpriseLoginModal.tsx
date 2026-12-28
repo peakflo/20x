@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/Button'
 import { useEnterpriseStore } from '@/stores/enterprise-store'
 import { ExternalLink } from 'lucide-react'
 import { EnterpriseAuthStepContent, enterpriseAuthStepHeader } from './enterprise/EnterpriseAuthStepContent'
+import { EnterpriseAuthAlert } from './enterprise/EnterpriseAuthAlert'
 
 interface EnterpriseLoginModalProps {
   open: boolean
@@ -27,12 +28,14 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
     userEmail,
     availableTenants,
     authStep,
+    authUnavailable,
     login,
     signupInBrowser,
     selectTenant,
     logout,
     cancelAuthStep,
-    clearError
+    clearError,
+    retrySignInVerification
   } = useEnterpriseStore()
 
   const [email, setEmail] = useState('')
@@ -105,10 +108,15 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
     onClose()
   }, [cancelAuthStep, onClose])
 
+  const handleRetrySignIn = useCallback(async () => {
+    await retrySignInVerification()
+    closeIfSignedIn()
+  }, [retrySignInVerification, closeIfSignedIn])
+
   const handleClose = useCallback(async () => {
-    if (authStep) {
-      // Cancelling a required step: fresh sign-ins are signed out in main;
-      // refresh/switch-org flows keep the established session.
+    if (authStep || authUnavailable) {
+      // Cancelling a required step or a 503 pause: fresh sign-ins are signed
+      // out in main; refresh/switch-org flows keep the established session.
       await cancelAuthStep()
     } else if (showTenantSelection) {
       if (isAuthenticated) {
@@ -124,7 +132,7 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
     setPassword('')
     clearError()
     onClose()
-  }, [authStep, showTenantSelection, isAuthenticated, cancelAuthStep, logout, clearError, onClose])
+  }, [authStep, authUnavailable, showTenantSelection, isAuthenticated, cancelAuthStep, logout, clearError, onClose])
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && void handleClose()}>
@@ -140,9 +148,11 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
           <DialogDescription>
             {stepHeader
               ? stepHeader.description
-              : showTenantSelection
-                ? `Signed in as ${userEmail}. Choose an organization to connect.`
-                : 'Enter your 20x Cloud credentials to connect.'}
+              : authUnavailable
+                ? 'Your sign-in is paused. The session is kept so you can retry without entering your password again.'
+                : showTenantSelection
+                  ? `Signed in as ${userEmail}. Choose an organization to connect.`
+                  : 'Enter your 20x Cloud credentials to connect.'}
           </DialogDescription>
         </DialogHeader>
         <DialogBody>
@@ -152,6 +162,34 @@ export function EnterpriseLoginModal({ open, onClose }: EnterpriseLoginModalProp
               onFinished={handleStepFinished}
               onCancel={() => void handleStepCancel()}
             />
+          ) : authUnavailable ? (
+            // ── Temporary 503 pause: retry without asking for password ──
+            <div className="flex flex-col gap-4">
+              <EnterpriseAuthAlert tone="error">{authUnavailable.message}</EnterpriseAuthAlert>
+              {authUnavailable.retryAfterSeconds !== undefined && (
+                <p className="text-xs text-muted-foreground">
+                  The server suggests retrying after {authUnavailable.retryAfterSeconds} seconds.
+                </p>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void handleClose()}
+                  disabled={isLoading}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void handleRetrySignIn()}
+                  disabled={isLoading}
+                >
+                  {isLoading ? 'Retrying...' : 'Try again'}
+                </Button>
+              </div>
+            </div>
           ) : showTenantSelection ? (
             // ── Tenant selection step ──────────────────────────
             <div className="space-y-3">

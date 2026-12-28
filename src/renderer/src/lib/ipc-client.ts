@@ -2,6 +2,7 @@ import type { FreshSessionIntent } from '../../../shared/session-lifecycle'
 import type {
   EnterpriseEnrollResult,
   EnterpriseEnrollVerifyResult,
+  EnterpriseLoginOutcome,
   EnterpriseMfaVerifyResult,
   EnterprisePasswordChangeResult,
   EnterpriseRecoveryResult,
@@ -856,20 +857,16 @@ export const onWorkspaceCleanupProgress = (callback: (event: WorkspaceCleanupPro
 }
 
 export const enterpriseApi = {
-  signupInBrowser: (mode: 'register' | 'login' = 'register'): Promise<{
-    userId: string
-    email: string
-    companies: { id: string; name: string; isPrimary: boolean }[]
-  }> => {
+  signupInBrowser: (mode: 'register' | 'login' = 'register'): Promise<EnterpriseLoginOutcome> => {
     return window.electronAPI.enterprise.signupInBrowser(mode)
   },
 
-  login: (email: string, password: string): Promise<{
-    userId: string
-    email: string
-    companies: { id: string; name: string; isPrimary: boolean }[]
-  }> => {
+  login: (email: string, password: string): Promise<EnterpriseLoginOutcome> => {
     return window.electronAPI.enterprise.login(email, password)
+  },
+
+  verifySignIn: (): Promise<EnterpriseLoginOutcome> => {
+    return window.electronAPI.enterprise.verifySignIn()
   },
 
   listCompanies: (): Promise<{ id: string; name: string; isPrimary: boolean }[]> => {

@@ -12,6 +12,7 @@ vi.mock('@/lib/ipc-client', () => ({
     getSession: vi.fn().mockResolvedValue({ isAuthenticated: false }),
     login: vi.fn(),
     signupInBrowser: vi.fn(),
+    verifySignIn: vi.fn(),
     listCompanies: vi.fn(),
     selectTenant: vi.fn(),
     logout: vi.fn().mockResolvedValue(undefined),
@@ -46,6 +47,7 @@ function resetStore() {
     currentTenant: null,
     availableTenants: null,
     authStep: null,
+    authUnavailable: null,
     stepPromptOpen: false,
     recoveryCodes: null,
     activeLoginModals: 0,
@@ -450,5 +452,210 @@ describe('EnterpriseStepPrompt — background refresh refusal', () => {
 
     act(() => stepCallback?.(event))
     expect(await screen.findByText('Two-factor authentication')).toBeInTheDocument()
+  })
+})
+
+describe('EnterpriseLoginModal — new server /verify refusals', () => {
+  it('shows the code step before any company name, then the company list, then signs in', async () => {
+    const onClose = vi.fn()
+    api.login.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_code',
+      message: 'Enter the code from your authenticator app.',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }]
+    })
+    api.verifyMfaCode.mockResolvedValueOnce({ status: 'ok' })
+    api.verifySignIn.mockResolvedValueOnce({
+      userId: 'user-1',
+      email: 'user@peakflo.co',
+      companies: [
+        { id: 'tenant-alpha', name: 'Alpha Studio', isPrimary: true },
+        { id: 'tenant-beta', name: 'Beta Labs', isPrimary: false }
+      ]
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-alpha', name: 'Alpha Studio' }
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@peakflo.co' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('Two-factor authentication')).toBeInTheDocument()
+    )
+    expect(screen.queryByText('Alpha Studio')).not.toBeInTheDocument()
+    expect(screen.queryByText('Beta Labs')).not.toBeInTheDocument()
+    expect(screen.queryByText('Select Organization')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+    expect(api.selectTenant).not.toHaveBeenCalled()
+    expect(api.verifySignIn).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+
+    await waitFor(() => expect(screen.getByText('Select Organization')).toBeInTheDocument())
+    expect(screen.getByText('Alpha Studio')).toBeInTheDocument()
+    expect(screen.getByText('Beta Labs')).toBeInTheDocument()
+    expect(screen.queryByText('Two-factor authentication')).not.toBeInTheDocument()
+    expect(api.verifySignIn).toHaveBeenCalledTimes(1)
+    expect(api.verifyMfaCode).toHaveBeenCalledTimes(1)
+    expect(api.selectTenant).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText('Alpha Studio'))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.selectTenant).toHaveBeenCalledWith('tenant-alpha')
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.verifyMfaCode).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows authenticator setup from /verify without a tenant, then loads companies and signs in', async () => {
+    const onClose = vi.fn()
+    api.login.mockResolvedValueOnce({
+      status: 'step_required',
+      step: 'mfa_setup',
+      message: 'Set up two-factor authentication with an authenticator app to continue.',
+      reason: 'recovery_code'
+    })
+    api.enrollMfa.mockResolvedValueOnce({
+      status: 'ok',
+      factorId: 'factor-new',
+      qrCode: 'data:image/svg+xml;base64,PHN2Zy8+',
+      secret: 'JBSWY3DPEHPK3PXP',
+      uri: 'otpauth://totp/20x:user?secret=JBSWY3DPEHPK3PXP'
+    })
+    api.verifyMfaEnrollment.mockResolvedValueOnce({
+      status: 'ok',
+      recoveryCodes: ['abcd-1234', 'efgh-5678']
+    })
+    api.verifySignIn.mockResolvedValueOnce({
+      userId: 'user-1',
+      email: 'user@peakflo.co',
+      companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }]
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@peakflo.co' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('Set up two-factor authentication')).toBeInTheDocument()
+    )
+    expect(screen.queryByText('Peakflo')).not.toBeInTheDocument()
+    expect(screen.queryByText('Select Organization')).not.toBeInTheDocument()
+    expect(api.verifyMfaCode).not.toHaveBeenCalled()
+
+    const qr = await screen.findByAltText('QR code for your authenticator app')
+    expect(qr).toHaveAttribute('src', 'data:image/svg+xml;base64,PHN2Zy8+')
+    fireEvent.change(screen.getByLabelText('2. Enter the 6-digit code from the app'), {
+      target: { value: '123456' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Verify and turn on' }))
+    await waitFor(() => expect(screen.getByText('Save your recovery codes')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I saved these codes in a safe place' }))
+    fireEvent.click(screen.getByRole('button', { name: /Done/ }))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.verifySignIn).toHaveBeenCalledTimes(1)
+    expect(api.selectTenant).toHaveBeenCalledWith('tenant-1')
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.verifyMfaCode).not.toHaveBeenCalled()
+  })
+
+  it('shows a clear 503 message with retry and keeps the session without a password form', async () => {
+    const onClose = vi.fn()
+    api.login.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.',
+      retryAfterSeconds: 5
+    })
+    api.verifySignIn.mockResolvedValueOnce({
+      userId: 'user-1',
+      email: 'user@peakflo.co',
+      companies: [{ id: 'tenant-1', name: 'Peakflo', isPrimary: true }]
+    })
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@peakflo.co' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Email')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().availableTenants).toBeNull()
+    expect(api.login).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.login).toHaveBeenCalledTimes(1)
+    expect(api.verifySignIn).toHaveBeenCalledTimes(1)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+  })
+
+  it('closing the window on a 503 clears the pending sign-in', async () => {
+    const onClose = vi.fn()
+    api.login.mockResolvedValueOnce({
+      status: 'unavailable',
+      message: 'Sign-in checks are temporarily unavailable. Try again.',
+      retryAfterSeconds: 5
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@peakflo.co' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    await waitFor(() => expect(api.logout).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    const state = useEnterpriseStore.getState()
+    expect(state.authUnavailable).toBeNull()
+    expect(state.authStep).toBeNull()
+    expect(state.isAuthenticated).toBe(false)
+    expect(state.userEmail).toBeNull()
+  })
+
+  it('closing the window on a /verify step with no tenant clears the pending sign-in', async () => {
+    const onClose = vi.fn()
+    setStep({
+      step: 'mfa_code',
+      factors: [{ id: 'factor-1', friendlyName: 'Phone' }],
+      tenantId: null
+    })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    expect(screen.getByText('Two-factor authentication')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    await waitFor(() => expect(api.logout).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(useEnterpriseStore.getState().authStep).toBeNull()
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(false)
   })
 })

@@ -1460,7 +1460,7 @@ export function registerIpcHandlers(
 
       // Use the received tokens to log in
       const result = await enterpriseAuth.loginWithTokens(tokens.access_token, tokens.refresh_token)
-      if (result?.email) {
+      if (!('status' in result) && result.email) {
         analytics()?.setEnterpriseEmail(result.email)
       }
 
@@ -1474,10 +1474,15 @@ export function registerIpcHandlers(
   ipcMain.handle('enterprise:login', async (_, email: string, password: string) => {
     if (!enterpriseAuth) throw new Error('Enterprise auth not available')
     const result = await enterpriseAuth.login(email, password)
-    if (result?.email) {
+    if (!('status' in result) && result.email) {
       analytics()?.setEnterpriseEmail(result.email)
     }
     return result
+  })
+
+  ipcMain.handle('enterprise:verifySignIn', async () => {
+    if (!enterpriseAuth) throw new Error('Enterprise auth not available')
+    return await enterpriseAuth.verifySignInSession()
   })
 
   ipcMain.handle('enterprise:listCompanies', async () => {

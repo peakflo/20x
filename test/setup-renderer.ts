@@ -103,6 +103,7 @@ const mockElectronAPI = {
   enterprise: {
     login: vi.fn().mockResolvedValue({ userId: 'u1', email: 'test@test.com', companies: [] }),
     signupInBrowser: vi.fn().mockResolvedValue({ userId: 'u1', email: 'test@test.com', companies: [] }),
+    verifySignIn: vi.fn().mockResolvedValue({ userId: 'u1', email: 'test@test.com', companies: [] }),
     selectTenant: vi.fn().mockResolvedValue({ token: 'jwt', tenant: { id: 't1', name: 'Test' } }),
     logout: vi.fn().mockResolvedValue(undefined),
     getSession: vi.fn().mockResolvedValue({ isAuthenticated: false, userEmail: null, userId: null, currentTenant: null }),
