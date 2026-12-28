@@ -3894,6 +3894,31 @@ describe('AgentManager delegation-aware watchdogs', () => {
     mcpSessionRegistry.revoke(credential.sessionId)
   })
 
+  it.each(['ordinary MCP', 'wait_for_subtasks', 'wait_for_sibling_subtasks'])('bounds foreground %s calls to thirty minutes', async toolName => {
+    const { mgr } = buildManager()
+    const startTime = Date.now() - 31 * 60_000
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })),
+      getRunningTools: vi.fn(async () => [{ partId: 'foreground', toolName, startTime, foreground: true }]), abortPrompt: vi.fn(async () => undefined) }
+    const { entry } = buildBusySession(mgr, adapter)
+    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
+  })
+
+  it('bounds an authenticated gateway call even when there is no adapter tool event', async () => {
+    const { mgr } = buildManager()
+    const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), abortPrompt: vi.fn(async () => undefined) }
+    const { entry } = buildBusySession(mgr, adapter)
+    const credential = (mgr as any).mcpCredential('agent-1', 'task-1')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 31 * 60_000)
+    const done = pendingMcpCalls.begin(credential.authorization, credential.sessionId, JSON.stringify({ id: 1, method: 'tools/call' }))
+    clock.mockRestore()
+    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
+    await (mgr as any).pollSingleSession(entry)
+    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
+    done(); mcpSessionRegistry.revoke(credential.sessionId)
+  })
+
   it('stuck-session watchdog still aborts a truly silent session with no delegation', async () => {
     const { mgr } = buildManager()
     const adapter = {

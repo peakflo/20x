@@ -887,3 +887,14 @@ describe('ACP resume error classification', () => {
     expect(create).not.toHaveBeenCalled()
   })
 })
+
+it('exposes foreground ACP calls to the bounded tool watchdog until completion', async () => {
+  const adapter = new AcpAgentAdapter({ command: 'fake-agent', args: [] })
+  const session = createMockSession('foreground')
+  ;(adapter as unknown as { sessions: Map<string, unknown> }).sessions.set('foreground', session)
+  const update = (status: string) => (adapter as unknown as { updateSessionStatus(s: unknown, n: unknown): void }).updateSessionStatus(session, { method: 'session/update', params: { update: { sessionUpdate: 'tool_call_update', toolCallId: 'call', title: 'wait_for_sibling_subtasks', status } } })
+  update('in_progress')
+  expect(await adapter.getRunningTools('foreground')).toEqual([expect.objectContaining({ toolName: 'wait_for_sibling_subtasks', foreground: true, startTime: expect.any(Number) })])
+  update('completed')
+  expect(await adapter.getRunningTools('foreground')).toEqual([])
+})

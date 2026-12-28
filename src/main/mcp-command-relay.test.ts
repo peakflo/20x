@@ -170,6 +170,23 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     expect(alive(pid)).toBe(true)
   })
 
+  it.each([false, true])('reaps a disconnected client with an unanswered server request (cap=%s)', async atCap => {
+    const { credential, url } = register('synthetic-unanswered', 1000, atCap ? 1 : 16, 100)
+    const client = await connect(url, credential.authorization)
+    let requested = false
+    client.setRequestHandler('roots/list', () => { requested = true; return new Promise(() => undefined) })
+    await client.callTool({ name: 'asynchronous-request', arguments: {} })
+    await until(() => requested)
+    const pid = records().find(row => row.kind === 'start')!.pid!
+    await client.transport!.close()
+    if (atCap) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      const next = await connect(url, credential.authorization)
+      expect(JSON.stringify(await next.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
+    }
+    await until(() => !alive(pid))
+  })
+
   it.each([false, true])('isolates a second client while the first is active=%s, with a cap', async busy => {
     const { credential, url } = register('synthetic-subagents', 1000, 2)
     const first = await connect(url, credential.authorization)

@@ -1,3 +1,4 @@
+import { updateForegroundTool, type ForegroundTool } from './foreground-tools'
 import { mcpWorkerRuntime, unpackedMcpWorkerPath } from '../mcp-worker-runtime'
 import { routeMcpCommands } from './mcp-command-config'
 import { writePrivateMcpConfig } from './private-mcp-config'
@@ -188,6 +189,7 @@ interface AcpTerminalProcess {
 }
 
 interface AcpSession {
+  foregroundTools?: Map<string, ForegroundTool>
   mcpEnvironment?: NodeJS.ProcessEnv
   mcpBridgeFiles?: Map<string, { signature: string; file: ReturnType<typeof writePrivateMcpConfig> }>
   sessionId: string
@@ -1105,6 +1107,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
           console.log(`[AcpAgentAdapter] Prompt completed with stopReason: ${result.stopReason}`)
           this.reportPromptUsage(session, result)
           session.status = SessionStatusType.IDLE
+          session.foregroundTools?.clear()
           session.activeTurnId = null
         }
         return
@@ -1255,19 +1258,28 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
     return true
   }
 
+  async getRunningTools(sessionId: string): Promise<ForegroundTool[]> {
+    const session = this.sessions.get(sessionId)
+    return session?.status === SessionStatusType.BUSY ? [...(session.foregroundTools?.values() ?? [])] : []
+  }
+
   private updateSessionStatus(session: AcpSession, notification: JsonRpcNotification): void {
     if (notification.method === 'session/update') {
       const update = (notification.params as { update?: SessionUpdate })?.update
       if (!update) return
       if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        session.foregroundTools ??= new Map()
+        if (update.toolCallId) updateForegroundTool(session.foregroundTools, update.toolCallId, update.title ?? update.kind ?? 'tool', update.status === 'completed' || update.status === 'failed')
         session.status = SessionStatusType.BUSY
       } else if (update.sessionUpdate === 'error' || update.sessionUpdate === 'failed') {
         session.status = SessionStatusType.ERROR
       } else if (update.sessionUpdate === 'completed' || update.sessionUpdate === 'finished') {
         session.status = SessionStatusType.IDLE
+        session.foregroundTools?.clear()
       }
     } else if (notification.method.includes('completed') || notification.method.includes('finished')) {
       session.status = SessionStatusType.IDLE
+      session.foregroundTools?.clear()
     } else if (notification.method.includes('error') || notification.method.includes('failed')) {
       session.status = SessionStatusType.ERROR
     } else if (notification.method.includes('started') || notification.method.includes('working')) {

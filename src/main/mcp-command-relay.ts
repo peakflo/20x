@@ -33,17 +33,17 @@ class McpCommandConnection {
 
   /** A missing GET is a lease, not proof of a dead client. Pending work pins it. */
   disconnectedAt(): number | undefined {
-    if (this.eventSignal && !this.eventSignal.aborted || this.pending.size || this.clientPending.size) return undefined
+    if (this.eventSignal && !this.eventSignal.aborted || this.pending.size) return undefined
     return Math.max(this.disconnectedSince, this.lastActivity)
   }
 
   private armIdle(): void {
     clearTimeout(this.idleTimer)
-    if (!this.transport || this.pending.size || this.clientPending.size) return
+    if (!this.transport || this.pending.size) return
     const disconnected = this.disconnectedAt()
     if (disconnected !== undefined) {
       this.idleTimer = setTimeout(() => { void this.reset() }, Math.max(1, this.disconnectGraceMs - (Date.now() - disconnected)))
-    } else if (!this.used) {
+    } else if (!this.used && !this.clientPending.size) {
       this.idleTimer = setTimeout(() => { void this.reset() }, this.idleMs)
     }
     this.idleTimer?.unref()

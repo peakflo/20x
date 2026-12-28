@@ -3647,7 +3647,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
           // Fetch currently running tools once — shared by the stuck-tool
           // detector and the stuck-session watchdog's delegation check below.
-          let runningTools: Array<{ partId: string; toolName: string; startTime?: number; lastActivityTime?: number; lastActivityMonotonicTime?: number; input?: Record<string, unknown> }> = []
+          let runningTools: Array<{ partId: string; toolName: string; foreground?: boolean; startTime?: number; lastActivityTime?: number; lastActivityMonotonicTime?: number; input?: Record<string, unknown> }> = []
           if ('getRunningTools' in adapter && typeof adapter.getRunningTools === 'function') {
             try {
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -3660,8 +3660,8 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
           // An authenticated MCP call uses its harness timeout. Stop is still available.
           const credential = this.mcpCredentials.get(JSON.stringify([config.agentId, config.taskId]))
-          const pendingMcp = pendingMcpCalls.has(credential?.sessionId)
-          if (pendingMcp) peBusy.lastPartReceivedAt = Date.now()
+          const pendingSince = pendingMcpCalls.oldest(credential?.sessionId)
+          if (pendingSince !== undefined) runningTools.push({ partId: 'local-mcp', toolName: 'MCP call', foreground: true, startTime: pendingSince })
 
           // ── Fast stuck-tool detector ──
           // Some tools (notably `read` on cross-workspace files) silently hang
@@ -3673,19 +3673,19 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
           //
           // Delegation tools (subagent spawns, subtask waits) are exempt: they
           // run for minutes by design, and aborting them kills the child work.
-          if (!pendingMcp && !peBusy.watchdogFired && runningTools.length > 0) {
+          if (!peBusy.watchdogFired && runningTools.length > 0) {
             try {
               const now = Date.now()
               const monotonicNow = performance.now()
               for (const tool of runningTools) {
                 if (!tool.startTime) continue
-                if (AgentManager.isDelegationTool(tool.toolName)) continue
+                if (!tool.foreground && AgentManager.isDelegationTool(tool.toolName)) continue
                 const elapsed = now - tool.startTime
                 const inactiveFor = tool.lastActivityMonotonicTime !== undefined
                   ? monotonicNow - tool.lastActivityMonotonicTime
                   : now - (tool.lastActivityTime ?? tool.startTime)
                 const normalizedToolName = tool.toolName.toLowerCase().replace(/[^a-z]/g, '')
-                const timeout = normalizedToolName === 'read' || normalizedToolName === 'readfile'
+                const timeout = !tool.foreground && (normalizedToolName === 'read' || normalizedToolName === 'readfile')
                   ? AgentManager.STUCK_TOOL_TIMEOUT_MS
                   : AgentManager.ACTIVE_TOOL_INACTIVITY_TIMEOUT_MS
                 if (inactiveFor > timeout) {

@@ -72,7 +72,9 @@ it('writes the native HTTP tool budget and closes clients when the harness proce
   ;(adapter as any).findClaudeExecutable = vi.fn().mockResolvedValue('/usr/local/bin/claude')
   vi.mocked(query).mockImplementation(() => (async function* () {})() as any)
   const credential = mcpSessionRegistry.issue({ agentId: 'a', taskId: 't', scope: { taskId: 't', parentTaskId: null, artifactTaskId: null } })
-  const closed = vi.spyOn(mcpGateway, 'closeMcpCommandClients').mockResolvedValue()
+  let releaseCleanup!: () => void
+  const blockedCleanup = new Promise<void>(resolve => { releaseCleanup = resolve })
+  const closed = vi.spyOn(mcpGateway, 'closeMcpCommandClients').mockResolvedValue().mockImplementationOnce(() => blockedCleanup)
   try {
     const config = {
       agentId: 'a', taskId: 't', workspaceDir: '/tmp/workspace', mcpServers: {
@@ -87,8 +89,14 @@ it('writes the native HTTP tool budget and closes clients when the harness proce
     const document = JSON.parse(fs.readFileSync(options.extraArgs!['mcp-config']!, 'utf8'))
     expect(document.mcpServers['task-management'].timeout).toBe(100_000_000)
     expect(document.mcpServers.relay.timeout).toBe(100_000_000)
-    await session.streamTask
-    expect(closed).toHaveBeenCalledWith(credential.sessionId)
+    const oldStream = session.streamTask
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledWith(credential.sessionId))
+    expect(session.queryIterator).toBeNull()
+    expect((session as any).enqueuePrompt).toBeNull()
+    const before = vi.mocked(query).mock.calls.length
+    await adapter.sendPrompt('synthetic-exit', [{ type: MessagePartType.TEXT, text: 'new message after crash' }], config)
+    expect(vi.mocked(query).mock.calls.length).toBe(before + 1)
+    releaseCleanup(); await oldStream; await session.streamTask
   } finally {
     await adapter.destroySession('synthetic-exit', {} as any)
     closed.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId)

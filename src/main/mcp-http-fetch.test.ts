@@ -9,7 +9,7 @@ it('uses an unlimited MCP dispatcher and preserves the caller cancellation signa
     await fetchMcp('http://127.0.0.1/synthetic', { signal: controller.signal, redirect: 'manual' })
     expect(mock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ dispatcher: mcpHttpDispatcher, signal: controller.signal, redirect: 'manual' }))
     const key = Object.getOwnPropertySymbols(mcpHttpDispatcher).find(key => key.description === 'options')!
-    expect(Reflect.get(mcpHttpDispatcher, key)).toMatchObject({ headersTimeout: 0, bodyTimeout: 0 })
+    expect(Reflect.get(mcpHttpDispatcher, key)).toMatchObject({ headersTimeout: 0, bodyTimeout: 0, connect: { timeout: 10_000 } })
   } finally { mock.mockRestore() }
 })
 it('continues startup and warns if the gateway cannot bind', async () => {

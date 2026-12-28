@@ -1,3 +1,4 @@
+import { updateForegroundTool, type ForegroundTool } from './foreground-tools'
 /**
  * Claude Code Adapter
  *
@@ -118,6 +119,7 @@ interface BackgroundTask {
 }
 
 interface ClaudeSession {
+  foregroundTools?: Map<string, ForegroundTool>
   privateMcpConfig?: ReturnType<typeof writePrivateMcpConfig>
   sessionId: string // Claude's internal session ID
   queryIterator: Query | null
@@ -1161,7 +1163,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
   async getRunningTools(
     sessionId: string,
     _config: SessionConfig
-  ): Promise<Array<{ partId: string; toolName: string; startTime?: number; input?: Record<string, unknown> }>> {
+  ): Promise<Array<{ partId: string; toolName: string; startTime?: number; foreground?: boolean; input?: Record<string, unknown> }>> {
     const session = this.sessions.get(sessionId)
     if (!session) return []
 
@@ -1170,12 +1172,12 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
     // long-running by design, so it must be exempt from BOTH the 90s stuck-tool
     // detector and the 5min stuck-session watchdog; naming a backgrounded bash
     // 'bash' would instead get the session aborted after 90 seconds.
-    return [...session.backgroundTasks.values()].map((t) => ({
+    return [...(session.foregroundTools?.values() ?? []), ...[...session.backgroundTasks.values()].map((t) => ({
       partId: `task-${t.taskId}`,
       toolName: 'task',
       startTime: t.startedAt,
       input: { taskType: t.taskType ?? 'unknown', description: t.description ?? '' },
-    }))
+    }))]
   }
 
   async pollMessages(
@@ -1669,6 +1671,15 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         }
 
         // Buffer message (only if we didn't throw above)
+        session.foregroundTools ??= new Map()
+        if (message.type === 'result') session.foregroundTools.clear()
+        const foregroundMessage = message as unknown as { type: string; parent_tool_use_id?: string; message?: { content?: Array<{ type: string; id?: string; name?: string; tool_use_id?: string }> } }
+        if (!foregroundMessage.parent_tool_use_id && Array.isArray(foregroundMessage.message?.content)) {
+          for (const block of foregroundMessage.message.content) {
+            if (block.type === 'tool_use' && block.id) updateForegroundTool(session.foregroundTools, block.id, block.name ?? 'tool', false)
+            if (block.type === 'tool_result' && block.tool_use_id) updateForegroundTool(session.foregroundTools, block.tool_use_id, '', true)
+          }
+        }
         session.messageBuffer.push(message)
 
         // Cap buffer size to prevent unbounded memory growth.
@@ -1758,7 +1769,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         session.lastError = errMsg
       }
     } finally {
-      await closeMcpClientsForServers(session.config?.mcpServers)
+      const endedServers = session.config?.mcpServers
       console.log('[ClaudeCodeAdapter] Stream consumption ended')
       // Always reset queryIterator when the stream ends (process exited).
       // Previously only error paths did this, leaving a truthy-but-exhausted
@@ -1770,6 +1781,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
       session.queryIterator = null
       // The process is gone, so nothing can still be running in the background.
       session.backgroundTasks.clear()
+      session.foregroundTools?.clear()
       session.releasePrompt?.()
       session.releasePrompt = null
       session.enqueuePrompt = null
@@ -1781,6 +1793,7 @@ export class ClaudeCodeAdapter implements CodingAgentAdapter {
         // session ID rather than --continue (which targets most-recent in dir).
         session.isResumed = true
       }
+      await closeMcpClientsForServers(endedServers)
     }
   }
 
