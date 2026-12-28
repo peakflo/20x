@@ -51,6 +51,7 @@ function resetStore() {
     stepPromptOpen: false,
     recoveryCodes: null,
     recoveryCodesSaved: false,
+    mfaSetupCompleted: false,
     authStepSubmitting: false,
     activeLoginModals: 0,
     lastSyncStats: null,
@@ -809,5 +810,86 @@ describe('EnterpriseLoginModal — recovery codes leave confirmation', () => {
     expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
     expect(api.logout).not.toHaveBeenCalled()
     expect(useEnterpriseStore.getState().recoveryCodes).toBeNull()
+  })
+})
+
+describe('EnterpriseLoginModal — continuing after setup is complete', () => {
+  function setCompletedSetupScreen() {
+    setStep({
+      step: 'mfa_setup',
+      tenantId: 'tenant-1',
+      origin: 'select_tenant',
+      source: 'login'
+    })
+    useEnterpriseStore.setState({
+      recoveryCodes: ['abcd-1234', 'efgh-5678'],
+      recoveryCodesSaved: true
+    })
+  }
+
+  it('shows only the 503 error and Try again after setup, never the QR code again', async () => {
+    const onClose = vi.fn()
+    setCompletedSetupScreen()
+    const pending = deferred<{ status: 'unavailable'; message: string }>()
+    api.selectTenant.mockReturnValueOnce(pending.promise)
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+
+    await waitFor(() =>
+      expect(screen.queryByText('Preparing your QR code…')).not.toBeInTheDocument()
+    )
+    expect(screen.queryByAltText('QR code for your authenticator app')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Verify and turn on' })).not.toBeInTheDocument()
+
+    await act(async () =>
+      pending.resolve({
+        status: 'unavailable',
+        message: 'Sign-in checks are temporarily unavailable. Try again.'
+      })
+    )
+    await waitFor(() =>
+      expect(screen.getByText('Sign-in checks are temporarily unavailable. Try again.')).toBeInTheDocument()
+    )
+    expect(screen.queryByText('Preparing your QR code…')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Verify and turn on' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Save your recovery codes')).not.toBeInTheDocument()
+
+    api.selectTenant.mockResolvedValueOnce({
+      status: 'ok',
+      token: 'jwt',
+      tenant: { id: 'tenant-1', name: 'Peakflo' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(api.selectTenant).toHaveBeenCalledTimes(2)
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.enrollMfa).not.toHaveBeenCalled()
+  })
+
+  it('shows only the network error and Try again after setup, never the QR code again', async () => {
+    const onClose = vi.fn()
+    setCompletedSetupScreen()
+    api.selectTenant
+      .mockRejectedValueOnce(new Error('Network request failed'))
+      .mockResolvedValueOnce({
+        status: 'ok',
+        token: 'jwt',
+        tenant: { id: 'tenant-1', name: 'Peakflo' }
+      })
+
+    render(<EnterpriseLoginModal open onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+
+    await waitFor(() => expect(screen.getByText('Network request failed')).toBeInTheDocument())
+    expect(screen.queryByText('Preparing your QR code…')).not.toBeInTheDocument()
+    expect(screen.queryByAltText('QR code for your authenticator app')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Verify and turn on' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Save your recovery codes')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(useEnterpriseStore.getState().isAuthenticated).toBe(true)
+    expect(api.enrollMfa).not.toHaveBeenCalled()
   })
 })

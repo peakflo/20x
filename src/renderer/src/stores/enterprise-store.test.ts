@@ -41,6 +41,7 @@ function resetEnterpriseStore() {
     stepPromptOpen: false,
     recoveryCodes: null,
     recoveryCodesSaved: false,
+    mfaSetupCompleted: false,
     authStepSubmitting: false,
     lastSyncStats: null,
     lastSyncMs: null

@@ -48,6 +48,7 @@ export function EnterpriseAuthStepContent({
   const continueAfterStep = useEnterpriseStore((s) => s.continueAfterStep)
   const setAuthStepSubmitting = useEnterpriseStore((s) => s.setAuthStepSubmitting)
   const userEmail = useEnterpriseStore((s) => s.userEmail)
+  const mfaSetupCompleted = useEnterpriseStore((s) => s.mfaSetupCompleted)
 
   const retry = async () => {
     setAuthStepSubmitting(true)
@@ -86,7 +87,7 @@ export function EnterpriseAuthStepContent({
         />
       )}
 
-      {stepState.step === 'mfa_setup' && (
+      {stepState.step === 'mfa_setup' && !mfaSetupCompleted && (
         <EnterpriseMfaSetup
           email={userEmail}
           isRecovery={stepState.reason === 'recovery_code'}

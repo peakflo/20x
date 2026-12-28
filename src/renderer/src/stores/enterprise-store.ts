@@ -82,6 +82,8 @@ interface EnterpriseState {
   recoveryCodes: string[] | null
   /** User ticked "I saved these codes" on the recovery-codes screen. */
   recoveryCodesSaved: boolean
+  /** True once the recovery-codes screen finished enrollment; never show QR again. */
+  mfaSetupCompleted: boolean
   /** True while a security-step request is in flight; blocks window dismissal. */
   authStepSubmitting: boolean
 
@@ -170,6 +172,7 @@ const STEP_RESET = {
   stepPromptOpen: false,
   recoveryCodes: null,
   recoveryCodesSaved: false,
+  mfaSetupCompleted: false,
   authStepSubmitting: false
 } as const
 
@@ -253,6 +256,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
           stepPromptOpen: false,
           recoveryCodes: null,
           recoveryCodesSaved: false,
+  mfaSetupCompleted: false,
           authStepSubmitting: false
         })
         return
@@ -270,6 +274,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
         stepPromptOpen: false,
         recoveryCodes: null,
         recoveryCodesSaved: false,
+  mfaSetupCompleted: false,
         authStepSubmitting: false
       })
       return
@@ -288,6 +293,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
       stepPromptOpen: false,
       recoveryCodes: null,
       recoveryCodesSaved: false,
+  mfaSetupCompleted: false,
       authStepSubmitting: false
     })
 
@@ -312,6 +318,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   stepPromptOpen: false,
   recoveryCodes: null,
   recoveryCodesSaved: false,
+  mfaSetupCompleted: false,
   authStepSubmitting: false,
   activeLoginModals: 0,
   lastSyncStats: null,
@@ -367,6 +374,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
           authStep: authStepFromRefusal(result, 'select_tenant', tenantId, 'login'),
           recoveryCodes: null,
           recoveryCodesSaved: false,
+  mfaSetupCompleted: false,
           authStepSubmitting: false
         })
         return
@@ -507,7 +515,8 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
             recoveryGrantsRevoked: result.grantsRevoked
           },
           recoveryCodes: null,
-          recoveryCodesSaved: false
+          recoveryCodesSaved: false,
+          mfaSetupCompleted: false
         })
       }
     } else if (isSessionLostMessage(result.message)) {
@@ -527,7 +536,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   verifyMfaEnrollment: async (factorId: string, code: string) => {
     const result = await enterpriseApi.verifyMfaEnrollment(factorId, code)
     if (result.status === 'ok') {
-      set({ recoveryCodes: result.recoveryCodes, recoveryCodesSaved: false })
+      set({ recoveryCodes: result.recoveryCodes, recoveryCodesSaved: false, mfaSetupCompleted: false })
     } else if (isSessionLostMessage(result.message)) {
       set(sessionLostState())
     }
@@ -535,7 +544,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
   },
 
   completeMfaSetup: async () => {
-    set({ recoveryCodes: null, recoveryCodesSaved: false })
+    set({ recoveryCodes: null, recoveryCodesSaved: false, mfaSetupCompleted: true })
     await get().continueAfterStep()
   },
 
@@ -578,6 +587,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
             error: null,
             recoveryCodes: null,
             recoveryCodesSaved: false,
+  mfaSetupCompleted: false,
             authStepSubmitting: false,
             authUnavailable: null,
             authStep: authStepFromRefusal(result, verifySourced ? 'verify' : 'select_tenant', verifySourced ? null : tenantId, step.source)
@@ -745,6 +755,7 @@ export const useEnterpriseStore = create<EnterpriseState>((set, get) => {
       stepPromptOpen: true,
       recoveryCodes: null,
       recoveryCodesSaved: false,
+  mfaSetupCompleted: false,
       authStepSubmitting: false,
       error: null
     })
