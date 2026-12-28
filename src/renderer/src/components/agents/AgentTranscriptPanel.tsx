@@ -20,12 +20,13 @@ import { InlineScadPreview } from '@/components/artifacts/viewers/InlineScadPrev
 import { VoiceMicButton } from '@/components/voice/VoiceMicButton'
 import { SpeakMessageButton } from '@/components/voice/SpeakMessageButton'
 import { MASTERMIND_COMPOSER_KEY, registerComposer } from '@/lib/voice-dictation-target'
-import { dispatchShortcutFeedback } from '@/lib/keyboard-shortcuts'
+import { dispatchShortcutFeedback, findComposerElement, focusComposerElement, isSuggestionShortcut } from '@/lib/keyboard-shortcuts'
 import { useClipboardAttachmentPaste } from '@/hooks/use-clipboard-attachment-paste'
 import { InlineHtmlRender } from '@/components/artifacts/InlineHtmlRender'
 import { findMessageArtifact } from '@/components/artifacts/find-message-artifact'
 import { groupActivity, lastActivityBlockId, type ActivityBlock as ActivityBlockModel, type ActivityTranscriptItem } from '@shared/transcript-activity'
-import { useTranscriptViewport } from '@/hooks/use-transcript-viewport'
+import { pinTranscriptToBottom, useTranscriptViewport } from '@/hooks/use-transcript-viewport'
+import { useInView } from '@/hooks/use-in-view'
 import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ActivityBlock } from './ActivityBlock'
 
@@ -34,6 +35,9 @@ const EMPTY_ARTIFACTS: Artifact[] = []
 // Approximate rendered height (px) of the "Agent is working..." row — a single
 // text-xs line with a small icon, plus its bottom padding.
 const WORKING_INDICATOR_HEIGHT = 28
+// The composer floats over the bottom of the scroll area so rows scroll behind
+// its glass. At the end of the list, rows still rest fully above it.
+const COMPOSER_OVERLAP = 64
 const COMPOSER_GAP = 16
 
 function formatStepMeta(meta: NonNullable<AgentMessage['stepMeta']>): string {
@@ -1096,14 +1100,6 @@ export function AgentTranscriptPanel({
     })
   }, [composerKey, onSend])
 
-  /** Auto-resize the textarea to fit its content, up to a max height */
-  const autoResize = useCallback(() => {
-    const el = inputRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 128)}px` // max ~6 lines
-  }, [])
-
   // Detect if the session ended due to an error (last message is error/retry and status is idle)
   const lastErrorMessage = useMemo(() => {
     if (status !== SessionStatus.IDLE || messages.length === 0) return null
@@ -1130,7 +1126,19 @@ export function AgentTranscriptPanel({
   const scrollRafRef = useRef<number | null>(null)
   const autoScrollRafRef = useRef<number | null>(null)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+  /** Auto-resize the textarea to fit its content, up to a max height */
+  const autoResize = useCallback(() => {
+    const el = inputRef.current
+    if (!el) return
+    // The field collapses for a moment while it is measured. That shrinks the
+    // composer and clamps a pinned transcript, which looks like the user
+    // scrolled up. Pin it again once the final height is set.
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px` // max ~6 lines
+    pinTranscriptToBottom(scrollRef.current, atBottomRef, previousScrollTopRef)
+  }, [])
   const suggestionDescriptionId = useId()
+  const [suggestionCardRef, suggestionCardInView] = useInView(scrollRef, onSend ? COMPOSER_OVERLAP : 0)
   const suggestionText = suggestion && onSend && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
     ? suggestion.text
     : null
@@ -1176,7 +1184,8 @@ export function AgentTranscriptPanel({
     }
   }, [activeSearchResult, searchResultIndexes.length])
 
-  const paddingEnd = COMPOSER_GAP + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0)
+  const bottomGap = onSend ? COMPOSER_OVERLAP + COMPOSER_GAP : 16
+  const paddingEnd = bottomGap + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0)
   const virtualizer = useVirtualizer({
     count: transcriptItems.length,
     getScrollElement: () => scrollRef.current,
@@ -1209,7 +1218,7 @@ export function AgentTranscriptPanel({
   // ResizeObserver updates its cached height. A fixed total height would
   // leave that difference as scrollable blank space below the last reply.
   const paddingTop = virtualRows[0]?.start ?? 0
-  const paddingBottom = includesLastItem ? COMPOSER_GAP : virtualTotalSize - (lastRow?.end ?? 0)
+  const paddingBottom = includesLastItem ? bottomGap : virtualTotalSize - (lastRow?.end ?? 0)
 
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return
@@ -1312,9 +1321,23 @@ export function AgentTranscriptPanel({
     el.value = suggestion.text
     setInputHasValue(true)
     autoResize()
-    el.focus()
+    focusComposerElement(el)
     el.setSelectionRange(el.value.length, el.value.length)
   }
+
+  // Tab also works while the composer is not focused, but only while the card
+  // is on screen: nobody should insert a suggestion they cannot see. With
+  // several panels open only the one that typing would go to takes it.
+  useEffect(() => {
+    if (!suggestionText || !suggestionCardInView) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isSuggestionShortcut(e) || findComposerElement() !== inputRef.current) return
+      e.preventDefault()
+      acceptSuggestion()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
 
   const dismissSuggestion = () => {
     if (suggestion) usePromptSuggestionStore.getState().dismiss(suggestion.runId)
@@ -1632,12 +1655,14 @@ export function AgentTranscriptPanel({
                       >
                         <div className="pb-2">
                           {item.type === 'message' && item.message.partType === 'prompt-suggestion' ? (
-                            <PromptSuggestionCard
-                              text={item.message.content}
-                              onAccept={acceptSuggestion}
-                              onDismiss={dismissSuggestion}
-                              touch={isTouchDevice()}
-                            />
+                            <div ref={suggestionCardRef}>
+                              <PromptSuggestionCard
+                                text={item.message.content}
+                                onAccept={acceptSuggestion}
+                                onDismiss={dismissSuggestion}
+                                touch={isTouchDevice()}
+                              />
+                            </div>
                           ) : item.type === 'activity' ? (
                             <MemoizedActivityBlockRow
                               block={item.block}
@@ -1679,7 +1704,7 @@ export function AgentTranscriptPanel({
         {showScrollToBottom && messages.length > 0 && (
           <button
             onClick={scrollToBottom}
-            className="glass-action absolute bottom-4 right-4 z-20 !h-[28px] !w-[28px] text-muted-foreground hover:text-foreground"
+            className="glass-action absolute bottom-24 right-4 z-20 !h-[28px] !w-[28px] text-muted-foreground hover:text-foreground"
             title="Scroll to bottom"
             aria-label="Scroll to bottom"
           >
@@ -1689,7 +1714,7 @@ export function AgentTranscriptPanel({
       </div>
 
       {/* Input + Footer */}
-      <div className="glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0">
+      <div className={cn('glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0', onSend && '-mt-[64px] min-h-[64px] flex flex-col justify-end')}>
         {onSend && (
           <div
             data-testid="transcript-composer"

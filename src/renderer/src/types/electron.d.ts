@@ -126,6 +126,8 @@ export interface AgentOutputBatchEvent {
 }
 
 export interface AgentStatusEvent {
+  /** Original triage ID, before the adapter confirmed the final sessionId. */
+  completedTriageId?: string
   sessionId: string
   agentId: string
   taskId: string

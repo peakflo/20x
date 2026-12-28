@@ -22,7 +22,7 @@ import { SecretSelector } from '@/components/secrets/SecretSelector'
 import { HarnessVersionWarning } from './HarnessVersionWarning'
 import { CursorSettingsCard } from '@/components/settings/tabs/CursorSettingsCard'
 import { CLAUDE_REASONING_EFFORT_VALUES, CODEX_REASONING_EFFORT_VALUES } from '@shared/reasoning-effort'
-import { supportsUltrafast } from '@shared/ultrafast'
+import { supportsUltrafast, ULTRAFAST_MODELS } from '@shared/ultrafast'
 import { HARNESS_INSTANCE_PREFIX, harnessDropdownOptions } from '@shared/harness-instances'
 import { ACP_INSTANCE_PREFIX, acpInstanceDropdownOptions, parseAcpInstanceDropdownValue } from '@shared/harness-instances'
 import type { Agent, CreateAgentDTO, UpdateAgentDTO, AgentMcpServerEntry, ClaudeAuthMethod, AgentPermissionMode, AgentSandboxMode } from '@/types'
@@ -39,6 +39,13 @@ interface AgentFormProps {
 interface Model {
   id: string
   name: string
+}
+
+/** Display names of the models that support the faster tier, for hint copy. */
+function ultrafastModelNames(harness: string): string {
+  return (ULTRAFAST_MODELS[harness] ?? [])
+    .map((id) => [...CLAUDE_MODELS, ...CODEX_MODELS].find((model) => String(model.id) === id)?.name ?? id)
+    .join(', ')
 }
 
 /** Parse agent config mcp_servers into a map of serverId → enabledTools (undefined = all tools) */
@@ -602,7 +609,7 @@ export function AgentForm({ agent, onSubmit, onCancel }: AgentFormProps) {
                   placeholder="provider/model-id"
                 />
                 <p className="text-xs text-muted-foreground">
-                  No models fetched. You can manually enter a model ID (e.g., anthropic/claude-3-5-sonnet-20241022)
+                  No models fetched. You can manually enter a model ID (e.g., anthropic/claude-opus-5-6)
                 </p>
               </div>
             )}
@@ -639,9 +646,9 @@ export function AgentForm({ agent, onSubmit, onCancel }: AgentFormProps) {
               <p className="text-xs text-muted-foreground">
                 {ultrafastAvailable
                   ? codingAgent === CodingAgentType.CLAUDE_CODE
-                    ? 'Uses Claude fast mode for this Opus model. Premium usage rates apply.'
+                    ? 'Uses Claude fast mode for this model. Premium usage rates apply.'
                     : 'Uses the Codex ultrafast service tier for this model. Premium usage rates apply.'
-                  : 'Ultrafast is available for Claude Opus 5.5, 5 and 4.8, and Codex GPT-6 Astra and GPT-6.1 Sol.'}
+                  : `Ultrafast is available for ${ultrafastModelNames('claude-code')} and Codex ${ultrafastModelNames('codex')}.`}
               </p>
             </div>
           )}

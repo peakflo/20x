@@ -35,6 +35,7 @@ export interface AgentMessage {
     input?: string
     output?: string
     error?: string
+    requestId?: string
     questions?: Array<{
       header: string
       question: string
@@ -274,7 +275,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
 
   // Session state only (status / sessionId) — never messages.
   onEvent('agent:status', (payload) => {
-    const event = payload as { sessionId: string; agentId: string; taskId: string; status: SessionStatus }
+    const event = payload as { sessionId: string; agentId: string; taskId: string; status: SessionStatus; completedTriageId?: string }
     const state = get()
     const session = findBySessionId(state.sessions, event.sessionId) || state.sessions.get(event.taskId)
     if (!session) {
@@ -293,9 +294,13 @@ export const useAgentStore = create<AgentState>((set, get) => {
       }
       return
     }
+    // Triage can finish while no task view is mounted. Keep the transcript,
+    // but never let a delayed completion detach the new work session.
+    if (event.completedTriageId && session.sessionId !== event.sessionId && session.sessionId !== event.completedTriageId) return
     const previousStatus = session.status
     const updated = { ...session, status: event.status }
-    if (event.sessionId && session.sessionId !== event.sessionId) updated.sessionId = event.sessionId
+    if (event.completedTriageId) updated.sessionId = null
+    else if (event.sessionId && session.sessionId !== event.sessionId) updated.sessionId = event.sessionId
     // The turn is confirmed running (or errored/awaiting input) — stop showing
     // "starting". Interim `idle` events during resume must NOT clear it.
     if (event.status !== SessionStatus.IDLE) updated.pendingSend = false

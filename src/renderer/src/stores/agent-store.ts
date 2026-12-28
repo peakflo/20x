@@ -453,9 +453,13 @@ export const useAgentStore = create<AgentState>((set, get) => {
       return
     }
 
+    // Triage can finish while no task view is mounted. Keep the transcript,
+    // but never let a delayed completion detach the new work session.
+    if (event.completedTriageId && session.sessionId !== event.sessionId && session.sessionId !== event.completedTriageId) return
     const previousStatus = session.status
     const updated = { ...session, status: event.status }
-    if (event.sessionId && session.sessionId !== event.sessionId) updated.sessionId = event.sessionId
+    if (event.completedTriageId) updated.sessionId = null
+    else if (event.sessionId && session.sessionId !== event.sessionId) updated.sessionId = event.sessionId
     if (event.status === SessionStatus.IDLE) updated.pendingApproval = null
     // Turn confirmed running (or errored/awaiting input) — stop showing
     // "starting". Interim `idle` events during resume must NOT clear it.

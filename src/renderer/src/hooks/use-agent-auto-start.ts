@@ -17,6 +17,15 @@ const PRIORITY_ORDER: Record<TaskPriority, number> = {
 
 const MAX_TRIAGE_ATTEMPTS = 2
 
+// The store retains transcript-only entries after triage. Only null means
+// detached here: start() reserves an empty string while IPC is in flight.
+function blocksAutoStart(task: WorkfloTask, sessions: Map<string, TaskSession>): boolean {
+  const session = sessions.get(task.id)
+  if (!session) return false
+  return session.sessionId !== null || session.status !== SessionStatus.IDLE ||
+    !!session.pendingSend || !!session.pendingApproval || !!task.session_id
+}
+
 interface UseAgentAutoStartProps {
   tasks: WorkfloTask[]
   agents: Agent[]
@@ -62,7 +71,7 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
   // Track tasks currently being triaged
   const triagingRef = useRef<Set<string>>(new Set())
 
-  // Track triage attempts per task to prevent infinite retry
+  // Count completed automatic triages until an agent is assigned.
   const triageAttemptsRef = useRef<Map<string, number>>(new Map())
 
   // Track parent tasks currently launching a subtask to prevent duplicate launches
@@ -183,7 +192,7 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
           const isNotStarted = task.status === TaskStatus.NotStarted
           const hasNoAgent = !task.agent_id
           const notSnoozed = !isSnoozed(task.snoozed_until)
-          const noSession = !allSessions.has(task.id)
+          const noSession = !blocksAutoStart(task, allSessions)
           const notAlreadyTriaging = !triagingRef.current.has(task.id)
           const attempts = triageAttemptsRef.current.get(task.id) || 0
           const withinRetryLimit = attempts < MAX_TRIAGE_ATTEMPTS
@@ -207,7 +216,12 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
       }
 
       const task = tasksRef.current.find((t) => t.id === taskId)
-      if (!task) return
+      // Recheck here too: task events can queue a start before the last
+      // attempt finishes, and the creation listener bypasses the scan.
+      if (!useAgentSchedulerStore.getState().isEnabled ||
+          (triageAttemptsRef.current.get(taskId) ?? 0) >= MAX_TRIAGE_ATTEMPTS ||
+          !task || task.status !== TaskStatus.NotStarted || task.agent_id ||
+          triagingRef.current.has(taskId) || blocksAutoStart(task, getSessionsSnapshot())) return
 
       console.log(`[AutoStart] Starting triage for task "${task.title}" with default agent ${defaultAgent.name}`)
 
@@ -215,27 +229,17 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
       triagingRef.current.add(taskId)
 
       try {
-        // Update task status to Triaging
-        await taskApi.update(taskId, { status: TaskStatus.Triaging })
-
-        // Start the default agent session for this task
+        // startTask owns the transition. Pre-setting Triaging forces resume-only mode.
         incrementRunningCount(defaultAgent.id)
         await start(defaultAgent.id, taskId)
       } catch (error) {
         console.error(`[AutoStart] Failed to start triage for task ${taskId}:`, error)
         triagingRef.current.delete(taskId)
 
-        // Revert status to NotStarted
-        try {
-          await taskApi.update(taskId, { status: TaskStatus.NotStarted })
-        } catch {
-          // ignore revert error
-        }
-
         decrementRunningCount(defaultAgent.id)
       }
     },
-    [incrementRunningCount, start, decrementRunningCount]
+    [getSessionsSnapshot, incrementRunningCount, start, decrementRunningCount]
   )
 
   // Helper: Select eligible tasks grouped by agent
@@ -299,7 +303,7 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
         const isNotStarted = task.status === TaskStatus.NotStarted
         const hasAgent = !!task.agent_id
         const notSnoozed = !isSnoozed(task.snoozed_until)
-        const noSession = !allSessions.has(task.id)
+        const noSession = !blocksAutoStart(task, allSessions)
 
         if (!isNotStarted || !hasAgent || !notSnoozed || !noSession) {
           console.log(`[AutoStart] Task "${task.title}" not eligible:`, {
@@ -361,7 +365,10 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
       for (const taskId of tasksToStart) {
         try {
           const task = tasksRef.current.find((t) => t.id === taskId)
-          if (!task) continue
+          // A queued callback and the debounced scan can select the same task.
+          // Recheck after any previous start has reserved its session.
+          if (!task || task.status !== TaskStatus.NotStarted || isSnoozed(task.snoozed_until) ||
+              (task.agent_id && task.agent_id !== agentId) || blocksAutoStart(task, getSessionsSnapshot())) continue
 
           incrementRunningCount(agentId)
           await start(agentId, taskId)
@@ -374,7 +381,7 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
         }
       }
     },
-    [getRunningCount, addToQueue, incrementRunningCount, start, decrementRunningCount]
+    [getSessionsSnapshot, isSnoozed, getRunningCount, addToQueue, incrementRunningCount, start, decrementRunningCount]
   )
 
   // Helper: Process next task in queue for an agent
@@ -403,7 +410,7 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
         task.status !== TaskStatus.NotStarted ||
         task.agent_id !== agentId ||
         isSnoozed(task.snoozed_until) ||
-        getSessionsSnapshot().has(task.id)
+        blocksAutoStart(task, getSessionsSnapshot())
       ) {
         removeFromQueue(agentId, nextTaskId)
         return
@@ -536,38 +543,47 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
     if (!isEnabled) return
 
     const unsubscribe = onAgentStatus((event: AgentStatusEvent) => {
-      // Only process when agent goes idle (task completed)
-      if (event.status !== SessionStatus.IDLE) return
+      // Adapter setup reports interim idle with pendingSend true and then false.
+      // Neither event releases capacity.
+      if (event.status !== SessionStatus.IDLE || event.pendingSend !== undefined) return
 
       const agentId = event.agentId
       const taskId = event.taskId
 
+      // Manual triage never reserved a scheduler slot. Its task update and
+      // the regular scan will pick up the assignment once the store detaches.
+      if (event.completedTriageId && !triagingRef.current.has(taskId)) return
+
       // Handle triage session completion
       if (triagingRef.current.has(taskId)) {
-        console.log(`[AutoStart] Triage completed for task ${taskId}`)
+        if (!event.sessionId) return
         triagingRef.current.delete(taskId)
         decrementRunningCount(agentId)
+        setTimeout(() => processNextTask(agentId), 100)
 
-        // Remove the triage session from the agent store so the task
-        // becomes eligible for auto-start (sessions.has(taskId) must be false)
-        useAgentStore.getState().removeSession(taskId)
+        // Abort and stop also release the slot. Only an explicit completion
+        // hands off work. The store detaches the matching ID and keeps history.
+        if (!event.completedTriageId) return
 
-        // Check if the task now has an agent_id assigned
-        // Use a slight delay to let the DB update propagate
+        // Record completion synchronously. A task event or the 300 ms scan
+        // can start the next attempt before the delayed lookup runs.
+        const attempts = (triageAttemptsRef.current.get(taskId) ?? 0) + 1
+        triageAttemptsRef.current.set(taskId, attempts)
         setTimeout(async () => {
           const updatedTask = await taskApi.getById(taskId)
-          if (updatedTask && !updatedTask.agent_id) {
-            const attempts = (triageAttemptsRef.current.get(taskId) || 0) + 1
-            triageAttemptsRef.current.set(taskId, attempts)
+          // Only the latest completion can announce failure or hand off work.
+          if (!updatedTask || triageAttemptsRef.current.get(taskId) !== attempts) return
+          if (updatedTask.agent_id) triageAttemptsRef.current.delete(taskId)
+          if (!useAgentSchedulerStore.getState().isEnabled ||
+              updatedTask.status !== TaskStatus.NotStarted || isSnoozed(updatedTask.snoozed_until) ||
+              blocksAutoStart(updatedTask, getSessionsSnapshot())) return
+          if (!updatedTask.agent_id) {
             if (attempts >= MAX_TRIAGE_ATTEMPTS) {
               showToastRef.current(`Triage failed for "${updatedTask.title}" — please assign an agent manually`, true)
             } else {
               console.log(`[AutoStart] Triage attempt ${attempts} did not assign agent for task ${taskId}, will retry`)
             }
-          } else if (updatedTask?.agent_id) {
-            // Clean up attempts on success
-            triageAttemptsRef.current.delete(taskId)
-
+          } else {
             // Check if triage created subtasks — if so, start first subtask instead of parent
             const subtasks = await taskApi.getSubtasks(taskId)
             if (subtasks.length > 0) {
@@ -593,8 +609,6 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
           }
         }, 500)
 
-        // Try to start next task from queue for this agent
-        setTimeout(() => processNextTask(agentId), 100)
         return
       }
 
@@ -617,7 +631,7 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
     })
 
     return unsubscribe
-  }, [isEnabled, decrementRunningCount, processNextTask, getRunningCount, addToQueue, startTasksForAgent, startNextSubtask])
+  }, [isEnabled, decrementRunningCount, processNextTask, getRunningCount, addToQueue, startTasksForAgent, startNextSubtask, isSnoozed, getSessionsSnapshot])
 
   // Listen to new task creation — trigger triage for tasks with no agent_id
   useEffect(() => {
@@ -693,7 +707,7 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
         task.status === TaskStatus.NotStarted &&
         task.agent_id &&
         !isSnoozed(task.snoozed_until) &&
-        !getSessionsSnapshot().has(task.id)
+        !blocksAutoStart(task, getSessionsSnapshot())
       ) {
         // Skip if task is being handled by triage completion (avoids race condition)
         if (triagingRef.current.has(task.id)) return
@@ -715,6 +729,7 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
             // If subtask check fails, proceed with normal start
           }
 
+          if (blocksAutoStart(task, getSessionsSnapshot())) return
           const maxParallel = agent.config.max_parallel_sessions || 1
           const currentRunning = getRunningCount(agentId)
 
@@ -731,7 +746,7 @@ export function useAgentAutoStart({ tasks, agents, showToast }: UseAgentAutoStar
         task.status === TaskStatus.NotStarted &&
         !task.agent_id &&
         !isSnoozed(task.snoozed_until) &&
-        !getSessionsSnapshot().has(task.id) &&
+        !blocksAutoStart(task, getSessionsSnapshot()) &&
         !triagingRef.current.has(task.id) &&
         (triageAttemptsRef.current.get(task.id) || 0) < MAX_TRIAGE_ATTEMPTS
       ) {

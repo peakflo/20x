@@ -670,20 +670,22 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
     const partContentLengths = new Map<string, string>()
     const partsByIdAndRole = new Map<string, MessagePart>()
 
-    const assistantTextKeysByTurn = session.assistantTextKeysByTurn
-    session.assistantTextKeysByTurn = new Map()
-    try {
-      for (const event of session.permanentMessages) {
-        const parts = this.convertEventToMessageParts(event, seenMessageIds, seenPartIds, partContentLengths, session)
-        for (const part of parts) {
-          const key = `${part.id || `part-${partsByIdAndRole.size}`}-${part.role || MessageRole.ASSISTANT}`
-          if (!partsByIdAndRole.has(key) || part.update) {
-            partsByIdAndRole.set(key, part)
-          }
+    // Replaying deltas must not append them a second time to a live answer
+    // or change which items the next poll treats as already delivered.
+    const replay: AppServerSession = {
+      ...session,
+      streamedTextByItemId: new Map(),
+      assistantTextKeysByTurn: new Map(),
+      runningTools: new Map()
+    }
+    for (const event of session.permanentMessages) {
+      const parts = this.convertEventToMessageParts(event, seenMessageIds, seenPartIds, partContentLengths, replay)
+      for (const part of parts) {
+        const key = `${part.id || `part-${partsByIdAndRole.size}`}-${part.role || MessageRole.ASSISTANT}`
+        if (!partsByIdAndRole.has(key) || part.update) {
+          partsByIdAndRole.set(key, part)
         }
       }
-    } finally {
-      session.assistantTextKeysByTurn = assistantTextKeysByTurn
     }
 
     const messages: SessionMessage[] = []

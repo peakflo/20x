@@ -194,6 +194,28 @@ describe('DatabaseManager migrations on an existing install', () => {
     second.close?.()
   })
 
+  it('repairs only matching completed triage IDs on startup', () => {
+    const first = new DatabaseManager()
+    first.initialize()
+    const triaged = first.createTask({ title: 'Triaged' })!
+    const working = first.createTask({ title: 'Started after triage' })!
+    const unmarked = first.createTask({ title: 'Saved work' })!
+    for (const task of [triaged, working, unmarked]) {
+      first.updateTask(task.id, { session_id: task === working ? 'work' : 'saved' })
+      if (task !== unmarked) first.setSetting(`triage-session:${task.id}`, 'saved')
+    }
+    first.setSetting('__schema_version', '13')
+    first.close()
+
+    const second = new DatabaseManager()
+    second.initialize()
+    expect(second.getTask(triaged.id)?.session_id).toBeNull()
+    expect(second.getSetting(`triage-session:${triaged.id}`)).toBe('saved')
+    expect(second.getTask(working.id)?.session_id).toBe('work')
+    expect(second.getTask(unmarked.id)?.session_id).toBe('saved')
+    second.close()
+  })
+
   it('keeps Cursor ACP session ids until a recorded context handoff replaces them', () => {
     const first = new DatabaseManager()
     first.initialize()

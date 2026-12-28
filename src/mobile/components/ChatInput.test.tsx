@@ -4,6 +4,17 @@ import { cleanup, fireEvent, render, screen, waitFor , act } from '@testing-libr
 import { ChatInput, type ChatInputHandle } from './ChatInput'
 import { api } from '../api/client'
 
+describe('ChatInput draft resize', () => {
+  afterEach(cleanup)
+
+  it('reports the final field height so a pinned transcript can follow', () => {
+    const onDraftResize = vi.fn()
+    render(<ChatInput onSend={vi.fn()} onDraftResize={onDraftResize} />)
+    fireEvent.change(screen.getByPlaceholderText('Write a message...'), { target: { value: 'one\ntwo' } })
+    expect(onDraftResize).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('ChatInput attachments', () => {
   afterEach(() => {
     cleanup()
