@@ -115,6 +115,8 @@ export interface SessionMessage {
 }
 
 export interface MessagePart {
+  /** False for elapsed-time/status heartbeats. Still render these parts. */
+  activity?: false
   id?: string
   type: MessagePartType
   text?: string

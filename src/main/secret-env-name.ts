@@ -30,9 +30,12 @@ export function assertValidSecretEnvVarName(name: unknown): asserts name is stri
 }
 
 /** Validate again at shell serialization for legacy database rows. */
-export function secretShellExports(values: Record<string, string>): string {
-  for (const name of Object.keys(values)) assertValidSecretEnvVarName(name)
-  return Object.entries(values)
+export function secretShellExports(values: Record<string, string>, onInvalid?: (name: string) => void): string {
+  return Object.entries(values).filter(([name]) => {
+    if (isValidSecretEnvVarName(name)) return true
+    onInvalid?.(name)
+    return false
+  })
       .map(([k, v]) => `export ${k}='${v.replace(/'/g, "'\\''")}'`)
       .join('\n')
 }

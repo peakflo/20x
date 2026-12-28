@@ -1733,7 +1733,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
     }
 
     if (method === 'item/mcpToolCall/progress') {
-      return this.convertOutputDeltaEvent('mcp_tool', params, seenPartIds, partContentLengths, session)
+      return this.convertOutputDeltaEvent('mcp_tool', params, seenPartIds, partContentLengths, session, false)
     }
 
     if ((method === 'item/started' || method === 'item/completed') && item) {
@@ -1787,15 +1787,18 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
     params: Record<string, unknown>,
     seenPartIds: Set<string>,
     partContentLengths: Map<string, string>,
-    session: AppServerSession
+    session: AppServerSession,
+    activity = true
   ): MessagePart[] {
+    const delta = extractText(params)
+    if (!delta) return []
     const itemId = asString(params.itemId) || asString(params.processId) || asString(params.turnId) || `${toolName}-${Date.now()}`
     const partId = `tool-${itemId}`
     const previous = session.streamedTextByItemId.get(partId) || ''
-    const next = truncateForIpc(previous + extractText(params), MAX_IPC_TOOL_OUTPUT_CHARS)
+    const next = truncateForIpc(previous + delta, MAX_IPC_TOOL_OUTPUT_CHARS)
     const update = seenPartIds.has(partId)
     const runningTool = session.runningTools.get(partId)
-    if (runningTool) {
+    if (runningTool && activity) {
       runningTool.lastActivityTime = Date.now()
       runningTool.lastActivityMonotonicTime = performance.now()
     }
@@ -1805,6 +1808,7 @@ export class CodexAppServerAdapter implements CodingAgentAdapter {
 
     return [{
       id: partId,
+      ...(activity ? {} : { activity: false as const }),
       type: MessagePartType.TOOL,
       role: MessageRole.ASSISTANT,
       tool: {

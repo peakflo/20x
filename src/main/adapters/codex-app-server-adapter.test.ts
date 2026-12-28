@@ -1520,3 +1520,19 @@ it.skipIf(isWindows)('keeps the session bearer in an environment reference and r
     expect(config['shell_environment_policy.set.TWENTYX_MCP_SESSION_AUTHORIZATION']).toBe('')
   } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
 })
+
+it('does not count MCP progress or empty output deltas as tool activity', () => {
+  const adapter = new CodexAppServerAdapter()
+  const session = createSession()
+  const old = Date.now() - 31 * 60_000
+  session.runningTools.set('tool-call', { partId: 'tool-call', toolName: 'mcp', startTime: old, lastActivityTime: old })
+  const convert = (method: string, params: Record<string, unknown>) => adapterPrivate(adapter).convertEventToMessageParts({ method, params: { itemId: 'call', ...params } }, new Set(), new Set(), new Map(), session)
+  const parts = convert('item/mcpToolCall/progress', { message: 'Still running' })
+  expect(parts).toHaveLength(1)
+  expect(parts[0]).toHaveProperty('activity', false)
+  expect(session.runningTools.get('tool-call')!.lastActivityTime).toBe(old)
+  expect(convert('item/commandExecution/outputDelta', { delta: '' })).toEqual([])
+  expect(session.runningTools.get('tool-call')!.lastActivityTime).toBe(old)
+  convert('item/commandExecution/outputDelta', { delta: 'actual output' })
+  expect(session.runningTools.get('tool-call')!.lastActivityTime).toBeGreaterThan(old)
+})

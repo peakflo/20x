@@ -1562,7 +1562,7 @@ describe('ClaudeCodeAdapter abort classification (regression)', () => {
   })
 })
 
-it('counts foreground sub-agent output after 31 minutes as fresh tool activity', async () => {
+it.each(['assistant', 'user'])('counts foreground sub-agent %s output after 31 minutes as fresh tool activity', async role => {
   const { adapter, session } = createAdapterWithSession('s1', [])
   await adapter.initialize()
   ;(adapter as any).findClaudeExecutable = vi.fn().mockResolvedValue('/usr/local/bin/claude')
@@ -1574,11 +1574,64 @@ it('counts foreground sub-agent output after 31 minutes as fresh tool activity',
     clock.mockReturnValue(now - 31 * 60_000)
     yield { type: 'assistant', message: { id: 'start', content: [{ type: 'tool_use', id: 'foreground', name: 'Task', input: {} }] } }
     clock.mockReturnValue(now)
-    yield { type: 'assistant', parent_tool_use_id: 'foreground', message: { id: 'child', content: [{ type: 'text', text: 'Synthetic child progress' }] } }
+    yield { type: role, parent_tool_use_id: 'foreground', message: { id: 'child', content: [{ type: 'text', text: 'Synthetic child progress' }] } }
     await gate
   })() as any)
   try {
     await adapter.sendPrompt('s1', [{ type: MessagePartType.TEXT, text: 'synthetic' }], { agentId: 'a', taskId: 't', workspaceDir: '/tmp/workspace' })
     await vi.waitFor(async () => expect((await adapter.getRunningTools('s1', {} as any))[0]).toMatchObject({ startTime: now - 31 * 60_000, lastActivityTime: now }))
   } finally { clock.mockRestore(); finish(); await session.streamTask; await adapter.destroySession('s1', {} as any) }
+})
+
+it('does not renew tool activity for 31 minutes of SDK timer and keepalive messages', async () => {
+  const { adapter, session } = createAdapterWithSession('timer', [])
+  await adapter.initialize()
+  ;(adapter as any).findClaudeExecutable = vi.fn().mockResolvedValue('/usr/local/bin/claude')
+  const old = Date.now() - 31 * 60_000
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(old)
+  let startTimers!: () => void, finish!: () => void
+  const timers = new Promise<void>(resolve => { startTimers = resolve })
+  const end = new Promise<void>(resolve => { finish = resolve })
+  vi.mocked(query).mockImplementation(() => (async function* () {
+    yield { type: 'assistant', uuid: 'start', message: { id: 'start', content: [{ type: 'tool_use', id: 'silent', name: 'Bash', input: {} }] } }
+    await timers
+    for (let elapsed = 30; elapsed <= 1860; elapsed += 30) {
+      clock.mockReturnValue(old + elapsed * 1000)
+      yield { type: 'tool_progress', uuid: `timer-${elapsed}`, tool_use_id: 'silent', tool_name: 'Bash', elapsed_time_seconds: elapsed }
+      yield { type: 'system', subtype: 'status', status: null }
+    }
+    await end
+  })() as any)
+  const seen = new Set<string>(), lengths = new Map<string, string>()
+  try {
+    await adapter.sendPrompt('timer', [{ type: MessagePartType.TEXT, text: 'synthetic' }], { agentId: 'a', taskId: 't', workspaceDir: '/tmp/workspace' })
+    await vi.waitFor(() => expect((session as any).foregroundTools?.size).toBe(1))
+    await adapter.pollMessages('timer', new Set(), seen, lengths, {} as any)
+    startTimers()
+    await vi.waitFor(() => expect(session.messageBuffer.length).toBeGreaterThan(120))
+    expect((await adapter.getRunningTools('timer', {} as any))[0].lastActivityTime).toBe(old)
+    const parts = await adapter.pollMessages('timer', new Set(), seen, lengths, {} as any)
+    expect(parts.length).toBeGreaterThan(0)
+    expect(parts.every(part => part.activity === false)).toBe(true)
+  } finally { clock.mockRestore(); startTimers(); finish(); await session.streamTask; await adapter.destroySession('timer', {} as any) }
+})
+
+it('skips unsafe legacy secrets in Claude hooks and warns once per session without values', async () => {
+  const adapter = new ClaudeCodeAdapter()
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const config = { agentId: 'a', taskId: 't', workspaceDir: '/tmp', secretEnvVars: { ENV: 'never-log-this-value', HOME: 'never-log-home', NODE_OPTIONS: 'never-log-options', API_KEY: 'safe-synthetic' } }
+  try {
+    const first = (adapter as any).buildSecretHooks(config)
+    ;(adapter as any).buildSecretHooks(config)
+    expect(warning).toHaveBeenCalledTimes(3)
+    expect(warning.mock.calls.flat().join(' ')).toContain('NODE_OPTIONS')
+    expect(warning.mock.calls.flat().join(' ')).not.toContain('never-log')
+    const result = await first.PreToolUse[0].hooks[0]({ tool_input: { command: 'echo ok' } })
+    const command = result.hookSpecificOutput.updatedInput.command
+    expect(command).toContain("export API_KEY='safe-synthetic'")
+    expect(command).not.toContain('never-log')
+    await adapter.destroySession('absent', config)
+    ;(adapter as any).buildSecretHooks(config)
+    expect(warning).toHaveBeenCalledTimes(6)
+  } finally { warning.mockRestore() }
 })

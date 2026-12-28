@@ -3920,6 +3920,18 @@ describe('AgentManager delegation-aware watchdogs', () => {
     done(); mcpSessionRegistry.revoke(credential.sessionId)
   })
 
+  it.each(['Bash', 'MCP'])('aborts a silent foreground %s after 31 minutes of timer-only parts', async toolName => {
+    const { mgr } = buildManager()
+    const old = Date.now() - 31 * 60_000
+    const adapter = { pollMessages: vi.fn(async () => [{ id: 'timer', type: MessagePartType.TOOL, activity: false, tool: { name: toolName, status: 'running', title: 'Running 31m' } }]), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [{ partId: 'call', toolName, foreground: true, startTime: old, lastActivityTime: old }]), abortPrompt: vi.fn() }
+    const { entry } = buildBusySession(mgr, adapter)
+    entry.lastPartReceivedAt = old
+    vi.spyOn(mgr as any, 'sendAutoAbortMessageOnce').mockReturnValue(true)
+    await (mgr as any).pollSingleSession(entry)
+    expect(entry.lastPartReceivedAt).toBe(old)
+    expect(adapter.abortPrompt).toHaveBeenCalledOnce()
+  })
+
   it('keeps a foreground sub-agent alive on fresh output after 31 minutes', async () => {
     const { mgr } = buildManager()
     const adapter = { pollMessages: vi.fn(async () => []), getStatus: vi.fn(async () => ({ type: SessionStatusType.BUSY })), getRunningTools: vi.fn(async () => [{ partId: 'call', toolName: 'Task', foreground: true, startTime: Date.now() - 31 * 60_000 }]), abortPrompt: vi.fn() }

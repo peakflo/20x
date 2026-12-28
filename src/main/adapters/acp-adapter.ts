@@ -662,7 +662,9 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
 
     const newParts: MessagePart[] = []
     for (const event of session.messageBuffer) {
-      newParts.push(...this.convertAcpEventToMessageParts(event, seenMessageIds, seenPartIds, partContentLengths, session))
+      const parts = this.convertAcpEventToMessageParts(event, seenMessageIds, seenPartIds, partContentLengths, session)
+      if (!acpMessageHasActivity(event as JsonRpcMessage)) for (const part of parts) part.activity = false
+      newParts.push(...parts)
     }
     session.messageBuffer = []
     return newParts
@@ -1077,7 +1079,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
   }
 
   private handleRpcMessage(session: AcpSession, message: JsonRpcMessage): void {
-    for (const tool of session.foregroundTools?.values() ?? []) tool.lastActivityTime = Date.now()
+    if (acpMessageHasActivity(message)) for (const tool of session.foregroundTools?.values() ?? []) tool.lastActivityTime = Date.now()
     if (this.debugRpcLogs) {
       console.log('[AcpAgentAdapter] Received RPC message:', 'method' in message ? message.method : 'response')
     }
@@ -1279,7 +1281,7 @@ export class AcpAgentAdapter implements CodingAgentAdapter {
       if (!update) return
       if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
         session.foregroundTools ??= new Map()
-        if (update.toolCallId) updateForegroundTool(session.foregroundTools, update.toolCallId, update.title ?? update.kind ?? 'tool', update.status === 'completed' || update.status === 'failed', update.rawInput as Record<string, unknown> | undefined)
+        if (update.toolCallId) updateForegroundTool(session.foregroundTools, update.toolCallId, update.title ?? update.kind ?? 'tool', update.status === 'completed' || update.status === 'failed', update.rawInput as Record<string, unknown> | undefined, acpMessageHasActivity(notification))
         session.status = SessionStatusType.BUSY
       } else if (update.sessionUpdate === 'error' || update.sessionUpdate === 'failed') {
         session.status = SessionStatusType.ERROR
@@ -2075,4 +2077,19 @@ function deriveNegotiatedCapabilities(generation: AcpGeneration, initResult: Rec
     supportsLogout: generation === 'v2' ? true : !!(initResult.authMethods as unknown[] | undefined)?.length,
     hasDedicatedSetMode: generation === 'v1'
   }
+}
+
+/** Ignore status-only updates and protocol keepalives for tool inactivity. */
+function acpMessageHasActivity(message: JsonRpcMessage): boolean {
+  if (!('method' in message)) return false
+  if (message.method === 'session/request_permission' || message.method === 'fs/read_text_file' || message.method === 'fs/write_text_file' || message.method === 'terminal/create') return true
+  if (message.method !== 'session/update') return false
+  const update = (message.params as { update?: { sessionUpdate?: string; content?: unknown; rawOutput?: unknown } })?.update
+  if (!update) return false
+  if (['agent_message_chunk', 'agent_thought_chunk', 'user_message_chunk'].includes(update.sessionUpdate ?? '')) {
+    const content = update.content as { text?: string; data?: string } | undefined
+    return !!(content?.text || content?.data)
+  }
+  if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') return !!(Array.isArray(update.content) && update.content.length || update.rawOutput)
+  return false
 }

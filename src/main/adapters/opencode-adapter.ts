@@ -1,4 +1,4 @@
-import { secretShellExports } from '../secret-env-name'
+import { SessionSecretExports } from './session-secret-exports'
 import { routeMcpCommands } from './mcp-command-config'
 import { Agent as UndiciAgent } from 'undici'
 import { mkdirSync, writeFileSync, rmSync, existsSync, unlinkSync, readFileSync } from 'fs'
@@ -90,6 +90,7 @@ type McpAttachResult = { attached: string[]; failed: string[] }
  * Adapter for OpenCode backend
  */
 export class OpencodeAdapter implements CodingAgentAdapter {
+  private secretExports = new SessionSecretExports()
   /** Callback set by agent-manager to trigger an immediate poll cycle */
   onDataAvailable?: (sessionId: string) => void
   private sdkLoading: Promise<void> | null = null
@@ -1784,6 +1785,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
   }
 
   async destroySession(sessionId: string, _config: SessionConfig): Promise<void> {
+    this.secretExports.clear(_config)
     await this.abortPrompt(sessionId, _config)
     // Release the stdio MCP children of this session before dropping the client.
     // They are children of the long-lived `opencode serve` process, so nothing
@@ -1880,7 +1882,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
 
     // 1. Write pre-formatted export commands to a secrets file.
     //    The plugin reads this file on every bash invocation so updates take effect immediately.
-    const exportLines = secretShellExports(config.secretEnvVars)
+    const exportLines = this.secretExports.build(config)
 
     const secretsPath = join(openCodeDir, '.20x-secrets')
     writeFileSync(secretsPath, exportLines, 'utf-8')

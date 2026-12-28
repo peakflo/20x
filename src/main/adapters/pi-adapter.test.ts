@@ -690,3 +690,14 @@ describe('sanitizePiContextMessages', () => {
     ])
   })
 })
+
+it('marks repeated empty tool updates as non-activity and keeps real output', () => {
+  const adapter = new PiAdapter({} as any)
+  const session = fakeSession()
+  const tool = (adapter as any).handleToolEvent.bind(adapter)
+  tool(session, { toolCallId: 'c', toolName: 'bash', args: {} }, 'running')
+  tool(session, { toolCallId: 'c', toolName: 'bash' }, 'running')
+  expect(session.parts.at(-1).activity).toBe(false)
+  tool(session, { toolCallId: 'c', partialResult: { content: [{ type: 'text', text: 'actual output' }] } }, 'running')
+  expect(session.parts.at(-1).activity).not.toBe(false)
+})

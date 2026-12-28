@@ -1211,3 +1211,21 @@ it('leaves command launch with an adopted OpenCode server instead of sending the
     expect(relay).not.toHaveBeenCalled()
   } finally { relay.mockRestore(); mcpSessionRegistry.revoke(credential.sessionId) }
 })
+
+it('skips unsafe legacy secrets in OpenCode files and warns once per session without values', async () => {
+  const adapter = new OpencodeAdapter()
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'opencode-legacy-secret-'))
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const config = { agentId: 'a', taskId: 't', workspaceDir, secretEnvVars: { ENV: 'never-log-env', HOME: 'never-log-home', NODE_OPTIONS: 'never-log-options', API_KEY: 'safe-synthetic' } }
+  try {
+    ;(adapter as any).writeRuntimePluginFiles(config)
+    ;(adapter as any).writeRuntimePluginFiles(config)
+    const path = ((adapter as any).runtimeSupportFilePaths as string[]).find(path => path.endsWith('.20x-secrets'))!
+    expect(readFileSync(path, 'utf8')).toBe("export API_KEY='safe-synthetic'")
+    expect(warning).toHaveBeenCalledTimes(3)
+    expect(warning.mock.calls.flat().join(' ')).toContain('NODE_OPTIONS')
+    expect(warning.mock.calls.flat().join(' ')).not.toContain('never-log')
+    ;(adapter as any).writeRuntimePluginFiles({ ...config, taskId: 'new-session-task' })
+    expect(warning).toHaveBeenCalledTimes(6)
+  } finally { warning.mockRestore(); rmSync(workspaceDir, { recursive: true, force: true }) }
+})

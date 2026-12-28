@@ -3469,7 +3469,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
 
       // Update last activity timestamp when new parts arrive. This supports
       // the secondary grace period for models with brief idle gaps.
-      if (newParts.length > 0) {
+      if (newParts.some(part => part.activity !== false)) {
         entry.lastPartReceivedAt = Date.now()
         activeSession.lastActivityAt = Date.now()
         // Reset the polling-entry watchdog because new data means this polling

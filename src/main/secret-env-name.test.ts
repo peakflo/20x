@@ -16,6 +16,6 @@ describe('isValidSecretEnvVarName', () => {
 
 it('refuses reserved or injected legacy names at shell serialization and keeps safe quoting', async () => {
   const { secretShellExports } = await import('./secret-env-name')
-  for (const name of ['PATH', 'NODE_OPTIONS', 'X;whoami']) expect(() => secretShellExports({ [name]: 'synthetic' })).toThrow('Invalid environment')
+  for (const name of ['PATH', 'NODE_OPTIONS', 'X;whoami']) expect(secretShellExports({ [name]: 'synthetic', SAFE: 'ok' })).toBe("export SAFE='ok'")
   expect(secretShellExports({ API_KEY: "a'b", SECOND: 'value' })).toBe("export API_KEY='a'\\''b'\nexport SECOND='value'")
 })
