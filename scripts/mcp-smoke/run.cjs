@@ -231,6 +231,8 @@ async function main() {
       assert(!fakeServerError, 'Synthetic HTTP server failed')
       const rows = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line))
       const waits = rows.filter(row => row.name === 'wait')
+      const snapshot = await app.evaluate((_, taskId) => global.__mcpSmoke.transcript(taskId), taskId)
+      assert(!snapshot.parts.some(part => /Session auto-aborted: no activity/.test(part.content ?? '')), 'The host watchdog aborted the default long-call test')
       assert(!rows.some(row => row.method === 'notifications/cancelled' && waits.some(wait => wait.pid === row.pid && wait.id === row.requestId)), 'The relay long call was cancelled')
       if (oauthCalls.filter(call => call.message.startsWith('synthetic-long-') && call.finishedAt - call.startedAt >= 315000).length >= 2 && rows.some(row => row.kind === 'wait-completed' && row.message === 'synthetic-long-relay')) { complete = true; break }
       await sleep(2000)
@@ -289,8 +291,13 @@ async function main() {
         await sleep(50)
       } while (Date.now() < cleanup)
       assert.equal(remaining.length, 0, 'A command process survived Claude abort')
-      console.log('SMOKE_ABORT_CYCLE', cycle + 1, 'commandProcesses', remaining.length)
+      const guardianCount = new Set(fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.kind === 'start' && alive(row.ppid)).map(row => row.ppid)).size
+      assert(guardianCount <= 1, 'Claude abort left several guardians')
+      console.log('SMOKE_ABORT_CYCLE', cycle + 1, 'commandProcesses', remaining.length, 'guardianProcesses', guardianCount)
       await send(`synthetic-after-abort-${cycle + 1}`)
+      const current = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.kind === 'start' && alive(row.pid))
+      assert.equal(current.length, 1, 'New Claude message did not keep exactly one command process')
+      console.log('SMOKE_RESUME_CYCLE', cycle + 1, 'commandProcesses', current.length, 'guardianProcesses', new Set(current.map(row => row.ppid)).size)
     }
   }
   const processLines = await app.evaluate(() => global.__mcpSmoke.processes())
@@ -298,8 +305,9 @@ async function main() {
   const rows = fs.readFileSync(marker, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   const starts = rows.filter(row => row.kind === 'start')
   assert(starts.length >= 1, 'No command process was started')
-  assert(new Set(starts.map(row => row.ppid)).size === 1, 'A session started more than one guardian')
-  for (const row of starts) assert(processLines.split('\n').some(line => new RegExp(`^\\s*${row.ppid}\\s`).test(line) && line.includes('command-worker.js')), 'The real harness used native stdio instead of the relay')
+  const liveStarts = starts.filter(row => { try { process.kill(row.pid, 0); return true } catch { return false } })
+  assert(new Set(liveStarts.map(row => row.ppid)).size <= 1, 'A session has more than one active guardian')
+  for (const row of liveStarts) assert(processLines.split('\n').some(line => new RegExp(`^\\s*${row.ppid}\\s`).test(line) && line.includes('command-worker.js')), 'The real harness used native stdio instead of the relay')
   await app.evaluate((_, taskId) => global.__mcpSmoke.call('agentSession:stopByTaskId', taskId), taskId)
   for (const row of starts) {
     let live = true

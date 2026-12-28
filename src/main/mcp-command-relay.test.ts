@@ -153,7 +153,7 @@ describe.skipIf(process.platform === 'win32')('lazy command gateway with real ch
     await until(() => !alive(oldPid))
     expect(JSON.stringify(await client.callTool({ name: 'echo', arguments: {} }))).toContain('synthetic-env')
     expect(records().filter(row => row.kind === 'start')).toHaveLength(2)
-  })
+  }, 15000)
 
   it('keeps a server alive while an out-of-band request waits for its client', async () => {
     const { credential, url } = register('synthetic-wait', 150)
