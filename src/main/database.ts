@@ -1290,6 +1290,14 @@ export class DatabaseManager {
       this.setSchemaVersion(SCHEMA_VERSION)
     }
 
+    // v0.1.2 left released triage IDs on unstarted tasks. Keep the marker
+    // for the recorded handoff and never detach a subsequently saved work ID.
+    this.db.prepare(`
+      UPDATE tasks SET session_id = NULL
+      WHERE status = ? AND session_id IS NOT NULL
+        AND session_id = (SELECT value FROM settings WHERE key = 'triage-session:' || tasks.id)
+    `).run(TaskStatus.NotStarted)
+
     this.clearHeartbeatForCompletedTasks()
 
     // These must run on EVERY startup (not just during migrations)
@@ -3739,9 +3747,21 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
     values.push(new Date().toISOString())
     values.push(id)
 
-    this.db.prepare(
-      `UPDATE agents SET ${setClauses.join(', ')} WHERE id = ?`
-    ).run(...values)
+    this.db.transaction(() => {
+      const previous = this.getAgent(id)
+      if (data.config && previous && (previous.config.coding_agent || 'opencode') !== (data.config.coding_agent || 'opencode')) {
+        // Capture the old backend before overwriting it, including legacy tasks
+        // that predate session provenance. Never rewrite an existing owner.
+        const tasks = this.db.prepare('SELECT session_id FROM tasks WHERE agent_id = ? AND session_id IS NOT NULL').all(id) as { session_id: string }[]
+        for (const task of tasks) {
+          const key = `session-harness:${task.session_id}`
+          if (!this.getSetting(key)) this.setSetting(key, previous.config.coding_agent || 'opencode')
+        }
+      }
+      this.db.prepare(
+        `UPDATE agents SET ${setClauses.join(', ')} WHERE id = ?`
+      ).run(...values)
+    })()
 
     return this.getAgent(id)
   }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Server, Globe, Loader2, KeyRound, LogOut } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogBody } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/Button'
@@ -39,7 +39,10 @@ export function McpServerFormDialog({ server, open, onClose, onSubmit, oauthConn
   const [connecting, setConnecting] = useState(false)
   const [manualClientIdNeeded, setManualClientIdNeeded] = useState(false)
   const [manualClientId, setManualClientId] = useState('')
-  const probeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [probeError, setProbeError] = useState<string | null>(null)
+  const [probeAttempt, setProbeAttempt] = useState(0)
+  const probeForAuth = useRef(oauth.probeForAuth)
+  probeForAuth.current = oauth.probeForAuth
 
   useEffect(() => {
     if (open) {
@@ -55,53 +58,50 @@ export function McpServerFormDialog({ server, open, onClose, onSubmit, oauthConn
       setConnecting(false)
       setManualClientIdNeeded(false)
       setManualClientId('')
-      // For edit mode: if already has OAuth registration, show it immediately
-      if (server?.type === 'remote' && server.oauth_metadata && 'resource_url' in server.oauth_metadata) {
-        setAuthNeeded(true)
-      }
-      // For edit mode: if remote server with URL but no stored OAuth metadata, probe live
-      else if (server?.type === 'remote' && server.url?.trim() && !oauthConnected) {
-        setProbing(true)
-        oauth.probeForAuth(server.url.trim()).then((needed) => {
-          setAuthNeeded(needed)
-        }).catch(() => {
-          setAuthNeeded(false)
-        }).finally(() => {
-          setProbing(false)
-        })
-      }
-    }
-    return () => {
-      if (probeTimer.current) clearTimeout(probeTimer.current)
+      setProbeError(null)
     }
   }, [open, server?.id])
 
-  // Debounced probe when URL changes (only for remote type, only valid URLs)
-  const handleUrlChange = useCallback((newUrl: string) => {
-    setUrl(newUrl)
-    if (probeTimer.current) clearTimeout(probeTimer.current)
+  // Probe the current URL on entry, edit, or retry. Cleanup also invalidates
+  // in-flight requests so an older URL cannot overwrite the latest result.
+  useEffect(() => {
+    setAuthNeeded(false)
+    setProbeError(null)
+    setProbing(false)
+    if (!open || type !== 'remote') return
 
-    // Don't probe if editing an already-connected server (no need to re-probe)
-    if (server && oauthConnected) return
-
-    const trimmed = newUrl.trim()
-    if (!trimmed || !trimmed.startsWith('http')) {
-      setAuthNeeded(false)
+    const trimmed = url.trim()
+    try {
+      const parsed = new URL(trimmed)
+      if (!['http:', 'https:'].includes(parsed.protocol)) return
+    } catch {
       return
     }
 
+    if (trimmed === server?.url?.trim() &&
+        (oauthConnected || (server.oauth_metadata && 'resource_url' in server.oauth_metadata))) {
+      setAuthNeeded(true)
+      return
+    }
+
+    let active = true
     setProbing(true)
-    probeTimer.current = setTimeout(async () => {
+    const timer = setTimeout(async () => {
       try {
-        const needed = await oauth.probeForAuth(trimmed)
-        setAuthNeeded(needed)
+        const needed = await probeForAuth.current(trimmed)
+        if (active) setAuthNeeded(needed)
       } catch {
-        setAuthNeeded(false)
+        if (active) setProbeError('Could not check authentication. Try again.')
       } finally {
-        setProbing(false)
+        if (active) setProbing(false)
       }
     }, 800)
-  }, [server, oauthConnected, oauth])
+
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [open, type, url, server?.id, oauthConnected, probeAttempt])
 
   const isValid = name.trim() && (type === 'local' ? command.trim() : url.trim())
 
@@ -156,8 +156,8 @@ export function McpServerFormDialog({ server, open, onClose, onSubmit, oauthConn
     onClose()
   }
 
-  // Show OAuth section for remote servers when auth is needed or already connected
-  const showOAuthSection = type === 'remote' && (authNeeded || oauthConnected)
+  // Keep detection progress and retry visible before auth requirements are known.
+  const showOAuthSection = type === 'remote' && (probing || probeError || authNeeded || oauthConnected)
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -238,7 +238,7 @@ export function McpServerFormDialog({ server, open, onClose, onSubmit, oauthConn
                   <Input
                     id="mcp-url"
                     value={url}
-                    onChange={(e) => handleUrlChange(e.target.value)}
+                    onChange={(e) => setUrl(e.target.value)}
                     placeholder="https://mcp.example.com/sse"
                     required
                   />
@@ -267,6 +267,8 @@ export function McpServerFormDialog({ server, open, onClose, onSubmit, oauthConn
                         <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
                         <span className="text-muted-foreground">Checking authentication...</span>
                       </>
+                    ) : probeError ? (
+                      <span role="alert" className="text-destructive">{probeError}</span>
                     ) : oauthConnected ? (
                       <>
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
@@ -293,7 +295,12 @@ export function McpServerFormDialog({ server, open, onClose, onSubmit, oauthConn
                       Disconnect
                     </Button>
                   )}
-                  {server && !oauthConnected && !manualClientIdNeeded && (
+                  {probeError && (
+                    <Button type="button" variant="ghost" size="sm" onClick={() => setProbeAttempt((attempt) => attempt + 1)}>
+                      Retry
+                    </Button>
+                  )}
+                  {server && authNeeded && !probing && !probeError && !oauthConnected && !manualClientIdNeeded && (
                     <Button
                       type="button"
                       variant="ghost"

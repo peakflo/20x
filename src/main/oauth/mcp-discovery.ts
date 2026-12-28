@@ -144,11 +144,12 @@ export class McpDiscovery {
         }
       }
 
-      // Server responded with non-401 — no auth required
+      if (!response.ok) {
+        throw new Error(`Authentication probe failed: HTTP ${response.status}`)
+      }
       return { requiresAuth: false }
-    } catch {
-      // Network error — can't determine, assume no auth
-      return { requiresAuth: false }
+    } catch (error) {
+      throw new Error('Could not check MCP server authentication', { cause: error })
     }
   }
 

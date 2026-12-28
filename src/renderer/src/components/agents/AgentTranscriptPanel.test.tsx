@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { AgentTranscriptPanel } from './AgentTranscriptPanel'
 import { SessionStatus } from '@/stores/agent-store'
 import { onShortcutFeedback } from '@/lib/keyboard-shortcuts'
+import { usePromptSuggestionStore } from '@/stores/prompt-suggestion-store'
 import { useArtifactStore } from '@/stores/artifact-store'
 import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifacts'
 
@@ -434,8 +435,11 @@ describe('AgentTranscriptPanel message layout', () => {
 
     expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ paddingEnd: 64 + 16 + 28, scrollPaddingEnd: 64 + 16 + 28 })
 
-    // The scroll area stays behind the glass controls, with a gap at the end.
+    // All rows scroll within the space above the input.
+    // The composer floats over the scroll area so rows scroll behind its glass.
+    // The rail is at least as tall as its overlap, so the scroll area ends at the panel edge.
     expect(composer.parentElement?.className).toContain('-mt-[64px]')
+    expect(composer.parentElement?.className).toContain('min-h-[64px]')
 
     // The scroll container renders the virtual-size wrapper, then the virtual
     // window (which now contains the indicator) — never the indicator as a
@@ -444,6 +448,24 @@ describe('AgentTranscriptPanel message layout', () => {
     const directChildren = Array.from(scrollContainer.children)
     expect(directChildren).toHaveLength(1)
     expect(directChildren[0].contains(indicator)).toBe(true)
+  })
+
+  it('scrolls to a new suggestion by message index without changing the bottom gap', async () => {
+    const taskId = 'suggestion-scroll'
+    const messages = [{ id: 'reply', role: 'assistant' as const, content: 'Done', timestamp: new Date() }]
+    render(
+      <AgentTranscriptPanel taskId={taskId} messages={messages} status={SessionStatus.IDLE} onStop={() => undefined} onSend={() => undefined} />
+    )
+    await waitFor(() => expect(scrollToIndex).toHaveBeenCalledWith(0, { align: 'end' }))
+    const { paddingEnd, scrollPaddingEnd } = virtualizerOptions.mock.lastCall![0]
+    const event = { taskId, sessionId: 's', runId: 'r', text: 'Check the results' }
+    act(() => usePromptSuggestionStore.getState().apply(event))
+    await waitFor(() => expect(scrollToIndex).toHaveBeenLastCalledWith(1, { align: 'end' }))
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ count: 2, paddingEnd, scrollPaddingEnd })
+
+    act(() => usePromptSuggestionStore.getState().apply({ ...event, text: null }))
+    await waitFor(() => expect(scrollToIndex).toHaveBeenLastCalledWith(0, { align: 'end' }))
+    expect(virtualizerOptions.mock.lastCall?.[0]).toMatchObject({ count: 1, paddingEnd, scrollPaddingEnd })
   })
 
   it('scrolls the working indicator into view when the agent starts working', async () => {

@@ -138,6 +138,21 @@ function harness(server: FakeTranscriptServer, options: { tracked?: boolean } = 
 }
 
 describe('TranscriptStreamReceiver (receiver applying)', () => {
+  it('keeps the final delta while the first snapshot is on its way to the view', async () => {
+    const server = new FakeTranscriptServer()
+    server.write('t1', [{ partId: 'a', content: 'Almost' }])
+    const h = harness(server)
+    // The server has read the snapshot, but replace() has not created the cache yet.
+    const initial = h.receiver.resync('t1', { full: true })
+    const final = server.write('t1', [{ partId: 'a', content: 'Almost done' }])
+    h.receiver.handle(final)
+    await initial
+
+    expect(h.content('t1', 'a')).toBe('Almost done')
+    expect(h.receiver.position('t1')?.seq).toBe(final.seq)
+    expect(h.fetches).toHaveLength(1)
+  })
+
   it('applies contiguous events after a full sync', async () => {
     const server = new FakeTranscriptServer()
     server.write('t1', [{ partId: 'a', content: 'He' }])

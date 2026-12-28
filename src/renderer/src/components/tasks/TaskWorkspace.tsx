@@ -328,11 +328,7 @@ function TaskWorkspaceComponent({
     if (session.sessionId && task && isTaskClosed(task.status) && !isTaskClosed(prevStatus ?? '')) {
       stop().catch(console.error)
     }
-    // Clean up triage session when triage completes (Triaging → NotStarted)
-    if (prevStatus === TaskStatus.Triaging && task?.status === TaskStatus.NotStarted) {
-      removeSession(task.id)
-    }
-  }, [task?.status, session.sessionId, stop, task, removeSession])
+  }, [task?.status, session.sessionId, stop, task])
 
   const handleStartSession = useCallback(async () => {
     if (!task?.agent_id || startingRef.current || session.sessionId) return

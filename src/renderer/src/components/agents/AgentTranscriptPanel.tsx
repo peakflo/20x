@@ -8,9 +8,9 @@ import { SessionStatus } from '@/stores/agent-store'
 import { serializeTranscriptForDebug, type RawTranscriptMessage } from '@/lib/serialize-transcript-debug'
 import { agentSessionApi, artifactApi, voiceApi } from '@/lib/ipc-client'
 import { cn } from '@/lib/utils'
-import { PromptSuggestionCard } from '@/components/agents/PromptSuggestionCard'
+import { PromptSuggestionCard, PromptSuggestionDescription } from '@/components/agents/PromptSuggestionCard'
 import { usePromptSuggestionStore, selectPromptSuggestion } from '@/stores/prompt-suggestion-store'
-import { canAcceptSuggestion } from '@shared/prompt-suggestion'
+import { canAcceptSuggestion, withPromptSuggestion } from '@shared/prompt-suggestion'
 import { useArtifactStore } from '@/stores/artifact-store'
 import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifacts'
 import { findChatScadArtifact } from '@shared/scad-chat'
@@ -18,12 +18,13 @@ import { InlineScadPreview } from '@/components/artifacts/viewers/InlineScadPrev
 import { VoiceMicButton } from '@/components/voice/VoiceMicButton'
 import { SpeakMessageButton } from '@/components/voice/SpeakMessageButton'
 import { MASTERMIND_COMPOSER_KEY, registerComposer } from '@/lib/voice-dictation-target'
-import { dispatchShortcutFeedback } from '@/lib/keyboard-shortcuts'
+import { dispatchShortcutFeedback, findComposerElement, focusComposerElement, isSuggestionShortcut } from '@/lib/keyboard-shortcuts'
 import { useClipboardAttachmentPaste } from '@/hooks/use-clipboard-attachment-paste'
 import { InlineHtmlRender } from '@/components/artifacts/InlineHtmlRender'
 import { findMessageArtifact } from '@/components/artifacts/find-message-artifact'
 import { groupActivity, lastActivityBlockId, type ActivityBlock as ActivityBlockModel, type ActivityTranscriptItem } from '@shared/transcript-activity'
-import { useTranscriptViewport } from '@/hooks/use-transcript-viewport'
+import { pinTranscriptToBottom, useTranscriptViewport } from '@/hooks/use-transcript-viewport'
+import { useInView } from '@/hooks/use-in-view'
 import { shouldFollowTranscriptScroll } from '@shared/transcript-scroll'
 import { ActivityBlock } from './ActivityBlock'
 
@@ -32,6 +33,8 @@ const EMPTY_ARTIFACTS: Artifact[] = []
 // Approximate rendered height (px) of the "Agent is working..." row — a single
 // text-xs line with a small icon, plus its bottom padding.
 const WORKING_INDICATOR_HEIGHT = 28
+// The composer floats over the bottom of the scroll area so rows scroll behind
+// its glass. At the end of the list, rows still rest fully above it.
 const COMPOSER_OVERLAP = 64
 const COMPOSER_GAP = 16
 
@@ -1093,14 +1096,6 @@ export function AgentTranscriptPanel({
     })
   }, [composerKey, onSend])
 
-  /** Auto-resize the textarea to fit its content, up to a max height */
-  const autoResize = useCallback(() => {
-    const el = inputRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 128)}px` // max ~6 lines
-  }, [])
-
   // Detect if the session ended due to an error (last message is error/retry and status is idle)
   const lastErrorMessage = useMemo(() => {
     if (status !== SessionStatus.IDLE || messages.length === 0) return null
@@ -1127,10 +1122,30 @@ export function AgentTranscriptPanel({
   const scrollRafRef = useRef<number | null>(null)
   const autoScrollRafRef = useRef<number | null>(null)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+  /** Auto-resize the textarea to fit its content, up to a max height */
+  const autoResize = useCallback(() => {
+    const el = inputRef.current
+    if (!el) return
+    // The field collapses for a moment while it is measured. That shrinks the
+    // composer and clamps a pinned transcript, which looks like the user
+    // scrolled up. Pin it again once the final height is set.
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px` // max ~6 lines
+    pinTranscriptToBottom(scrollRef.current, atBottomRef, previousScrollTopRef)
+  }, [])
+  const suggestionDescriptionId = useId()
+  const [suggestionCardRef, suggestionCardInView] = useInView(scrollRef, onSend ? COMPOSER_OVERLAP : 0)
+  const suggestionText = suggestion && onSend && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
+    ? suggestion.text
+    : null
+
   // One collapsible activity block per agent turn (tool calls, thinking, todo
   // updates, notes). Blocks are keyed by their turn, so the trailing block keeps
   // its key, measured height and open state while the agent streams steps.
-  const transcriptItems = useMemo<TranscriptItem[]>(() => groupActivity(messages), [messages])
+  const transcriptItems = useMemo<TranscriptItem[]>(
+    () => groupActivity<AgentMessage>(withPromptSuggestion(messages, suggestionText)),
+    [messages, suggestionText]
+  )
   const liveBlockId = status === SessionStatus.WORKING ? lastActivityBlockId(transcriptItems) : null
   // Blocks start collapsed; a block the user opened or closed keeps that choice.
   const [blockOpenState, setBlockOpenState] = useState<Record<string, boolean>>({})
@@ -1142,6 +1157,7 @@ export function AgentTranscriptPanel({
   const searchResultIndexes = useMemo(() => {
     if (!normalizedSearchQuery) return []
     return transcriptItems.reduce<number[]>((matches, item, index) => {
+      if (item.type === 'message' && item.message.partType === 'prompt-suggestion') return matches
       if (getTranscriptItemSearchText(item).includes(normalizedSearchQuery)) {
         matches.push(index)
       }
@@ -1164,11 +1180,6 @@ export function AgentTranscriptPanel({
     }
   }, [activeSearchResult, searchResultIndexes.length])
 
-  const suggestionDescriptionId = useId()
-  const suggestionText = suggestion && !inputHasValue && !isEditingSent && !isStarting && status === SessionStatus.IDLE
-    ? suggestion.text
-    : null
-
   const bottomGap = onSend ? COMPOSER_OVERLAP + COMPOSER_GAP : 16
   const paddingEnd = bottomGap + (status === SessionStatus.WORKING ? WORKING_INDICATOR_HEIGHT : 0)
   const virtualizer = useVirtualizer({
@@ -1177,8 +1188,6 @@ export function AgentTranscriptPanel({
     paddingStart: floatingTop
       ? topOverlayHeight > 0 ? topOverlayHeight + 12 : externalHeaderHeight + (embeddedHeader ? (isSearchOpen ? 80 : 16) : (isSearchOpen ? 96 : 48))
       : 16,
-    // Rows can pass behind the glass composer during scrolling. At the end,
-    // leave room for its overlap, a visible gap, and the working indicator.
     paddingEnd,
     scrollPaddingEnd: paddingEnd,
     // Transcript rows can change indexes when adjacent tool/reasoning parts are
@@ -1196,7 +1205,7 @@ export function AgentTranscriptPanel({
   // Follow every change to the list's height while pinned to the bottom, not
   // just new or streamed messages. The "Agent is working" row, a late image
   // load or an expanding activity block all grow the list without changing
-  // message content; without this, the indicator lands behind the composer.
+  // message content.
   const virtualTotalSize = virtualizer.getTotalSize()
   const virtualRows = virtualizer.getVirtualItems()
   const lastRow = virtualRows[virtualRows.length - 1]
@@ -1308,9 +1317,23 @@ export function AgentTranscriptPanel({
     el.value = suggestion.text
     setInputHasValue(true)
     autoResize()
-    el.focus()
+    focusComposerElement(el)
     el.setSelectionRange(el.value.length, el.value.length)
   }
+
+  // Tab also works while the composer is not focused, but only while the card
+  // is on screen: nobody should insert a suggestion they cannot see. With
+  // several panels open only the one that typing would go to takes it.
+  useEffect(() => {
+    if (!suggestionText || !suggestionCardInView) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isSuggestionShortcut(e) || findComposerElement() !== inputRef.current) return
+      e.preventDefault()
+      acceptSuggestion()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
 
   const dismissSuggestion = () => {
     if (suggestion) usePromptSuggestionStore.getState().dismiss(suggestion.runId)
@@ -1627,7 +1650,16 @@ export function AgentTranscriptPanel({
                         data-index={virtualRow.index}
                       >
                         <div className="pb-2">
-                          {item.type === 'activity' ? (
+                          {item.type === 'message' && item.message.partType === 'prompt-suggestion' ? (
+                            <div ref={suggestionCardRef}>
+                              <PromptSuggestionCard
+                                text={item.message.content}
+                                onAccept={acceptSuggestion}
+                                onDismiss={dismissSuggestion}
+                                touch={isTouchDevice()}
+                              />
+                            </div>
+                          ) : item.type === 'activity' ? (
                             <MemoizedActivityBlockRow
                               block={item.block}
                               // The active search hit opens its block so the match is visible.
@@ -1650,16 +1682,6 @@ export function AgentTranscriptPanel({
                             />
                           )}
                         </div>
-                        {/* Measure the suggestion with the last row so wrapping and late updates resize the scroll area. */}
-                        {suggestionText && virtualRow.index === transcriptItems.length - 1 && (
-                          <PromptSuggestionCard
-                            text={suggestionText}
-                            onAccept={acceptSuggestion}
-                            onDismiss={dismissSuggestion}
-                            touch={isTouchDevice()}
-                            descriptionId={suggestionDescriptionId}
-                          />
-                        )}
                       </div>
                     )
                   })}
@@ -1688,7 +1710,7 @@ export function AgentTranscriptPanel({
       </div>
 
       {/* Input + Footer */}
-      <div className={cn('glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0', onSend && '-mt-[64px]')}>
+      <div className={cn('glass-bar glass-composer-rail pointer-events-none relative z-10 shrink-0', onSend && '-mt-[64px] min-h-[64px] flex flex-col justify-end')}>
         {onSend && (
           <div
             data-testid="transcript-composer"
@@ -1744,6 +1766,9 @@ export function AgentTranscriptPanel({
                 </Button>
               )}
               <div className="glass-composer relative flex min-w-0 flex-1 items-center">
+                {suggestionText && (
+                  <PromptSuggestionDescription id={suggestionDescriptionId} text={suggestionText} touch={isTouchDevice()} />
+                )}
                 <textarea
                   ref={inputRef}
                   rows={1}

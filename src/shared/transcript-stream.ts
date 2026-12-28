@@ -251,14 +251,16 @@ export class TranscriptStreamReceiver<P extends TranscriptPartLike> {
 
   handle(event: TranscriptDeltaEvent<P>): TranscriptReceiveResult {
     const { taskId } = event
-    // Untracked tasks keep their last position, so a store that stops following
-    // a task (view unmounted) can catch up by rev when it follows it again.
-    if (!this.host.isTracked(taskId)) return 'ignored'
+    // On first bind the store only starts tracking the task when the snapshot
+    // arrives. Keep newer deltas even if no further event will reveal a gap.
     const pending = this.inFlight.get(taskId)
     if (pending) {
       pending.buffer.push(event)
       return 'resyncing'
     }
+    // Untracked tasks keep their last position, so a store that stops following
+    // a task (view unmounted) can catch up by rev when it follows it again.
+    if (!this.host.isTracked(taskId)) return 'ignored'
     const position = this.positions.get(taskId)
     if (!position || position.epoch !== event.epoch) {
       // Never synced, or the sender restarted: only a whole transcript is safe.
