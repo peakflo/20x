@@ -98,4 +98,31 @@ describe('CanvasPanel review unseen indicator', () => {
     expect(unseenDot(container)).toBeNull()
     expect(titleEl(container)).toBeNull()
   })
+
+  describe('content modes', () => {
+    const content = (c: HTMLElement) => c.querySelector('[data-canvas-content-mounted]') as HTMLElement
+
+    it('cold: shows the cheap preview and mounts no full view', () => {
+      useTaskStore.setState({ tasks: [makeTask()] })
+      const { container } = render(<CanvasPanel panel={panel} contentMode="cold" />)
+      expect(content(container).dataset.canvasContentMounted).toBe('false')
+      expect(container.querySelector('[data-canvas-preview="true"]')?.textContent).toContain('Review me')
+    })
+
+    it('warm: keeps the full view mounted but hidden behind the preview', () => {
+      useTaskStore.setState({ tasks: [makeTask()] })
+      const { container } = render(<CanvasPanel panel={panel} contentMode="warm" />)
+      expect(content(container).dataset.canvasContentMounted).toBe('true')
+      expect(content(container).style.visibility).toBe('hidden')
+      expect(container.querySelector('[data-canvas-preview="true"]')).toBeTruthy()
+    })
+
+    it('live: shows the full view without a preview', () => {
+      useTaskStore.setState({ tasks: [makeTask()] })
+      const { container } = render(<CanvasPanel panel={panel} contentMode="live" />)
+      expect(content(container).dataset.canvasContentMounted).toBe('true')
+      expect(content(container).style.visibility).toBe('')
+      expect(container.querySelector('[data-canvas-preview="true"]')).toBeNull()
+    })
+  })
 })

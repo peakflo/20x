@@ -70,10 +70,13 @@ vi.mock('@/stores/task-store', () => ({
 }))
 
 vi.mock('@/stores/agent-store', () => ({
-  useAgentStore: vi.fn((selector) => {
-    const state = { agents: [], sessions: new Map(), isLoading: false, error: null }
-    return selector ? selector(state) : state
-  }),
+  useAgentStore: Object.assign(
+    vi.fn((selector) => {
+      const state = { agents: [], sessions: new Map(), isLoading: false, error: null }
+      return selector ? selector(state) : state
+    }),
+    { getState: () => ({ agents: [], sessions: new Map() }), subscribe: () => () => {} }
+  ),
   SessionStatus: { IDLE: 'idle', WORKING: 'working', ERROR: 'error', WAITING_APPROVAL: 'waiting_approval' },
 }))
 
@@ -234,7 +237,7 @@ describe('InfiniteCanvas', () => {
     }
   })
 
-  it('keeps a task mounted across small zoom changes at the viewport edge', async () => {
+  it('keeps a task mounted across zoom changes at the viewport edge and only hides it off screen', async () => {
     const originalResizeObserver = globalThis.ResizeObserver
     globalThis.ResizeObserver = class {
       private callback: ResizeObserverCallback
@@ -268,8 +271,20 @@ describe('InfiniteCanvas', () => {
       await act(async () => useCanvasStore.getState().setViewport({ zoom: 1 }))
       expect(content.dataset.canvasContentMounted).toBe('true')
 
+      // Just past the right edge: mounted ahead of time, but hidden until it
+      // scrolls into view (so it cannot be marked seen off screen).
+      expect(content.dataset.canvasContentState).toBe('warm')
+      expect(content.style.visibility).toBe('hidden')
+
+      // Far off screen: the full view stays mounted (kept alive) and hidden.
       await act(async () => useCanvasStore.getState().setViewport({ zoom: 2.5 }))
-      expect(content.dataset.canvasContentMounted).toBe('false')
+      expect(content.dataset.canvasContentMounted).toBe('true')
+      expect(content.dataset.canvasContentState).toBe('warm')
+
+      // Back on screen: shown at once, no remount.
+      await act(async () => useCanvasStore.getState().setViewport({ x: -600, y: 0, zoom: 1 }))
+      expect(content.dataset.canvasContentState).toBe('live')
+      expect(content.style.visibility).toBe('')
     } finally {
       globalThis.ResizeObserver = originalResizeObserver
     }
@@ -291,7 +306,8 @@ describe('InfiniteCanvas', () => {
 
     const { container } = render(<InfiniteCanvas />)
 
-    const statusBadge = screen.getByText('Working')
+    const statusBadge = container.querySelector('[data-canvas-title-bar="true"] span') as HTMLElement
+    expect(statusBadge.textContent).toBe('Working')
     expect(statusBadge.className).toContain('text-amber-300')
     const taskBorder = container.querySelector('[data-canvas-panel-border="true"]')
     expect(taskBorder?.className).toContain('border-amber-500/55')

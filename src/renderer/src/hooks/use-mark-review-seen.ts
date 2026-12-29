@@ -8,8 +8,26 @@ function isElementShown(el: HTMLElement | null | undefined): boolean {
   if (!el) return true
   // The canvas stays mounted under `visibility: hidden` while another view is
   // open; a task panel there must not count as looked at.
-  if (typeof el.checkVisibility === 'function') return el.checkVisibility({ visibilityProperty: true })
-  return true
+  if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true })) return false
+  return isMostlyOnScreen(el)
+}
+
+/**
+ * A canvas task panel can be mounted and visible while panned off screen
+ * (content is mounted ahead of the viewport). It only counts as looked at
+ * when a real part of it is inside the window.
+ */
+const MIN_VISIBLE_FRACTION = 0.25
+
+function isMostlyOnScreen(el: HTMLElement): boolean {
+  const rect = el.getBoundingClientRect()
+  const area = rect.width * rect.height
+  // Not laid out (e.g. tests): nothing to measure.
+  if (area <= 0) return true
+  const w = window.innerWidth
+  const h = window.innerHeight
+  const visible = Math.max(0, Math.min(rect.right, w) - Math.max(rect.left, 0)) * Math.max(0, Math.min(rect.bottom, h) - Math.max(rect.top, 0))
+  return visible / area >= MIN_VISIBLE_FRACTION || visible >= w * h * 0.5
 }
 
 /**

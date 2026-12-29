@@ -21,6 +21,8 @@ import { AppPanelContent } from './AppPanelContent'
 import { WebPagePanelContent } from './WebPagePanelContent'
 import { BrowserPanelContent } from './BrowserPanelContent'
 import { ArtifactPanelContent } from './ArtifactPanelContent'
+import { TaskPanelPreview } from './TaskPanelPreview'
+import type { ContentMode } from './canvas-content-plan'
 import {
   getCanvasTaskStatusStyle,
   shouldPulseCanvasTaskStatusTransition,
@@ -46,6 +48,11 @@ interface CanvasPanelProps {
   commitPendingViewport?: () => void
   /** When true, the panel is off-viewport — heavy content (iframes, terminals) is hidden */
   frozen?: boolean
+  /**
+   * Task/transcript panels on the canvas: whether the full view is mounted
+   * and shown (see canvas-content-plan). Without it they follow `frozen`.
+   */
+  contentMode?: ContentMode
 }
 
 /**
@@ -55,7 +62,7 @@ interface CanvasPanelProps {
  * Memoized so that only the panel whose data changed re-renders — prevents
  * iframes/terminals from being remounted when a *different* panel moves.
  */
-export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewport, frozen = false }: CanvasPanelProps) {
+export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewport, frozen = false, contentMode }: CanvasPanelProps) {
   const bringToFront = useCanvasStore((s) => s.bringToFront)
   const updatePanel = useCanvasStore((s) => s.updatePanel)
   const removePanel = useCanvasStore((s) => s.removePanel)
@@ -515,7 +522,11 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
   // mirroring a routed chat UI where only the active conversation is mounted.
   // Browser and terminal panels stay mounted because unmounting would destroy
   // their live webContents/PTY sessions.
-  const suspendHeavyContent = frozen && (panel.type === 'task' || panel.type === 'transcript')
+  const isHeavy = panel.type === 'task' || panel.type === 'transcript'
+  const mode: ContentMode | undefined = isHeavy ? (contentMode ?? (frozen ? 'cold' : 'live')) : undefined
+  const suspendHeavyContent = mode === 'cold'
+  // Hidden content keeps its DOM (and scroll position) but costs no paint.
+  const hideContent = mode ? mode !== 'live' : frozen
 
   return (
     <div
@@ -644,9 +655,11 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
       {!isCollapsed && (
         <div
           data-canvas-content-mounted={suspendHeavyContent ? 'false' : 'true'}
-          className={`flex-1 overflow-hidden min-h-0 ${panel.type === 'task' || panel.type === 'transcript' || panel.type === 'webpage' || panel.type === 'terminal' || panel.type === 'browser' || panel.type === 'artifact' || (panel.type === 'app' && panel.refId) ? '' : 'p-3 overflow-auto'}`}
-          style={frozen ? FROZEN_CONTENT_STYLE : undefined}
+          data-canvas-content-state={mode}
+          className={`relative flex-1 overflow-hidden min-h-0 ${panel.type === 'task' || panel.type === 'transcript' || panel.type === 'webpage' || panel.type === 'terminal' || panel.type === 'browser' || panel.type === 'artifact' || (panel.type === 'app' && panel.refId) ? '' : 'p-3 overflow-auto'}`}
+          style={hideContent ? FROZEN_CONTENT_STYLE : undefined}
         >
+          {panel.type === 'task' && panel.refId && mode !== 'live' && <TaskPanelPreview taskId={panel.refId} />}
           {!suspendHeavyContent && (
             <MemoizedPanelContent
               type={panel.type}

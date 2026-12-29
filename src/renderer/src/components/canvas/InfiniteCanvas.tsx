@@ -16,7 +16,7 @@ import { unionBox } from './drawing/figure-geometry'
 import { DrawingLayer, pasteImageAt } from './drawing/DrawingLayer'
 import { DrawingToolbar } from './drawing/DrawingToolbar'
 import { DrawingProperties } from './drawing/DrawingProperties'
-import { CanvasPanel } from './CanvasPanel'
+import { CanvasPanelsLayer } from './CanvasPanelsLayer'
 import { CanvasConnections } from './CanvasConnections'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { flattenPanelScrollers, restorePanelScrollers, type FlattenedScroller } from './flatten-panel-scrollers'
@@ -1095,15 +1095,16 @@ export function InfiniteCanvas() {
           {/* Drawing layer — figures above edges, below panels */}
           <DrawingLayer />
 
-          {/* Render panels — off-viewport panels are frozen (content hidden) */}
-          {panels.map((panel) => (
-            <CanvasPanel
-              key={panel.id}
-              panel={panel}
-              commitPendingViewport={commitViewport}
-              frozen={!visiblePanelIds.has(panel.id) && !(panel.type === 'task' && panel.id === selectedPanelId)}
-            />
-          ))}
+          {/* Render panels — content follows the live viewport (see CanvasPanelsLayer) */}
+          <CanvasPanelsLayer
+            panels={panels}
+            viewport={viewport}
+            visiblePanelIds={visiblePanelIds}
+            selectedPanelId={selectedPanelId}
+            containerWidth={containerSize.width}
+            containerHeight={containerSize.height}
+            commitViewport={commitViewport}
+          />
         </div>
 
         {/* Click target for background */}
