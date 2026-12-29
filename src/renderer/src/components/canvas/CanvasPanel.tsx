@@ -13,13 +13,20 @@ import { X, Focus, Maximize2, Minimize2, PanelLeft, PanelRight, Columns2, Globe 
 import type { TaskWorkspaceLayout } from '@/components/tasks/TaskWorkspace'
 import { useTaskStore } from '@/stores/task-store'
 import { TaskStatus } from '@/types'
+import { isReviewUnseen } from '@shared/review-seen'
+import { UNSEEN_REVIEW_HALO_CLASS } from '@/components/tasks/TaskListItem'
 import { TaskPanelContent } from './TaskPanelContent'
 import { TranscriptPanelContent } from './TranscriptPanelContent'
 import { AppPanelContent } from './AppPanelContent'
 import { WebPagePanelContent } from './WebPagePanelContent'
 import { BrowserPanelContent } from './BrowserPanelContent'
 import { ArtifactPanelContent } from './ArtifactPanelContent'
-import { getCanvasTaskStatusStyle, shouldPulseCanvasTaskStatusTransition } from './canvas-status-style'
+import {
+  getCanvasTaskStatusStyle,
+  shouldPulseCanvasTaskStatusTransition,
+  CANVAS_UNSEEN_REVIEW_TITLE_BG,
+  CANVAS_SEEN_REVIEW_TITLE_TEXT,
+} from './canvas-status-style'
 
 /**
  * Off-viewport ("frozen") resource panel content.
@@ -404,6 +411,14 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
     panel.type === 'task' ? s.tasks.find(t => t.id === panel.refId)?.status : undefined,
     [panel.type, panel.refId])
   )
+  // Same "unseen in review" rule as the task list (@shared/review-seen), so the
+  // title indicator clears the moment the task is marked seen anywhere.
+  const taskReviewUnseen = useTaskStore(useCallback((s) => {
+    if (panel.type !== 'task') return false
+    const task = s.tasks.find(t => t.id === panel.refId)
+    return task ? isReviewUnseen(task) : false
+  }, [panel.type, panel.refId]))
+  const taskReviewSeen = panel.type === 'task' && taskStatus === TaskStatus.ReadyForReview && !taskReviewUnseen
 
   useEffect(() => {
     if (panel.type !== 'task') {
@@ -538,7 +553,8 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
       <div className="relative z-[1] flex flex-col flex-1 min-h-0 overflow-hidden rounded-[calc(var(--radius-xl)-1px)]">
       {/* Title bar — drag handle */}
       <div
-        className={`flex items-center gap-2 px-3 py-2 border-b border-border/40 flex-shrink-0 cursor-grab active:cursor-grabbing group select-none ${cfg.bg}`}
+        className={`flex items-center gap-2 px-3 py-2 border-b border-border/40 flex-shrink-0 cursor-grab active:cursor-grabbing group select-none ${taskReviewUnseen ? CANVAS_UNSEEN_REVIEW_TITLE_BG : cfg.bg}`}
+        data-canvas-title-bar="true"
         onMouseDown={handleDragStart}
       >
         <span
@@ -546,7 +562,18 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
         >
           {cfg.label}
         </span>
-        <span className="text-xs text-foreground truncate flex-1 font-medium">
+        {taskReviewUnseen && (
+          <span
+            data-canvas-review-unseen="true"
+            title="Unseen in review"
+            aria-label="Unseen in review"
+            className={`h-2 w-2 rounded-full shrink-0 bg-pink-400 ${UNSEEN_REVIEW_HALO_CLASS}`}
+          />
+        )}
+        <span
+          data-review-seen={taskReviewSeen ? 'seen' : taskReviewUnseen ? 'unseen' : undefined}
+          className={`text-xs truncate flex-1 ${taskReviewUnseen ? 'font-semibold' : 'font-medium'} ${taskReviewSeen ? CANVAS_SEEN_REVIEW_TITLE_TEXT : 'text-foreground'}`}
+        >
           {panel.title}
         </span>
 

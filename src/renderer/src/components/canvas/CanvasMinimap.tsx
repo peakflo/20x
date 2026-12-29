@@ -6,7 +6,14 @@ import { useDrawingStore } from '@/stores/drawing-store'
 import { lineEndpoints, unionBox } from './drawing/figure-geometry'
 import type { DrawingObject } from './drawing/types'
 import { Minus, Plus, Maximize2, ChevronDown, ChevronUp } from 'lucide-react'
-import { getCanvasTaskStatusStyle } from './canvas-status-style'
+import {
+  getCanvasTaskStatusStyle,
+  CANVAS_UNSEEN_REVIEW_MINI_FILL,
+  CANVAS_UNSEEN_REVIEW_MINI_STROKE,
+  CANVAS_SEEN_REVIEW_MINI_OPACITY,
+} from './canvas-status-style'
+import { isReviewUnseen } from '@shared/review-seen'
+import { TaskStatus } from '@/types'
 
 // ── Constants ─────────────────────────────────────────────
 const MINIMAP_W = 180
@@ -62,6 +69,7 @@ const MinimapContent = memo(function MinimapContent({
   bounds,
   scale,
   taskStatusMap,
+  unseenTaskIds,
 }: {
   panels: CanvasPanelData[]
   edges: CanvasEdge[]
@@ -69,6 +77,8 @@ const MinimapContent = memo(function MinimapContent({
   bounds: MinimapBounds
   scale: number
   taskStatusMap: Map<string, ReturnType<typeof useTaskStore.getState>['tasks'][number]['status']>
+  /** Tasks unseen in review (isReviewUnseen) — drawn in the list's pink-400. */
+  unseenTaskIds: Set<string>
 }) {
   const panelMap = useMemo(() => {
     const map = new Map<string, CanvasPanelData>()
@@ -184,7 +194,12 @@ const MinimapContent = memo(function MinimapContent({
       {/* Panel rectangles */}
       {panels.map((p) => {
         const taskStatusStyle = p.type === 'task' ? getCanvasTaskStatusStyle(taskStatusMap.get(p.refId ?? '')) : null
-        const color = taskStatusStyle?.miniFill ?? PANEL_COLORS[p.type] ?? 'rgba(148,163,184,0.5)'
+        const status = p.type === 'task' ? taskStatusMap.get(p.refId ?? '') : undefined
+        const reviewUnseen = p.type === 'task' && unseenTaskIds.has(p.refId ?? '')
+        const reviewSeen = status === TaskStatus.ReadyForReview && !reviewUnseen
+        const color = reviewUnseen
+          ? CANVAS_UNSEEN_REVIEW_MINI_FILL
+          : taskStatusStyle?.miniFill ?? PANEL_COLORS[p.type] ?? 'rgba(148,163,184,0.5)'
         const px = toMiniX(p.x)
         const py = toMiniY(p.y)
         const pw = Math.max(3, p.width * scale)
@@ -198,8 +213,10 @@ const MinimapContent = memo(function MinimapContent({
             height={ph}
             rx="1"
             fill={color}
-            stroke="rgba(255,255,255,0.1)"
-            strokeWidth="0.5"
+            stroke={reviewUnseen ? CANVAS_UNSEEN_REVIEW_MINI_STROKE : 'rgba(255,255,255,0.1)'}
+            strokeWidth={reviewUnseen ? 1.5 : 0.5}
+            opacity={reviewSeen ? CANVAS_SEEN_REVIEW_MINI_OPACITY : undefined}
+            data-review-seen={reviewUnseen ? 'unseen' : reviewSeen ? 'seen' : undefined}
           />
         )
       })}
@@ -334,6 +351,11 @@ function CanvasMinimapComponent({
     for (const task of tasks) map.set(task.id, task.status)
     return map
   }, [tasks])
+  const unseenTaskIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const task of tasks) if (isReviewUnseen(task)) ids.add(task.id)
+    return ids
+  }, [tasks])
 
   // Zoom toward the center of the canvas container so step-zooms and slider
   // drags keep the content the user is looking at fixed instead of anchoring
@@ -445,6 +467,7 @@ function CanvasMinimapComponent({
               bounds={bounds}
               scale={scale}
               taskStatusMap={taskStatusMap}
+              unseenTaskIds={unseenTaskIds}
             />
 
             {/* Viewport rectangle */}
