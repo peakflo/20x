@@ -28,7 +28,12 @@ export interface RawTranscriptMessage {
 
 function truncate(str: string, max: number): string {
   if (str.length <= max) return str
-  return str.slice(0, max) + `\n… (truncated, ${str.length - max} more chars)`
+  const last = str.charCodeAt(max - 1)
+  const next = str.charCodeAt(max)
+  const end = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
+    ? max - 1
+    : max
+  return str.slice(0, end) + `\n… (truncated, ${str.length - end} more chars)`
 }
 
 function formatTimestamp(date: Date): string {
