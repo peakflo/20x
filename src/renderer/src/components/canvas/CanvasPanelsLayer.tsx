@@ -11,6 +11,11 @@ import {
   type ContentPlan,
 } from './canvas-content-plan'
 import { canvasContentStore } from './canvas-content-store'
+import { useTaskStore } from '@/stores/task-store'
+import { TaskStatus } from '@/types'
+import { getCanvasSnapshotsEnabled, loadCanvasSnapshotsSetting, subscribeCanvasSnapshotsEnabled } from './canvas-snapshot-settings'
+import { getSnapshotState, hasFreshSnapshot, subscribeAnySnapshot } from './canvas-snapshot-store'
+import { nearCentrePanels, snapshotVisibility, SNAPSHOT_KEEP_ALIVE, type SnapshotPanelInfo } from './canvas-snapshot-policy'
 
 interface CanvasPanelsLayerProps {
   panels: CanvasPanelData[]
@@ -30,6 +35,8 @@ const MOTION_SETTLE_MS = 120
 /** While moving, only mount after a frame that was on time (60 Hz, with slack). */
 const SMOOTH_FRAME_MS = 20
 const KEEP_ALIVE = keepAliveForDevice()
+/** Snapshots: near-centre panels go live at the first idle period after open, at the latest after this. */
+const BOOT_IDLE_TIMEOUT_MS = 400
 
 /**
  * Renders the canvas panels and decides, from the LIVE viewport, which task /
@@ -55,6 +62,8 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   commitViewport,
 }: CanvasPanelsLayerProps) {
   const planRef = useRef<ContentPlan>(EMPTY_PLAN)
+  /** Snapshots: until the first idle period after mount (see planFor). */
+  const bootingRef = useRef(true)
 
   const heavyPanels = useMemo(() => panels.filter(isHeavyPanel), [panels])
   const heavyIds = useMemo(() => heavyPanels.map((p) => p.id), [heavyPanels])
@@ -65,10 +74,39 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   const inputsRef = useRef({ heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight })
   inputsRef.current = { heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight }
 
-  const planFor = useCallback((vp: Viewport, mountsPerStep?: number): ContentPlan => {
+  const planFor = useCallback((vp: Viewport, mountsPerStep?: number, committed = false): ContentPlan => {
     const { heavyPanels: hp, heavyIds: ids, selectedHeavyId: pinned, containerWidth: cw, containerHeight: ch } = inputsRef.current
+    const visibility = classifyPanels(hp, vp, cw, ch)
+    if (getCanvasSnapshotsEnabled()) {
+      // Snapshots (Labs): images stand in for most panels; see canvas-snapshot-policy.
+      const moving = !committed && isMoving()
+      const tasks = useTaskStore.getState().tasks
+      const refs = new Map(hp.map((p) => [p.id, p]))
+      const info = (id: string): SnapshotPanelInfo | undefined => {
+        const panel = refs.get(id)
+        if (!panel || panel.type !== 'task' || !panel.refId) return { fresh: false, captureZoom: 0, running: false }
+        const state = getSnapshotState(panel.refId)
+        if (!state || state.version == null) return undefined
+        const fresh = hasFreshSnapshot(panel.refId)
+          && Math.abs((state.snapshot?.panelWidth ?? 0) - panel.width) <= 1
+          && Math.abs((state.snapshot?.panelHeight ?? 0) - panel.height) <= 1
+        const running = tasks.find((t) => t.id === panel.refId)?.status === TaskStatus.AgentWorking
+        return { fresh, captureZoom: state.snapshot?.captureZoom ?? 0, running }
+      }
+      return planContentModes(planRef.current.mounted, {
+        // On first open, images stand in everywhere; near-centre panels go live once the browser is idle.
+        visibility: snapshotVisibility({ visibility, nearCentre: bootingRef.current ? [] : nearCentrePanels(hp, vp, cw, ch), info, zoom: vp.zoom, moving }),
+        zoom: vp.zoom,
+        pinnedId: pinned,
+        panelIds: ids,
+        keepAlive: SNAPSHOT_KEEP_ALIVE,
+        mountsPerStep: moving ? 0 : mountsPerStep,
+        wasDetailed: planRef.current.detailed,
+        prewarm: [],
+      })
+    }
     return planContentModes(planRef.current.mounted, {
-      visibility: classifyPanels(hp, vp, cw, ch),
+      visibility,
       zoom: vp.zoom,
       pinnedId: pinned,
       panelIds: ids,
@@ -84,6 +122,9 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   // previous mount is still rendering — the preview covers the panel meanwhile.
   const motionRef = useRef({ lastMoveAt: -Infinity, lastFrameAt: -Infinity, frameDt: 0 })
   const frameRef = useRef<number | null>(null)
+  function isMoving(): boolean {
+    return performance.now() - motionRef.current.lastMoveAt < MOTION_SETTLE_MS
+  }
 
   const step = useCallback(() => {
     const m = motionRef.current
@@ -113,8 +154,10 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   // end of a gesture), the first container measurement, panel or selection
   // changes: plan now and mount synchronously, before paint. (The live
   // viewport is republished after this commit, so use the committed one.)
+  const committedRef = useRef(viewport)
   useLayoutEffect(() => {
-    const next = planFor(viewport)
+    committedRef.current = viewport
+    const next = planFor(viewport, undefined, true)
     planRef.current = next
     canvasContentStore.apply(next.modes, true)
     if (next.pending) schedule()
@@ -122,12 +165,41 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
 
   // Follow the live viewport, at most once per frame.
   useEffect(() => {
-    const unsubscribe = subscribeLiveViewport(() => {
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    const unsubscribe = subscribeLiveViewport((vp) => {
+      // The canvas republishes the committed viewport after a commit: not a move.
+      const c = committedRef.current
+      if (vp.x === c.x && vp.y === c.y && vp.zoom === c.zoom) return
       motionRef.current.lastMoveAt = performance.now()
       schedule()
+      // Re-plan once the canvas rests (snapshots mount live views only at rest).
+      if (settleTimer) clearTimeout(settleTimer)
+      if (typeof requestIdleCallback === 'function' && typeof idle === 'number') cancelIdleCallback(idle)
+      else clearTimeout(idle as ReturnType<typeof setTimeout>)
+      settleTimer = setTimeout(schedule, MOTION_SETTLE_MS + 16)
     })
+    // Snapshots (Labs): re-plan when a snapshot, the setting or a task changes.
+    const offSnapshots = subscribeAnySnapshot(() => { if (getCanvasSnapshotsEnabled()) schedule() })
+    const offSetting = subscribeCanvasSnapshotsEnabled(schedule)
+    const offTasks = typeof useTaskStore.subscribe === 'function'
+      ? useTaskStore.subscribe((state, previous) => {
+        if (state.tasks !== previous.tasks && getCanvasSnapshotsEnabled()) schedule()
+      })
+      : () => {}
+    loadCanvasSnapshotsSetting()
+    const endBoot = () => {
+      bootingRef.current = false
+      schedule()
+    }
+    const idle = typeof requestIdleCallback === 'function'
+      ? requestIdleCallback(endBoot, { timeout: BOOT_IDLE_TIMEOUT_MS })
+      : setTimeout(endBoot, 0)
     return () => {
       unsubscribe()
+      offSnapshots()
+      offSetting()
+      offTasks()
+      if (settleTimer) clearTimeout(settleTimer)
       if (frameRef.current != null) cancelAnimationFrame(frameRef.current)
       frameRef.current = null
     }

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, useEffect, useLayoutEffect, memo, useMemo, lazy, Suspense, startTransition, type CSSProperties } from 'react'
+import { useCallback, useRef, useState, useEffect, useLayoutEffect, memo, useMemo, lazy, Suspense, startTransition, useSyncExternalStore, type CSSProperties } from 'react'
 import {
   useCanvasStore,
   calculateSnap,
@@ -24,6 +24,9 @@ import { ArtifactPanelContent } from './ArtifactPanelContent'
 import { TaskPanelPreview } from './TaskPanelPreview'
 import type { ContentMode } from './canvas-content-plan'
 import { canvasContentStore, writeContentState } from './canvas-content-store'
+import { TaskPanelSnapshot } from './TaskPanelSnapshot'
+import { usePanelSnapshotCapture } from './canvas-snapshot-capture'
+import { getCanvasSnapshotsEnabled, subscribeCanvasSnapshotsEnabled } from './canvas-snapshot-settings'
 import {
   getCanvasTaskStatusStyle,
   shouldPulseCanvasTaskStatusTransition,
@@ -462,6 +465,21 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
     if (!managed) return
     return canvasContentStore.subscribeMode(panel.id, (m) => writeContentState(contentElRef.current, m))
   }, [managed, panel.id])
+  // Snapshots (Labs, experimental): show a cached image instead of the live
+  // view while it is not shown, and capture the live view once it settles.
+  const snapshotsEnabled = useSyncExternalStore(subscribeCanvasSnapshotsEnabled, getCanvasSnapshotsEnabled)
+  const snapshotTaskId = managed && panel.type === 'task' ? panel.refId : undefined
+  const snapshotUpdatedAt = useTaskStore(useCallback((s) =>
+    snapshotTaskId ? s.tasks.find((t) => t.id === snapshotTaskId)?.updated_at ?? null : null, [snapshotTaskId]))
+  usePanelSnapshotCapture({
+    enabled: snapshotsEnabled && !!snapshotTaskId,
+    panelId: panel.id,
+    taskId: snapshotTaskId,
+    updatedAt: snapshotUpdatedAt,
+    panelWidth: panel.width,
+    panelHeight: panel.height,
+    contentRef: contentElRef,
+  })
   const setContentEl = useCallback((el: HTMLDivElement | null) => {
     contentElRef.current = el
     if (el && managed) writeContentState(el, canvasContentStore.getMode(panel.id) ?? 'cold')
@@ -727,6 +745,9 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
         >
           {!suspendHeavyContent && panelContent}
           {panel.type === 'task' && panel.refId && <TaskPanelPreview taskId={panel.refId} />}
+          {snapshotsEnabled && snapshotTaskId && (
+            <TaskPanelSnapshot taskId={snapshotTaskId} panelId={panel.id} panelWidth={panel.width} panelHeight={panel.height} />
+          )}
         </div>
       )}
 

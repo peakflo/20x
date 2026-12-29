@@ -9,6 +9,7 @@ import { TaskStatus } from '@/types'
 import type { WorkfloTask } from '@/types'
 import { autoTypeIntoComposer } from '@/lib/keyboard-shortcuts'
 import { REVIEW_SEEN_DWELL_MS } from '@shared/review-seen'
+import { clearSnapshotStore } from './canvas-snapshot-store'
 
 // Mock only the clipboard paste (no real clipboard in happy-dom) — the
 // DrawingLayer component itself stays real.
@@ -66,9 +67,9 @@ const makeTask = (overrides: Partial<WorkfloTask> = {}): WorkfloTask => ({
 
 // Mock the child components that depend on external stores
 vi.mock('@/stores/task-store', () => ({
-  useTaskStore: vi.fn((selector) => {
+  useTaskStore: Object.assign(vi.fn((selector) => {
     return selector ? selector(taskStoreState) : taskStoreState
-  }),
+  }), { getState: () => taskStoreState }),
 }))
 
 vi.mock('@/stores/agent-store', () => ({
@@ -186,6 +187,74 @@ describe('InfiniteCanvas', () => {
     } finally {
       globalThis.ResizeObserver = originalResizeObserver
     }
+  })
+
+  describe('panel snapshots (Labs)', () => {
+    const originalResizeObserver = globalThis.ResizeObserver
+    const snapshotFor = (taskId: string, panelWidth: number, panelHeight: number) => ({
+      taskId, version: 'u1#0', url: `canvas-snapshot://img/${taskId}.webp`, width: 400, height: 300, captureZoom: 1,
+      panelWidth, panelHeight, file: `${taskId}.webp`, bytes: 1, capturedAt: 1,
+    })
+    beforeEach(() => {
+      globalThis.ResizeObserver = class {
+        private callback: ResizeObserverCallback
+        constructor(callback: ResizeObserverCallback) { this.callback = callback }
+        observe() { this.callback([{ contentRect: { width: 800, height: 600 } } as ResizeObserverEntry], this as ResizeObserver) }
+        unobserve() {}
+        disconnect() {}
+      }
+      clearSnapshotStore()
+      taskStoreState.markReviewSeen.mockClear()
+      taskStoreState.tasks = [
+        makeTask({ id: 'task-centre', title: 'Centre', updated_at: 'u1' } as Partial<WorkfloTask>),
+        makeTask({ id: 'task-edge', title: 'Edge', status: TaskStatus.ReadyForReview, updated_at: 'u1', review_entered_at: '2026-12-01T00:00:00.000Z', review_seen_at: null } as Partial<WorkfloTask>),
+      ]
+      ;(window.electronAPI as unknown as Record<string, unknown>).canvasSnapshot = {
+        list: vi.fn(async (entries: Array<{ taskId: string; updatedAt?: string | null }>) => Object.fromEntries(entries.map((e) => [
+          e.taskId,
+          { version: `${e.updatedAt}#0`, snapshot: e.taskId === 'task-edge' ? snapshotFor('task-edge', 200, 150) : null },
+        ]))),
+        capture: vi.fn(async () => null),
+        put: vi.fn(async () => null),
+        clear: vi.fn(async () => {}),
+      }
+    })
+    afterEach(() => {
+      globalThis.ResizeObserver = originalResizeObserver
+      delete (window.electronAPI as unknown as Record<string, unknown>).canvasSnapshot
+      clearSnapshotStore()
+    })
+
+    const contentOf = (container: HTMLElement, title: string) => {
+      const panel = [...container.querySelectorAll('[data-canvas-panel="true"]')].find((p) => p.textContent?.includes(title)) as HTMLElement
+      return panel.querySelector('[data-canvas-content-mounted]') as HTMLElement
+    }
+
+    it('shows the snapshot for an on-screen panel away from the centre, keeps the centre live, and goes live on selection', async () => {
+      useCanvasStore.getState().addPanel({ type: 'task', title: 'Centre', refId: 'task-centre', x: 250, y: 200, width: 300, height: 200 })
+      const edgeId = useCanvasStore.getState().addPanel({ type: 'task', title: 'Edge', refId: 'task-edge', x: 10, y: 10, width: 200, height: 150 })
+      const { container } = render(<InfiniteCanvas />)
+
+      await waitFor(() => expect(contentOf(container, 'Edge').querySelector('[data-canvas-snapshot] img')?.getAttribute('src')).toBe('canvas-snapshot://img/task-edge.webp'))
+      expect(contentOf(container, 'Edge').dataset.canvasContentState).not.toBe('live')
+      expect(contentOf(container, 'Edge').querySelector('[data-canvas-full-view]')).toBeNull()
+      await waitFor(() => expect(contentOf(container, 'Centre').dataset.canvasContentState).toBe('live'))
+
+      // Visible (as an image) but not selected: never marked seen.
+      await act(async () => { await new Promise((r) => setTimeout(r, REVIEW_SEEN_DWELL_MS + 100)) })
+      expect(taskStoreState.markReviewSeen).not.toHaveBeenCalled()
+
+      act(() => useCanvasStore.getState().setSelectedPanelId(edgeId))
+      await waitFor(() => expect(contentOf(container, 'Edge').dataset.canvasContentState).toBe('live'))
+      expect(contentOf(container, 'Edge').querySelector('[data-canvas-full-view]')).toBeTruthy()
+    })
+
+    it('without a snapshot the on-screen panel runs live (so it can be captured)', async () => {
+      useCanvasStore.getState().addPanel({ type: 'task', title: 'Centre', refId: 'task-centre', x: 10, y: 10, width: 200, height: 150 })
+      const { container } = render(<InfiniteCanvas />)
+      await waitFor(() => expect(contentOf(container, 'Centre').dataset.canvasContentState).toBe('live'))
+      expect(contentOf(container, 'Centre').querySelector('[data-canvas-snapshot]')).toBeNull()
+    })
   })
 
   describe('mark seen on selection', () => {

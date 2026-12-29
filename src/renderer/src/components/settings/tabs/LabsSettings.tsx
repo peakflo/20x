@@ -4,6 +4,8 @@ import { Switch } from '@/components/ui/Switch'
 import { Label } from '@/components/ui/Label'
 import { settingsApi } from '@/lib/ipc-client'
 import { SUGGEST_NEXT_PROMPT_SETTING, isSuggestNextPromptEnabled } from '@shared/prompt-suggestion'
+import { CANVAS_SNAPSHOTS_SETTING, isCanvasSnapshotsEnabled, setCanvasSnapshotsEnabled } from '@/components/canvas/canvas-snapshot-settings'
+import { clearSnapshotStore } from '@/components/canvas/canvas-snapshot-store'
 
 function SuggestNextPromptSetting() {
   const [enabled, setEnabled] = useState(false)
@@ -48,11 +50,65 @@ function SuggestNextPromptSetting() {
   )
 }
 
+function CanvasSnapshotsSetting() {
+  const [enabled, setEnabled] = useState(true)
+  const [loaded, setLoaded] = useState(false)
+  const [cleared, setCleared] = useState(false)
+
+  useEffect(() => {
+    settingsApi.get(CANVAS_SNAPSHOTS_SETTING)
+      .then((value) => setEnabled(isCanvasSnapshotsEnabled(value)))
+      .catch(() => undefined)
+      .finally(() => setLoaded(true))
+  }, [])
+
+  const handleChange = (checked: boolean): void => {
+    setEnabled(checked)
+    setCanvasSnapshotsEnabled(checked)
+    void settingsApi.set(CANVAS_SNAPSHOTS_SETTING, checked ? 'true' : 'false')
+  }
+
+  const handleClear = (): void => {
+    const api = (window as { electronAPI?: { canvasSnapshot?: { clear?: () => Promise<void> } } }).electronAPI?.canvasSnapshot
+    void Promise.resolve(api?.clear?.()).finally(() => {
+      clearSnapshotStore()
+      setCleared(true)
+    })
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card px-4 py-3">
+      <div className="space-y-0.5">
+        <Label htmlFor="canvas-panel-snapshots">Canvas panel snapshots</Label>
+        <p className="text-xs text-muted-foreground">
+          Experimental. Task panels on the canvas show a cached image instead of redrawing their live view; only the
+          selected panel and the panels at rest near the screen centre run live. Images are captured when a panel is
+          fully on screen and settled, and kept on disk (up to 200 MB).
+        </p>
+        <button
+          type="button"
+          onClick={handleClear}
+          className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+        >
+          {cleared ? 'Snapshot cache cleared' : 'Clear snapshot cache'}
+        </button>
+      </div>
+      <Switch
+        id="canvas-panel-snapshots"
+        checked={enabled}
+        onCheckedChange={handleChange}
+        disabled={!loaded}
+      />
+    </div>
+  )
+}
+
 export function LabsSettings() {
   return (
     <div className="space-y-8">
-      <SettingsSection title="Labs" description="Experimental features. They are off by default and may change.">
+      <SettingsSection title="Labs" description="Experimental features. They may change. Most are off by default.">
         <SuggestNextPromptSetting />
+        <CanvasSnapshotsSetting />
       </SettingsSection>
     </div>
   )

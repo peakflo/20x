@@ -215,6 +215,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getTranscriptPreview: (taskIds: string[], limit?: number): Promise<Record<string, Array<{ role: string; content: string }>>> =>
       ipcRenderer.invoke('agentSession:getTranscriptPreview', taskIds, limit)
   },
+  canvasSnapshot: {
+    capture: (rect: { x: number; y: number; width: number; height: number }, out?: { width: number; height: number } | null): Promise<unknown> =>
+      ipcRenderer.invoke('canvasSnapshot:capture', rect, out ?? null),
+    put: (info: Record<string, unknown>, webp: Uint8Array): Promise<unknown> => ipcRenderer.invoke('canvasSnapshot:put', info, webp),
+    list: (entries: Array<{ taskId: string; updatedAt?: string | null }>): Promise<unknown> => ipcRenderer.invoke('canvasSnapshot:list', entries),
+    clear: (): Promise<void> => ipcRenderer.invoke('canvasSnapshot:clear')
+  },
   agentConfig: {
     getProviders: (serverUrl?: string, backendType?: string): Promise<{ providers: { id: string; name: string; models: unknown }[]; default: Record<string, string> } | null> =>
       ipcRenderer.invoke('agentConfig:getProviders', serverUrl, backendType),

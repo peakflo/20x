@@ -428,6 +428,19 @@ body, .theme-transition {
    attribute needs no React render. */
 [data-canvas-content-state="warm"] > [data-canvas-full-view] { content-visibility: hidden; }
 [data-canvas-content-state="live"] > [data-canvas-full-view] ~ [data-canvas-preview] { display: none; }
+
+/* Canvas panel snapshots (Labs, experimental): the cached image covers the
+   panel until its live view is shown, then fades out. Hidden until decoded so
+   the text preview shows meanwhile; the preview is skipped once it has. */
+[data-canvas-snapshot] { opacity: 0; pointer-events: none; }
+[data-canvas-snapshot][data-canvas-snapshot-loaded] { opacity: 1; pointer-events: auto; cursor: default; }
+[data-canvas-snapshot-stale="true"] img { filter: saturate(0.6) brightness(0.85); }
+[data-canvas-content-state="live"] > [data-canvas-full-view] ~ [data-canvas-snapshot] {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease-out 120ms;
+}
+[data-canvas-content-state]:has(> [data-canvas-snapshot][data-canvas-snapshot-loaded]) > [data-canvas-preview] { display: none; }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass-send:disabled { background: var(--glass-solid); }
   .glass-task-detail-bar, .glass-panel, .glass-popover, .glass-control, .glass-action, .glass-filter-block, .glass-attachment-chip, .glass-todo-summary, .glass-surface { background-color: var(--glass-solid); box-shadow: none; }

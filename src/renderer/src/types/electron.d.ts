@@ -344,6 +344,13 @@ interface ElectronAPI {
     /** Last `limit` text lines per task, newest first (canvas previews). */
     getTranscriptPreview: (taskIds: string[], limit?: number) => Promise<Record<string, Array<{ role: string; content: string }>>>
   }
+  /** Canvas panel snapshots (Labs). See src/main/canvas-snapshot-ipc.ts. */
+  canvasSnapshot: {
+    capture: (rect: { x: number; y: number; width: number; height: number }, out?: { width: number; height: number } | null) => Promise<CanvasSnapshotCapture | null>
+    put: (info: CanvasSnapshotPutInfo, webp: Uint8Array) => Promise<CanvasSnapshotRecord | null>
+    list: (entries: Array<{ taskId: string; updatedAt?: string | null }>) => Promise<Record<string, { version: string; snapshot: CanvasSnapshotRecord | null }>>
+    clear: () => Promise<void>
+  }
   agentConfig: {
     getProviders: (serverUrl?: string, backendType?: string) => Promise<{ providers: { id: string; name: string; models: unknown }[]; default: Record<string, string> } | null>
     testConnection: (serverUrl?: string, backendType?: string) => Promise<
@@ -725,4 +732,36 @@ declare global {
   interface Window {
     electronAPI: ElectronAPI
   }
+}
+
+export interface CanvasSnapshotCapture {
+  width: number
+  height: number
+  pixelFormat: 'bgra'
+  bitmap: Uint8Array
+  captureMs: number
+}
+
+export interface CanvasSnapshotPutInfo {
+  taskId: string
+  updatedAt: string | null
+  width: number
+  height: number
+  captureZoom: number
+  panelWidth: number
+  panelHeight: number
+}
+
+export interface CanvasSnapshotRecord {
+  taskId: string
+  version: string
+  width: number
+  height: number
+  captureZoom: number
+  panelWidth: number
+  panelHeight: number
+  file: string
+  bytes: number
+  capturedAt: number
+  url: string
 }

@@ -1,0 +1,137 @@
+{
+ "where": "Electron 44.0.0 (Chrome 152.0.7977.54), macOS, display scale 2, 1440x900 window; bench harness page with the REAL snapshot IPC (src/main/canvas-snapshot-ipc.ts bundled: capturePage, disk cache in a temp userData, canvas-snapshot:// protocol); tasks/transcripts stubbed. Window focus check bypassed in this harness only (shared desktop).",
+ "capture": {
+  "n": 12,
+  "capturePage_resize_toBitmap_ms": {
+   "median": 44.8,
+   "min": 41.9,
+   "max": 53.5
+  },
+  "webp_encode_in_worker_ms": {
+   "median": 115.4,
+   "min": 111.1,
+   "max": 143.1
+  },
+  "total_ms": {
+   "median": 170.3
+  },
+  "webp_bytes": {
+   "median": 65429
+  },
+  "size_px": [
+   1868,
+   1374
+  ]
+ },
+ "firstOpenWarmDiskCache48": {
+  "note": "runs with no frames (window not painting) and the first cold-start run dropped",
+  "r2": [
+   {
+    "firstPaintMs": 39.6,
+    "fullContentMs": [
+     122.9,
+     122.9
+    ],
+    "liveViewMs": [
+     122.9,
+     122.9
+    ],
+    "liveViews": 4,
+    "snapshotsShown": 0
+   },
+   {
+    "firstPaintMs": 38.8,
+    "fullContentMs": [
+     123,
+     123
+    ],
+    "liveViewMs": [
+     123,
+     123
+    ],
+    "liveViews": 4,
+    "snapshotsShown": 0
+   },
+   {
+    "firstPaintMs": 36.1,
+    "fullContentMs": [
+     112.1,
+     112.1
+    ],
+    "liveViewMs": [
+     112.1,
+     112.1
+    ],
+    "liveViews": 4,
+    "snapshotsShown": 0
+   }
+  ],
+  "snap": [
+   {
+    "firstPaintMs": 85,
+    "fullContentMs": [
+     101.7,
+     126.6
+    ],
+    "liveViewMs": [
+     126.6,
+     184.6
+    ],
+    "liveViews": 2,
+    "snapshotsShown": 12
+   },
+   {
+    "firstPaintMs": 182,
+    "fullContentMs": [
+     182,
+     248.6
+    ],
+    "liveViewMs": [
+     248.6,
+     282
+    ],
+    "liveViews": 2,
+    "snapshotsShown": 12
+   },
+   {
+    "firstPaintMs": 35.3,
+    "fullContentMs": [
+     69,
+     102.9
+    ],
+    "liveViewMs": [
+     102.9,
+     127.9
+    ],
+    "liveViews": 2,
+    "snapshotsShown": 12
+   },
+   {
+    "firstPaintMs": 53.8,
+    "fullContentMs": [
+     120.5,
+     161.8
+    ],
+    "liveViewMs": [
+     120.5,
+     161.8
+    ],
+    "liveViews": 2,
+    "snapshotsShown": 12
+   },
+   {
+    "firstPaintMs": 41.3,
+    "fullContentMs": [
+     73.9,
+     116.4
+    ],
+    "liveViewMs": [
+     116.4,
+     116.4
+    ],
+    "liveViews": 2,
+    "snapshotsShown": 12
+   }
+  ]
+ }
+}

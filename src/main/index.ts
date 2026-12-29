@@ -52,6 +52,8 @@ import { installProcessStreamErrorHandlers } from './process-stream-errors'
 import { startMacosSwapWatchdog } from './macos-swap-watchdog'
 import { getWindowsPathEntries, prependMissingWindowsPaths } from './windows-runtime-paths'
 import { initAnalytics, shutdownAnalytics } from './analytics-service'
+import { CanvasSnapshotDiskCache } from './canvas-snapshot-cache'
+import { registerCanvasSnapshotIpc, CANVAS_SNAPSHOT_SCHEME } from './canvas-snapshot-ipc'
 import {
   recordFocusGained,
   recordFocusLost,
@@ -893,7 +895,9 @@ protocol.registerSchemesAsPrivileged([
       supportFetchAPI: true,
       bypassCSP: true
     }
-  }
+  },
+  // Canvas panel snapshots (Labs): <img src="canvas-snapshot://img/<file>">.
+  { scheme: CANVAS_SNAPSHOT_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } }
 ])
 
 // Initialize crash logger as early as possible
@@ -1213,6 +1217,7 @@ app.whenReady().then(async () => {
     console.log('[EnterpriseAuth] auth_session_restore_result {"status":"skipped","reason":"enterprise_auth_not_initialized"}')
   }
 
+  registerCanvasSnapshotIpc(new CanvasSnapshotDiskCache(join(app.getPath('userData'), 'canvas-snapshots')), db)
   registerIpcHandlers(db, agentManager, githubManager, worktreeManager, syncManager, pluginRegistry, mcpToolCaller, oauthManager, recurrenceScheduler, enterpriseAuth ?? undefined, claudePluginManager, heartbeatScheduler, enterpriseHeartbeatInstance ?? undefined, enterpriseStateSyncInstance ?? undefined, gitlabManager ?? undefined, workspaceCleanupScheduler ?? undefined, voiceSessionManager ?? undefined, taskAutomationScheduler ?? undefined)
   registerDataTransferHandlers(db)
 

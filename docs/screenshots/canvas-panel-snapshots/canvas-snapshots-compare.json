@@ -1,0 +1,1942 @@
+{
+ "columns": {
+  "r2": "round 2 (#748 head 9a301eea build)",
+  "snapwarm": "snapshots, warm cache (every task has a snapshot at start)",
+  "snapcold": "snapshots, cold cache (captures during the run)"
+ },
+ "env": {
+  "where": "Chromium (Playwright, headless) on a shared Apple M1 Pro; production Vite build of the real canvas; electronAPI stubbed. Snapshot IPC is a browser stand-in: capture waits 45 ms (Electron capturePage+resize+toBitmap median, measured) and returns real panel pixels; WebP encoding runs for real in the worker; images are blob URLs (Electron: files via canvas-snapshot://).",
+  "runs": 3,
+  "method": "rotated order per run, fresh browser per scene x scenario"
+ },
+ "scenarios": [
+  {
+   "name": "First open of the canvas",
+   "panels": 48,
+   "metrics": [
+    {
+     "name": "Content first paint (preview, image or live view)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 39.9,
+      "p95": 67.6,
+      "n": 6
+     },
+     "snapwarm": {
+      "median": 42.3,
+      "p95": 51.6,
+      "n": 6
+     },
+     "snapcold": {
+      "median": 32.5,
+      "p95": 43.9,
+      "n": 6
+     }
+    },
+    {
+     "name": "Full content shown (live view or up-to-date snapshot)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 89.9,
+      "p95": 134.2,
+      "n": 6
+     },
+     "snapwarm": {
+      "median": 133.9,
+      "p95": 189.7,
+      "n": 6
+     },
+     "snapcold": {
+      "median": 114.9,
+      "p95": 131.2,
+      "n": 6
+     }
+    },
+    {
+     "name": "Live task view drawn",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 89.9,
+      "p95": 134.2,
+      "n": 6
+     },
+     "snapwarm": {
+      "median": 133.9,
+      "p95": 189.7,
+      "n": 6
+     },
+     "snapcold": {
+      "median": 114.9,
+      "p95": 131.2,
+      "n": 6
+     }
+    },
+    {
+     "name": "React commits in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 34.0,
+      "p95": 43.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 31.0,
+      "p95": 34.6,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 32.0,
+      "p95": 32.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time (over 50 ms tasks)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 91.5,
+      "p95": 93.4,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 48.0,
+      "p95": 79.2,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 53.8,
+      "p95": 59.1,
+      "n": 3
+     }
+    },
+    {
+     "name": "Live task views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 4.0,
+      "p95": 4.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshot images shown at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 48.0,
+      "p95": 48.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshots captured in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Fast pan across the whole canvas",
+   "panels": 48,
+   "metrics": [
+    {
+     "name": "Content first paint (preview, image or live view)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 66
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 66
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 66
+     }
+    },
+    {
+     "name": "Full content shown (live view or up-to-date snapshot)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.6,
+      "p95": 16.8,
+      "n": 66
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 48
+     },
+     "snapcold": {
+      "median": 500.0,
+      "p95": 550.0,
+      "n": 6
+     }
+    },
+    {
+     "name": "Live task view drawn",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.6,
+      "p95": 16.8,
+      "n": 66
+     },
+     "snapwarm": {
+      "median": 433.3,
+      "p95": 433.3,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 500.0,
+      "p95": 550.0,
+      "n": 6
+     }
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "lowerIsBetter": false,
+     "r2": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "Worst frame during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 186.0,
+      "p95": 187.3,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 373.0,
+      "p95": 375.7,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.0,
+      "p95": 16.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 24.0,
+      "p95": 24.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time (over 50 ms tasks)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 51.0,
+      "p95": 53.1,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 39.0,
+      "p95": 58.6,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 89.8,
+      "p95": 95.2,
+      "n": 3
+     }
+    },
+    {
+     "name": "Live task views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshot images shown at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 48.0,
+      "p95": 48.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshots captured in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Zoom out to fit all, then back in",
+   "panels": 48,
+   "metrics": [
+    {
+     "name": "Content first paint (preview, image or live view)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     }
+    },
+    {
+     "name": "Full content shown (live view or up-to-date snapshot)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 12
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 2047.4,
+      "n": 48
+     },
+     "snapcold": {
+      "median": 3149.8,
+      "p95": 3149.9,
+      "n": 6
+     }
+    },
+    {
+     "name": "Live task view drawn",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 12
+     },
+     "snapwarm": {
+      "median": 3149.9,
+      "p95": 3164.8,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 3149.8,
+      "p95": 3149.9,
+      "n": 6
+     }
+    },
+    {
+     "name": "Full content after zooming back in past 45%",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 18
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 583.3,
+      "n": 18
+     },
+     "snapcold": {
+      "median": 300.0,
+      "p95": 583.3,
+      "n": 12
+     }
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "lowerIsBetter": false,
+     "r2": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "Worst frame during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.8,
+      "p95": 31.7,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 54.7,
+      "p95": 55.2,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.3,
+      "p95": 0.3,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.3,
+      "p95": 0.3,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 165.0,
+      "p95": 166.8,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 17.0,
+      "p95": 17.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 25.0,
+      "p95": 25.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time (over 50 ms tasks)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 34.9,
+      "p95": 42.5,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 43.2,
+      "p95": 49.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 60.5,
+      "p95": 63.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Live task views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 3.0,
+      "p95": 3.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 4.0,
+      "p95": 4.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshot images shown at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 48.0,
+      "p95": 48.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshots captured in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Jump to a far panel",
+   "panels": 48,
+   "metrics": [
+    {
+     "name": "Content first paint (preview, image or live view)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     }
+    },
+    {
+     "name": "Full content shown (live view or up-to-date snapshot)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 6
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "snapcold": {
+      "median": 16.7,
+      "p95": 33.4,
+      "n": 6
+     }
+    },
+    {
+     "name": "Live task view drawn",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 6
+     },
+     "snapwarm": {
+      "median": 16.6,
+      "p95": 31.6,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 16.7,
+      "p95": 33.4,
+      "n": 6
+     }
+    },
+    {
+     "name": "React commits in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 50.0,
+      "p95": 50.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.0,
+      "p95": 16.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 24.0,
+      "p95": 24.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time (over 50 ms tasks)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 66.8,
+      "p95": 77.2,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 54.1,
+      "p95": 96.1,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 73.5,
+      "p95": 109.2,
+      "n": 3
+     }
+    },
+    {
+     "name": "Live task views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshot images shown at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 48.0,
+      "p95": 48.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshots captured in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "First open of the canvas (120 panels, long transcripts)",
+   "panels": 120,
+   "metrics": [
+    {
+     "name": "Content first paint (preview, image or live view)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 84.6,
+      "p95": 102.2,
+      "n": 6
+     },
+     "snapwarm": {
+      "median": 66.6,
+      "p95": 84.0,
+      "n": 6
+     },
+     "snapcold": {
+      "median": 74.8,
+      "p95": 76.9,
+      "n": 6
+     }
+    },
+    {
+     "name": "Full content shown (live view or up-to-date snapshot)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 134.7,
+      "p95": 185.7,
+      "n": 6
+     },
+     "snapwarm": {
+      "median": 225.3,
+      "p95": 282.1,
+      "n": 6
+     },
+     "snapcold": {
+      "median": 146.4,
+      "p95": 180.7,
+      "n": 6
+     }
+    },
+    {
+     "name": "Live task view drawn",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 134.7,
+      "p95": 185.7,
+      "n": 6
+     },
+     "snapwarm": {
+      "median": 225.3,
+      "p95": 282.1,
+      "n": 6
+     },
+     "snapcold": {
+      "median": 146.4,
+      "p95": 180.7,
+      "n": 6
+     }
+    },
+    {
+     "name": "React commits in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 38.0,
+      "p95": 41.6,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 34.0,
+      "p95": 34.9,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 35.0,
+      "p95": 35.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time (over 50 ms tasks)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 111.9,
+      "p95": 136.3,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 108.8,
+      "p95": 154.2,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 94.8,
+      "p95": 167.2,
+      "n": 3
+     }
+    },
+    {
+     "name": "Live task views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 4.0,
+      "p95": 4.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshot images shown at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 120.0,
+      "p95": 120.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshots captured in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Fast pan across the whole canvas (120 panels, long transcripts)",
+   "panels": 120,
+   "metrics": [
+    {
+     "name": "Content first paint (preview, image or live view)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 114
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 114
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 114
+     }
+    },
+    {
+     "name": "Full content shown (live view or up-to-date snapshot)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 66.6,
+      "n": 114
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 87
+     },
+     "snapcold": {
+      "median": 350.0,
+      "p95": 366.7,
+      "n": 6
+     }
+    },
+    {
+     "name": "Live task view drawn",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 66.6,
+      "n": 114
+     },
+     "snapwarm": {
+      "median": 316.6,
+      "p95": 331.6,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 350.0,
+      "p95": 366.7,
+      "n": 6
+     }
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "lowerIsBetter": false,
+     "r2": {
+      "median": 58.1,
+      "p95": 58.5,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "Worst frame during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 33.4,
+      "p95": 33.4,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 291.7,
+      "p95": 293.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 609.0,
+      "p95": 614.4,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.0,
+      "p95": 16.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 24.0,
+      "p95": 24.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time (over 50 ms tasks)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 57.1,
+      "p95": 83.6,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 47.6,
+      "p95": 91.5,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 101.8,
+      "p95": 109.5,
+      "n": 3
+     }
+    },
+    {
+     "name": "Live task views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshot images shown at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 120.0,
+      "p95": 120.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshots captured in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Zoom out to fit all, then back in (120 panels, long transcripts)",
+   "panels": 120,
+   "metrics": [
+    {
+     "name": "Content first paint (preview, image or live view)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     }
+    },
+    {
+     "name": "Full content shown (live view or up-to-date snapshot)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 33.3,
+      "n": 15
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 2047.4,
+      "n": 48
+     },
+     "snapcold": {
+      "median": 3149.9,
+      "p95": 3149.9,
+      "n": 6
+     }
+    },
+    {
+     "name": "Live task view drawn",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 33.3,
+      "n": 15
+     },
+     "snapwarm": {
+      "median": 3149.9,
+      "p95": 3149.9,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 3149.9,
+      "p95": 3149.9,
+      "n": 6
+     }
+    },
+    {
+     "name": "Full content after zooming back in past 45%",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 18
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 583.3,
+      "n": 18
+     },
+     "snapcold": {
+      "median": 300.0,
+      "p95": 583.4,
+      "n": 12
+     }
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "lowerIsBetter": false,
+     "r2": {
+      "median": 59.7,
+      "p95": 60.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "Worst frame during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 33.3,
+      "p95": 33.4,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 58.0,
+      "p95": 58.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.3,
+      "p95": 0.3,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.3,
+      "p95": 0.3,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 175.0,
+      "p95": 176.8,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 17.0,
+      "p95": 17.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 25.0,
+      "p95": 25.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time (over 50 ms tasks)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 34.4,
+      "p95": 54.9,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 34.4,
+      "p95": 50.2,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 47.2,
+      "p95": 55.5,
+      "n": 3
+     }
+    },
+    {
+     "name": "Live task views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 3.0,
+      "p95": 3.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 4.0,
+      "p95": 4.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshot images shown at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 120.0,
+      "p95": 120.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshots captured in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Jump to a far panel (120 panels, long transcripts)",
+   "panels": 120,
+   "metrics": [
+    {
+     "name": "Content first paint (preview, image or live view)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 12
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 12
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 12
+     }
+    },
+    {
+     "name": "Full content shown (live view or up-to-date snapshot)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 41.6,
+      "p95": 83.4,
+      "n": 12
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 12
+     },
+     "snapcold": {
+      "median": 33.4,
+      "p95": 66.7,
+      "n": 12
+     }
+    },
+    {
+     "name": "Live task view drawn",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 41.6,
+      "p95": 83.4,
+      "n": 12
+     },
+     "snapwarm": {
+      "median": 16.7,
+      "p95": 31.6,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 33.4,
+      "p95": 66.7,
+      "n": 12
+     }
+    },
+    {
+     "name": "React commits in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 50.0,
+      "p95": 50.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 16.0,
+      "p95": 16.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 45.0,
+      "p95": 45.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time (over 50 ms tasks)",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 67.2,
+      "p95": 80.4,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 54.0,
+      "p95": 108.7,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 95.6,
+      "p95": 136.3,
+      "n": 3
+     }
+    },
+    {
+     "name": "Live task views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 4.0,
+      "p95": 4.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshot images shown at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 120.0,
+      "p95": 120.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Snapshots captured in the scenario",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "r2": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapwarm": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "snapcold": {
+      "median": 1.0,
+      "p95": 1.0,
+      "n": 3
+     }
+    }
+   ]
+  }
+ ]
+}
