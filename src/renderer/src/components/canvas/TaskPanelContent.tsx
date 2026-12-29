@@ -180,6 +180,7 @@ export function TaskPanelContent({ panelId, taskId, panelLayout = 'both' }: Task
         onOpenSubtaskInWindow={handleOpenSubtaskInWindow}
         onOpenArtifactInWindow={handleOpenArtifactInWindow}
         panelLayout={panelLayout}
+        markSeenWhenOpen={false}
       />
     </div>
   )
