@@ -43,6 +43,14 @@ import {
  */
 const FROZEN_CONTENT_STYLE: CSSProperties = { visibility: 'hidden', contain: 'layout paint' }
 
+/**
+ * A task/transcript view kept mounted but not shown ("warm"). Unlike
+ * `visibility: hidden`, `content-visibility: hidden` skips style and layout of
+ * the whole subtree, so hiding/showing a large transcript costs almost
+ * nothing, and DOM, React state and scroll position are kept.
+ */
+const WARM_CONTENT_STYLE: CSSProperties = { contentVisibility: 'hidden' }
+
 interface CanvasPanelProps {
   panel: CanvasPanelData
   commitPendingViewport?: () => void
@@ -526,7 +534,30 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
   const mode: ContentMode | undefined = isHeavy ? (contentMode ?? (frozen ? 'cold' : 'live')) : undefined
   const suspendHeavyContent = mode === 'cold'
   // Hidden content keeps its DOM (and scroll position) but costs no paint.
-  const hideContent = mode ? mode !== 'live' : frozen
+  const hideContent = !mode && frozen
+  const memoContent = (
+    <MemoizedPanelContent
+      type={panel.type}
+      id={panel.id}
+      refId={panel.refId}
+      artifactTaskId={panel.artifactTaskId}
+      url={panel.url}
+      title={panel.title}
+      taskLayout={taskLayout}
+      browserSessionId={panel.browserSessionId}
+      streamPort={panel.streamPort}
+      paused={panel.type === 'browser' ? frozen : undefined}
+    />
+  )
+  const panelContent = mode ? (
+    <div
+      className="h-full"
+      data-canvas-full-view={mode === 'live' ? 'shown' : 'hidden'}
+      style={mode === 'live' ? undefined : WARM_CONTENT_STYLE}
+    >
+      {memoContent}
+    </div>
+  ) : memoContent
 
   return (
     <div
@@ -660,20 +691,7 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
           style={hideContent ? FROZEN_CONTENT_STYLE : undefined}
         >
           {panel.type === 'task' && panel.refId && mode !== 'live' && <TaskPanelPreview taskId={panel.refId} />}
-          {!suspendHeavyContent && (
-            <MemoizedPanelContent
-              type={panel.type}
-              id={panel.id}
-              refId={panel.refId}
-              artifactTaskId={panel.artifactTaskId}
-              url={panel.url}
-              title={panel.title}
-              taskLayout={taskLayout}
-              browserSessionId={panel.browserSessionId}
-              streamPort={panel.streamPort}
-              paused={panel.type === 'browser' ? frozen : undefined}
-            />
-          )}
+          {!suspendHeavyContent && panelContent}
         </div>
       )}
 

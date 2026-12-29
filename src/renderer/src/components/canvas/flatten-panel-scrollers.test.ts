@@ -35,6 +35,17 @@ describe('flattenPanelScrollers', () => {
     expect(a.style.overflow).toBe('auto')
   })
 
+  it('skips scrollers inside hidden (kept-alive) task views without reading their geometry', () => {
+    const hidden = document.createElement('div')
+    hidden.setAttribute('data-canvas-full-view', 'hidden')
+    const inner = scroller('overflow-y-auto', {})
+    Object.defineProperty(inner, 'scrollHeight', { get: () => { throw new Error('forced layout') } })
+    hidden.append(inner)
+    const root = setup(hidden)
+    expect(flattenPanelScrollers(root)).toHaveLength(0)
+    expect(inner.style.overflow).toBe('')
+  })
+
   it('ignores scrollers outside canvas panels and ones without overflow', () => {
     const outside = scroller('overflow-y-auto', { scrollHeight: 900, clientHeight: 300 })
     const fits = scroller('overflow-auto', { scrollHeight: 100, clientHeight: 300, scrollWidth: 10, clientWidth: 20 })

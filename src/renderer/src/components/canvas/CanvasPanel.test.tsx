@@ -113,7 +113,9 @@ describe('CanvasPanel review unseen indicator', () => {
       useTaskStore.setState({ tasks: [makeTask()] })
       const { container } = render(<CanvasPanel panel={panel} contentMode="warm" />)
       expect(content(container).dataset.canvasContentMounted).toBe('true')
-      expect(content(container).style.visibility).toBe('hidden')
+      const full = container.querySelector('[data-canvas-full-view]') as HTMLElement
+      expect(full.dataset.canvasFullView).toBe('hidden')
+      expect(full.style.contentVisibility).toBe('hidden')
       expect(container.querySelector('[data-canvas-preview="true"]')).toBeTruthy()
     })
 
@@ -121,7 +123,7 @@ describe('CanvasPanel review unseen indicator', () => {
       useTaskStore.setState({ tasks: [makeTask()] })
       const { container } = render(<CanvasPanel panel={panel} contentMode="live" />)
       expect(content(container).dataset.canvasContentMounted).toBe('true')
-      expect(content(container).style.visibility).toBe('')
+      expect((container.querySelector('[data-canvas-full-view]') as HTMLElement).dataset.canvasFullView).toBe('shown')
       expect(container.querySelector('[data-canvas-preview="true"]')).toBeNull()
     })
   })

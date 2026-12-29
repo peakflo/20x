@@ -100,13 +100,28 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   const recomputeRef = useRef(recompute)
   recomputeRef.current = recompute
 
-  // A programmatic jump (focus a panel, fit, minimap click…) or the end of a
-  // gesture commits a new store viewport. Plan for it during this render (the
-  // live viewport is only republished after the commit), so the target mounts
-  // in the same commit, before paint.
-  const [plannedViewport, setPlannedViewport] = useState(viewport)
-  if (plannedViewport !== viewport) {
-    setPlannedViewport(viewport)
+  // A committed viewport (a jump: focus a panel, fit, minimap click…, or the
+  // end of a gesture), the first container measurement, panel or selection
+  // changes: plan during this render, so the content mounts in the same
+  // commit, before paint. (The live viewport is only republished after the
+  // commit, so use the committed one.) Only the live-viewport path below
+  // renders new content as a transition.
+  const [plannedFor, setPlannedFor] = useState<{
+    viewport: Viewport
+    heavyPanels: CanvasPanelData[]
+    selectedHeavyId: string | null
+    containerWidth: number
+    containerHeight: number
+  } | null>(null)
+  if (
+    !plannedFor ||
+    plannedFor.viewport !== viewport ||
+    plannedFor.heavyPanels !== heavyPanels ||
+    plannedFor.selectedHeavyId !== selectedHeavyId ||
+    plannedFor.containerWidth !== containerWidth ||
+    plannedFor.containerHeight !== containerHeight
+  ) {
+    setPlannedFor({ viewport, heavyPanels, selectedHeavyId, containerWidth, containerHeight })
     const next = planFor(viewport)
     if (!sameModes(next.modes, planRef.current.modes)) setPlan(next)
     planRef.current = next
@@ -133,11 +148,6 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
       retryRef.current = null
     }
   }, [recompute])
-
-  // Panels, container size or selection changed.
-  useEffect(() => {
-    recompute()
-  }, [heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight, recompute])
 
   // Mount the next batch after the previous one committed (one batch per frame).
   useEffect(() => {

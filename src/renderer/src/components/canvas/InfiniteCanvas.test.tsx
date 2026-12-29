@@ -274,7 +274,7 @@ describe('InfiniteCanvas', () => {
       // Just past the right edge: mounted ahead of time, but hidden until it
       // scrolls into view (so it cannot be marked seen off screen).
       expect(content.dataset.canvasContentState).toBe('warm')
-      expect(content.style.visibility).toBe('hidden')
+      expect((content.querySelector('[data-canvas-full-view]') as HTMLElement).style.contentVisibility).toBe('hidden')
 
       // Far off screen: the full view stays mounted (kept alive) and hidden.
       await act(async () => useCanvasStore.getState().setViewport({ zoom: 2.5 }))
@@ -284,7 +284,7 @@ describe('InfiniteCanvas', () => {
       // Back on screen: shown at once, no remount.
       await act(async () => useCanvasStore.getState().setViewport({ x: -600, y: 0, zoom: 1 }))
       expect(content.dataset.canvasContentState).toBe('live')
-      expect(content.style.visibility).toBe('')
+      expect((content.querySelector('[data-canvas-full-view]') as HTMLElement).style.contentVisibility).toBe('')
     } finally {
       globalThis.ResizeObserver = originalResizeObserver
     }
