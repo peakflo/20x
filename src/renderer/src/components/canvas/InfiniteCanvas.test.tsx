@@ -8,6 +8,7 @@ import { DEFAULT_TOOL_OPTIONS } from './drawing/types'
 import { TaskStatus } from '@/types'
 import type { WorkfloTask } from '@/types'
 import { autoTypeIntoComposer } from '@/lib/keyboard-shortcuts'
+import { REVIEW_SEEN_DWELL_MS } from '@shared/review-seen'
 
 // Mock only the clipboard paste (no real clipboard in happy-dom) — the
 // DrawingLayer component itself stays real.
@@ -22,6 +23,7 @@ const taskStoreState = vi.hoisted(() => ({
   isLoading: false,
   error: null as string | null,
   ensureTask: async () => null,
+  markReviewSeen: vi.fn(async () => {}),
 }))
 
 const makeTask = (overrides: Partial<WorkfloTask> = {}): WorkfloTask => ({
@@ -184,6 +186,80 @@ describe('InfiniteCanvas', () => {
     } finally {
       globalThis.ResizeObserver = originalResizeObserver
     }
+  })
+
+  describe('mark seen on selection', () => {
+    const reviewTask = () => makeTask({
+      id: 'task-review', title: 'Review Task', status: TaskStatus.ReadyForReview,
+      review_entered_at: '2026-12-01T00:00:00.000Z', review_seen_at: null,
+    } as Partial<WorkfloTask>)
+    let panelId = ''
+    const originalResizeObserver = globalThis.ResizeObserver
+    beforeEach(() => {
+      // A laid-out 800x600 canvas, so the task panel's full view (with its
+      // TaskWorkspace) is mounted and on screen.
+      globalThis.ResizeObserver = class {
+        private callback: ResizeObserverCallback
+        constructor(callback: ResizeObserverCallback) { this.callback = callback }
+        observe() { this.callback([{ contentRect: { width: 800, height: 600 } } as ResizeObserverEntry], this as ResizeObserver) }
+        unobserve() {}
+        disconnect() {}
+      }
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      taskStoreState.markReviewSeen.mockClear()
+      taskStoreState.tasks = [reviewTask()]
+      panelId = useCanvasStore.getState().addPanel({
+        type: 'task', title: 'Review Task', refId: 'task-review', x: 0, y: 0, width: 400, height: 300,
+      })
+    })
+    afterEach(() => {
+      globalThis.ResizeObserver = originalResizeObserver
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    })
+
+    it('never marks a visible but unselected task panel seen', () => {
+      const { container } = render(<InfiniteCanvas />)
+      // The full task view is mounted and shown: only selection is missing.
+      expect(container.querySelector('[data-canvas-content-state="live"]')).toBeTruthy()
+      act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS * 5) })
+      expect(taskStoreState.markReviewSeen).not.toHaveBeenCalled()
+    })
+
+    it('marks the selected task seen after the dwell with the window focused', () => {
+      render(<InfiniteCanvas />)
+      act(() => useCanvasStore.getState().setSelectedPanelId(panelId))
+      act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS - 100) })
+      expect(taskStoreState.markReviewSeen).not.toHaveBeenCalled()
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(taskStoreState.markReviewSeen).toHaveBeenCalledWith('task-review')
+    })
+
+    it('does not mark it when the selection moves away before the dwell ends', () => {
+      render(<InfiniteCanvas />)
+      act(() => useCanvasStore.getState().setSelectedPanelId(panelId))
+      act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS / 2) })
+      act(() => useCanvasStore.getState().setSelectedPanelId(null))
+      act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS * 3) })
+      expect(taskStoreState.markReviewSeen).not.toHaveBeenCalled()
+    })
+
+    it('does not mark it while the window is not focused', () => {
+      vi.mocked(document.hasFocus).mockReturnValue(false)
+      render(<InfiniteCanvas />)
+      act(() => useCanvasStore.getState().setSelectedPanelId(panelId))
+      act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS * 3) })
+      expect(taskStoreState.markReviewSeen).not.toHaveBeenCalled()
+    })
+
+    it('counts a selected panel that is off screen (the canvas flies to it)', () => {
+      useCanvasStore.getState().updatePanel(panelId, { x: 50000, y: 40000 })
+      render(<InfiniteCanvas />)
+      act(() => useCanvasStore.getState().setSelectedPanelId(panelId))
+      act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS + 10) })
+      expect(taskStoreState.markReviewSeen).toHaveBeenCalledWith('task-review')
+    })
   })
 
   it('should render panels when they exist', () => {

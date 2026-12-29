@@ -10,6 +10,7 @@ import type { CanvasPanelData, Viewport } from '@/stores/canvas-store'
 import { getLiveViewport, setLiveViewport } from '@/stores/canvas-live-viewport'
 import { useUIStore } from '@/stores/ui-store'
 import { useTaskStore } from '@/stores/task-store'
+import { useMarkReviewSeen } from '@/hooks/use-mark-review-seen'
 import { useDrawingStore } from '@/stores/drawing-store'
 import type { DrawingTool } from './drawing/types'
 import { unionBox } from './drawing/figure-geometry'
@@ -360,6 +361,22 @@ export function InfiniteCanvas() {
   // reaching it, exactly like the always-mounted workspace in the tasks view.
   const selectedPanelId = useCanvasStore((s) => s.selectedPanelId)
 
+  // ── Mark seen on selection ────────────────────────────────
+  // On the canvas a task in review is marked seen only when its panel is the
+  // selected one (click, J/K, opened from the list or the unread overview)
+  // for REVIEW_SEEN_DWELL_MS with the window focused, never because it is
+  // merely visible. Moving the selection on (or clearing it) before the dwell
+  // ends cancels it. The check is against the canvas root, so a selected panel
+  // the canvas is still flying to counts, but a canvas hidden behind another
+  // view does not.
+  const canvasRootRef = useRef<HTMLDivElement>(null)
+  const selectedTaskId = useMemo(() => {
+    const panel = selectedPanelId ? panels.find((p) => p.id === selectedPanelId) : undefined
+    return panel?.type === 'task' ? panel.refId : undefined
+  }, [panels, selectedPanelId])
+  const selectedTask = useTaskStore((s) => (selectedTaskId ? s.tasks.find((t) => t.id === selectedTaskId) : undefined))
+  useMarkReviewSeen(selectedTask, canvasRootRef)
+
   // ── Consume pending task from "Open in Canvas" button ────
   const canvasPendingTaskId = useUIStore((s) => s.canvasPendingTaskId)
   const clearCanvasPendingTask = useUIStore((s) => s.clearCanvasPendingTask)
@@ -440,7 +457,7 @@ export function InfiniteCanvas() {
       ? (rect.height / 2 - vp.y) / vp.zoom - DEFAULT_PANEL_HEIGHT / 2
       : 0
     const offset = (currentPanels.length % 5) * 30
-    addPanel({
+    const panelId = addPanel({
       type: 'task',
       title: task.title,
       refId: task.id,
@@ -449,6 +466,8 @@ export function InfiniteCanvas() {
       width: DEFAULT_PANEL_WIDTH,
       height: DEFAULT_PANEL_HEIGHT,
     })
+    // Select it so the keyboard shortcuts act on the task just opened.
+    useCanvasStore.getState().setSelectedPanelId(panelId)
   }, [canvasPendingTaskId])
 
   // ── Consume a viewport command asked for from outside ─────
@@ -1050,7 +1069,7 @@ export function InfiniteCanvas() {
       : 'default'
 
   return (
-    <div data-canvas-root="true" className="overflow-hidden bg-[var(--canvas-bg)]" style={{ position: 'relative', width: '100%', height: '100%' }} onScroll={resetCanvasRootScroll}>
+    <div ref={canvasRootRef} data-canvas-root="true" className="overflow-hidden bg-[var(--canvas-bg)]" style={{ position: 'relative', width: '100%', height: '100%' }} onScroll={resetCanvasRootScroll}>
       {/* Canvas container */}
       <div
         ref={containerRef}
