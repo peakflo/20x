@@ -96,3 +96,14 @@ export function shouldPulseCanvasTaskStatusTransition(previous: TaskStatus | und
     (previous === TaskStatus.AgentWorking && next === TaskStatus.ModelError)
   )
 }
+
+/**
+ * Unseen-in-review accents (see @shared/review-seen). Unseen tasks use the
+ * task list's pink-400 dot colour; seen review tasks step back like seen list
+ * rows (SEEN_REVIEW_DIM_CLASS), so the two read differently even zoomed out.
+ */
+export const CANVAS_UNSEEN_REVIEW_TITLE_BG = 'bg-pink-500/30'
+export const CANVAS_SEEN_REVIEW_TITLE_TEXT = 'text-muted-foreground'
+export const CANVAS_UNSEEN_REVIEW_MINI_FILL = 'rgba(244,114,182,1)'
+export const CANVAS_UNSEEN_REVIEW_MINI_STROKE = 'rgba(252,231,243,0.95)'
+export const CANVAS_SEEN_REVIEW_MINI_OPACITY = 0.45

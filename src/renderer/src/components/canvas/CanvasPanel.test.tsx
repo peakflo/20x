@@ -5,6 +5,7 @@ import { useCanvasStore, type CanvasPanelData } from '@/stores/canvas-store'
 import { useTaskStore } from '@/stores/task-store'
 import { TaskStatus } from '@/types'
 import type { WorkfloTask } from '@/types'
+import { CANVAS_UNSEEN_REVIEW_TITLE_BG, CANVAS_SEEN_REVIEW_TITLE_TEXT } from './canvas-status-style'
 
 // The embedded TaskWorkspace is irrelevant to the title bar.
 vi.mock('./TaskPanelContent', () => ({ TaskPanelContent: () => null }))
@@ -61,6 +62,21 @@ describe('CanvasPanel review unseen indicator', () => {
     expect(unseenDot(container)).toBeNull()
     expect(titleEl(container)?.dataset.reviewSeen).toBe('seen')
     expect(titleEl(container)?.className).toContain('font-medium')
+  })
+
+  it('tints the unseen title bar and mutes the title once seen', () => {
+    useTaskStore.setState({ tasks: [makeTask()] })
+    const { container } = render(<CanvasPanel panel={panel} />)
+    const bar = () => container.querySelector('[data-canvas-title-bar="true"]') as HTMLElement
+    expect(bar().className).toContain(CANVAS_UNSEEN_REVIEW_TITLE_BG)
+    expect(titleEl(container)?.className).toContain('text-foreground')
+
+    act(() => {
+      useTaskStore.setState({ tasks: [makeTask({ review_seen_at: '2026-01-02T00:00:05.000Z' })] })
+    })
+    expect(bar().className).not.toContain(CANVAS_UNSEEN_REVIEW_TITLE_BG)
+    expect(bar().className).toContain('bg-pink-500/10')
+    expect(titleEl(container)?.className).toContain(CANVAS_SEEN_REVIEW_TITLE_TEXT)
   })
 
   it('shows the dot again when the task re-enters review after being seen', () => {
