@@ -605,6 +605,15 @@ export function AppLayout() {
     } else if (command.type === 'canvas') {
       if (activeTaskId) openActiveTaskOnCanvas()
       else setSidebarView('canvas')
+    } else if (command.type === 'unreadOverview') {
+      // Opens over the canvas; from another view it switches to the canvas first.
+      if (activeModal === 'settings') closeModal()
+      if (sidebarView !== 'canvas') {
+        setSidebarView('canvas')
+        useCanvasStore.getState().setUnreadOverviewOpen(true)
+      } else {
+        useCanvasStore.getState().toggleUnreadOverview()
+      }
     } else if (command.type === 'parent') {
       openParentTask()
     } else if (command.type === 'subtasks') {
