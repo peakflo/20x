@@ -1,0 +1,85 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { render, cleanup, act } from '@testing-library/react'
+import { CanvasPanel } from './CanvasPanel'
+import { useCanvasStore, type CanvasPanelData } from '@/stores/canvas-store'
+import { useTaskStore } from '@/stores/task-store'
+import { TaskStatus } from '@/types'
+import type { WorkfloTask } from '@/types'
+
+// The embedded TaskWorkspace is irrelevant to the title bar.
+vi.mock('./TaskPanelContent', () => ({ TaskPanelContent: () => null }))
+
+const ENTERED_AT = '2026-01-02T00:00:00.000Z'
+
+function makeTask(overrides: Partial<WorkfloTask> = {}): WorkfloTask {
+  return {
+    id: 'task-1',
+    title: 'Review me',
+    status: TaskStatus.ReadyForReview,
+    review_entered_at: ENTERED_AT,
+    review_seen_at: null,
+    ...overrides,
+  } as WorkfloTask
+}
+
+const panel: CanvasPanelData = {
+  id: 'panel-1',
+  type: 'task',
+  title: 'Review me',
+  refId: 'task-1',
+  x: 0,
+  y: 0,
+  width: 400,
+  height: 300,
+  zIndex: 1,
+} as CanvasPanelData
+
+const unseenDot = (container: HTMLElement) => container.querySelector('[data-canvas-review-unseen="true"]')
+const titleEl = (container: HTMLElement) => container.querySelector('[data-review-seen]') as HTMLElement | null
+
+describe('CanvasPanel review unseen indicator', () => {
+  beforeEach(() => {
+    useCanvasStore.setState({ selectedPanelId: null, connectingFromId: null })
+  })
+  afterEach(() => {
+    cleanup()
+    useTaskStore.setState({ tasks: [] })
+  })
+
+  it('shows the unseen dot and a bolder title, then clears when the task is marked seen', () => {
+    useTaskStore.setState({ tasks: [makeTask()] })
+    const { container } = render(<CanvasPanel panel={panel} />)
+
+    expect(unseenDot(container)).toBeTruthy()
+    expect(titleEl(container)?.dataset.reviewSeen).toBe('unseen')
+    expect(titleEl(container)?.className).toContain('font-semibold')
+
+    act(() => {
+      useTaskStore.setState({ tasks: [makeTask({ review_seen_at: '2026-01-02T00:00:05.000Z' })] })
+    })
+
+    expect(unseenDot(container)).toBeNull()
+    expect(titleEl(container)?.dataset.reviewSeen).toBe('seen')
+    expect(titleEl(container)?.className).toContain('font-medium')
+  })
+
+  it('shows the dot again when the task re-enters review after being seen', () => {
+    useTaskStore.setState({ tasks: [makeTask({ review_seen_at: '2026-01-02T00:00:05.000Z' })] })
+    const { container } = render(<CanvasPanel panel={panel} />)
+    expect(unseenDot(container)).toBeNull()
+
+    act(() => {
+      useTaskStore.setState({
+        tasks: [makeTask({ review_entered_at: '2026-01-03T00:00:00.000Z', review_seen_at: '2026-01-02T00:00:05.000Z' })],
+      })
+    })
+    expect(unseenDot(container)).toBeTruthy()
+  })
+
+  it('shows no indicator for tasks outside review', () => {
+    useTaskStore.setState({ tasks: [makeTask({ status: TaskStatus.AgentWorking, review_entered_at: null })] })
+    const { container } = render(<CanvasPanel panel={panel} />)
+    expect(unseenDot(container)).toBeNull()
+    expect(titleEl(container)).toBeNull()
+  })
+})

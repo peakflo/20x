@@ -13,6 +13,8 @@ import { X, Focus, Maximize2, Minimize2, PanelLeft, PanelRight, Columns2, Globe 
 import type { TaskWorkspaceLayout } from '@/components/tasks/TaskWorkspace'
 import { useTaskStore } from '@/stores/task-store'
 import { TaskStatus } from '@/types'
+import { isReviewUnseen } from '@shared/review-seen'
+import { UNSEEN_REVIEW_HALO_CLASS } from '@/components/tasks/TaskListItem'
 import { TaskPanelContent } from './TaskPanelContent'
 import { TranscriptPanelContent } from './TranscriptPanelContent'
 import { AppPanelContent } from './AppPanelContent'
@@ -404,6 +406,13 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
     panel.type === 'task' ? s.tasks.find(t => t.id === panel.refId)?.status : undefined,
     [panel.type, panel.refId])
   )
+  // Same "unseen in review" rule as the task list (@shared/review-seen), so the
+  // title indicator clears the moment the task is marked seen anywhere.
+  const taskReviewUnseen = useTaskStore(useCallback((s) => {
+    if (panel.type !== 'task') return false
+    const task = s.tasks.find(t => t.id === panel.refId)
+    return task ? isReviewUnseen(task) : false
+  }, [panel.type, panel.refId]))
 
   useEffect(() => {
     if (panel.type !== 'task') {
@@ -546,7 +555,18 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
         >
           {cfg.label}
         </span>
-        <span className="text-xs text-foreground truncate flex-1 font-medium">
+        {taskReviewUnseen && (
+          <span
+            data-canvas-review-unseen="true"
+            title="Unseen in review"
+            aria-label="Unseen in review"
+            className={`h-2 w-2 rounded-full shrink-0 bg-pink-400 ${UNSEEN_REVIEW_HALO_CLASS}`}
+          />
+        )}
+        <span
+          data-review-seen={panel.type === 'task' && taskStatus === TaskStatus.ReadyForReview ? (taskReviewUnseen ? 'unseen' : 'seen') : undefined}
+          className={`text-xs text-foreground truncate flex-1 ${taskReviewUnseen ? 'font-semibold' : 'font-medium'}`}
+        >
           {panel.title}
         </span>
 
