@@ -17,6 +17,10 @@ interface CanvasPanelsLayerProps {
 }
 
 const EMPTY_PLAN: ContentPlan = { modes: {}, mounted: [], pending: false }
+/** The viewport counts as moving until this long after its last change. */
+const MOTION_SETTLE_MS = 120
+/** While moving, only mount after a frame that was on time (60 Hz, with slack). */
+const SMOOTH_FRAME_MS = 20
 
 /**
  * Renders the canvas panels and decides, from the LIVE viewport, which task /
@@ -51,24 +55,50 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   const inputsRef = useRef({ heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight })
   inputsRef.current = { heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight }
 
-  const planFor = useCallback((viewport: Viewport): ContentPlan => {
+  // Motion tracking: while the viewport moves, mount at most one full view per
+  // frame, and none when the previous frame was already late — the preview
+  // covers the panel until the main thread has room.
+  const motionRef = useRef({ lastMoveAt: -Infinity, lastFrameAt: -Infinity, frameDt: 0 })
+  const noteFrame = (ts: number) => {
+    const m = motionRef.current
+    m.frameDt = ts - m.lastFrameAt
+    m.lastFrameAt = ts
+  }
+
+  const planFor = useCallback((viewport: Viewport, mountsPerStep?: number): ContentPlan => {
     const { heavyPanels: hp, heavyIds: ids, selectedHeavyId: pinned, containerWidth: cw, containerHeight: ch } = inputsRef.current
     return planContentModes(planRef.current.mounted, {
       visibility: classifyPanels(hp, viewport, cw, ch),
       zoom: viewport.zoom,
       pinnedId: pinned,
       panelIds: ids,
+      mountsPerStep,
     })
   }, [])
 
+  const retryRef = useRef<number | null>(null)
   const recompute = useCallback(() => {
-    const next = planFor(getLiveViewport())
+    const m = motionRef.current
+    const now = performance.now()
+    const moving = now - m.lastMoveAt < MOTION_SETTLE_MS
+    const mountsPerStep = moving ? (m.frameDt > 0 && m.frameDt <= SMOOTH_FRAME_MS ? 1 : 0) : undefined
+    const next = planFor(getLiveViewport(), mountsPerStep)
     const changed = !sameModes(next.modes, planRef.current.modes)
     planRef.current = next
-    // A pending plan always changes modes (it mounted a batch), so the effect
-    // below keeps stepping until everything wanted is mounted.
-    if (changed) startTransition(() => setPlan(next))
+    if (changed) {
+      // The effect below steps again once this batch has committed.
+      startTransition(() => setPlan(next))
+    } else if (next.pending && retryRef.current == null) {
+      // Mounting was deferred (busy frame while moving): try next frame.
+      retryRef.current = requestAnimationFrame((ts) => {
+        retryRef.current = null
+        noteFrame(ts)
+        recomputeRef.current()
+      })
+    }
   }, [planFor])
+  const recomputeRef = useRef(recompute)
+  recomputeRef.current = recompute
 
   // A programmatic jump (focus a panel, fit, minimap click…) or the end of a
   // gesture commits a new store viewport. Plan for it during this render (the
@@ -87,15 +117,20 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   useEffect(() => {
     const unsubscribe = subscribeLiveViewport(() => {
       if (frameRef.current != null) return
-      frameRef.current = requestAnimationFrame(() => {
+      motionRef.current.lastMoveAt = performance.now()
+      if (frameRef.current != null) return
+      frameRef.current = requestAnimationFrame((ts) => {
         frameRef.current = null
+        noteFrame(ts)
         recompute()
       })
     })
     return () => {
       unsubscribe()
       if (frameRef.current != null) cancelAnimationFrame(frameRef.current)
+      if (retryRef.current != null) cancelAnimationFrame(retryRef.current)
       frameRef.current = null
+      retryRef.current = null
     }
   }, [recompute])
 
@@ -107,7 +142,10 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   // Mount the next batch after the previous one committed (one batch per frame).
   useEffect(() => {
     if (!plan.pending) return
-    const id = requestAnimationFrame(() => recompute())
+    const id = requestAnimationFrame((ts) => {
+      noteFrame(ts)
+      recompute()
+    })
     return () => cancelAnimationFrame(id)
   }, [plan, recompute])
 
