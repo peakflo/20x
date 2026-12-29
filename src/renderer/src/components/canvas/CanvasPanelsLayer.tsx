@@ -1,4 +1,4 @@
-import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CanvasPanelData, Viewport } from '@/stores/canvas-store'
 import { getLiveViewport, subscribeLiveViewport } from '@/stores/canvas-live-viewport'
 import { CanvasPanel } from './CanvasPanel'
@@ -51,24 +51,36 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   const inputsRef = useRef({ heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight })
   inputsRef.current = { heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight }
 
-  const recompute = useCallback((urgent = false, committed?: Viewport) => {
+  const planFor = useCallback((viewport: Viewport): ContentPlan => {
     const { heavyPanels: hp, heavyIds: ids, selectedHeavyId: pinned, containerWidth: cw, containerHeight: ch } = inputsRef.current
-    // The live viewport is republished after this commit; use the committed one.
-    const viewport = committed ?? getLiveViewport()
-    const next = planContentModes(planRef.current.mounted, {
+    return planContentModes(planRef.current.mounted, {
       visibility: classifyPanels(hp, viewport, cw, ch),
       zoom: viewport.zoom,
       pinnedId: pinned,
       panelIds: ids,
     })
+  }, [])
+
+  const recompute = useCallback(() => {
+    const next = planFor(getLiveViewport())
     const changed = !sameModes(next.modes, planRef.current.modes)
     planRef.current = next
     // A pending plan always changes modes (it mounted a batch), so the effect
     // below keeps stepping until everything wanted is mounted.
-    if (!changed) return
-    if (urgent) setPlan(next)
-    else startTransition(() => setPlan(next))
-  }, [])
+    if (changed) startTransition(() => setPlan(next))
+  }, [planFor])
+
+  // A programmatic jump (focus a panel, fit, minimap click…) or the end of a
+  // gesture commits a new store viewport. Plan for it during this render (the
+  // live viewport is only republished after the commit), so the target mounts
+  // in the same commit, before paint.
+  const [plannedViewport, setPlannedViewport] = useState(viewport)
+  if (plannedViewport !== viewport) {
+    setPlannedViewport(viewport)
+    const next = planFor(viewport)
+    if (!sameModes(next.modes, planRef.current.modes)) setPlan(next)
+    planRef.current = next
+  }
 
   // Follow the live viewport, at most once per frame.
   const frameRef = useRef<number | null>(null)
@@ -77,7 +89,7 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
       if (frameRef.current != null) return
       frameRef.current = requestAnimationFrame(() => {
         frameRef.current = null
-        recompute(false)
+        recompute()
       })
     })
     return () => {
@@ -87,21 +99,15 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
     }
   }, [recompute])
 
-  // A programmatic jump (focus a panel, fit, minimap click…) mounts the target
-  // in the same commit, before paint, like a gesture-free canvas always did.
-  useLayoutEffect(() => {
-    recompute(true, viewport)
-  }, [viewport, recompute])
-
   // Panels, container size or selection changed.
   useEffect(() => {
-    recompute(false)
+    recompute()
   }, [heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight, recompute])
 
   // Mount the next batch after the previous one committed (one batch per frame).
   useEffect(() => {
     if (!plan.pending) return
-    const id = requestAnimationFrame(() => recompute(false))
+    const id = requestAnimationFrame(() => recompute())
     return () => cancelAnimationFrame(id)
   }, [plan, recompute])
 
