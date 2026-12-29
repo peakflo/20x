@@ -47,6 +47,17 @@ import { resolveRunShortcut, RunShortcutAction } from '@/lib/run-shortcut'
 
 const EMPTY_SUBTASKS: WorkfloTask[] = []
 
+/**
+ * True once `open` has been true. The workspace's dialogs mount on first use
+ * instead of with the workspace (the canvas mounts many workspaces), and stay
+ * mounted afterwards so their close animation still plays.
+ */
+function useOpenedOnce(open: boolean): boolean {
+  const [opened, setOpened] = useState(open)
+  if (open && !opened) setOpened(true)
+  return opened || open
+}
+
 const EMPTY_ARTIFACTS: Artifact[] = []
 const DEFAULT_ARTIFACT_UI: ArtifactUIState = { open: false, activeTabId: null, railExpanded: false }
 const MIN_WORKSPACE_PANE_WIDTH = 320
@@ -142,6 +153,13 @@ function TaskWorkspaceComponent({
   const [showFeedback, setShowFeedback] = useState(false)
   const [showSnooze, setShowSnooze] = useState(false)
   const [showIncompatibleSession, setShowIncompatibleSession] = useState(false)
+  const ghSetupMounted = useOpenedOnce(showGhSetup)
+  const orgPickerMounted = useOpenedOnce(showOrgPicker)
+  const skillSelectorMounted = useOpenedOnce(showSkillSelector)
+  const feedbackMounted = useOpenedOnce(showFeedback)
+  const snoozeMounted = useOpenedOnce(showSnooze)
+  const incompatibleMounted = useOpenedOnce(showIncompatibleSession)
+  const agentFormMounted = useOpenedOnce(!!editingAgentId)
   const [incompatibleSessionError, setIncompatibleSessionError] = useState<string>()
   const [unavailableResume, setUnavailableResume] = useState<{ taskId: string; sessionId: string }>()
   const resumeUnavailable = unavailableResume?.taskId === task?.id && unavailableResume?.sessionId === task?.session_id
@@ -1197,17 +1215,21 @@ Update existing skills that were helpful or create new ones for patterns worth r
         <WorktreeProgressOverlay taskId={task.id} visible={isSettingUpWorktree} />
       </div>
 
-      <GhCliSetupDialog
-        open={showGhSetup}
-        onOpenChange={setShowGhSetup}
-        onComplete={handleGhSetupComplete}
-      />
+      {ghSetupMounted && (
+        <GhCliSetupDialog
+          open={showGhSetup}
+          onOpenChange={setShowGhSetup}
+          onComplete={handleGhSetupComplete}
+        />
+      )}
 
-      <OrgPickerDialog
-        open={showOrgPicker}
-        onOpenChange={setShowOrgPicker}
-        onSelect={handleOrgSelected}
-      />
+      {orgPickerMounted && (
+        <OrgPickerDialog
+          open={showOrgPicker}
+          onOpenChange={setShowOrgPicker}
+          onSelect={handleOrgSelected}
+        />
+      )}
 
       {githubOrg && (
         <RepoSelectorDialog
@@ -1220,43 +1242,53 @@ Update existing skills that were helpful or create new ones for patterns worth r
         />
       )}
 
-      <SkillSelectorDialog
-        open={showSkillSelector}
-        onOpenChange={setShowSkillSelector}
-        initialSkillIds={task.skill_ids ?? []}
-        onConfirm={async (skillIds) => {
-          if (onUpdateTask) await onUpdateTask(task.id, { skill_ids: skillIds })
-        }}
-      />
+      {skillSelectorMounted && (
+        <SkillSelectorDialog
+          open={showSkillSelector}
+          onOpenChange={setShowSkillSelector}
+          initialSkillIds={task.skill_ids ?? []}
+          onConfirm={async (skillIds) => {
+            if (onUpdateTask) await onUpdateTask(task.id, { skill_ids: skillIds })
+          }}
+        />
+      )}
 
-      <FeedbackDialog
-        open={showFeedback}
-        sourceName={task?.source_id ? getTaskSourceName(task, taskSources.find(source => source.id === task.source_id)?.name) : undefined}
-        completionDescription={task ? getSourceCompletionDescription(task, taskSources.find(source => source.id === task.source_id)?.name) : undefined}
-        onSubmit={handleFeedbackSubmit}
-        onSkip={handleFeedbackSkip}
-        onCancel={() => setShowFeedback(false)}
-      />
+      {feedbackMounted && (
+        <FeedbackDialog
+          open={showFeedback}
+          sourceName={task?.source_id ? getTaskSourceName(task, taskSources.find(source => source.id === task.source_id)?.name) : undefined}
+          completionDescription={task ? getSourceCompletionDescription(task, taskSources.find(source => source.id === task.source_id)?.name) : undefined}
+          onSubmit={handleFeedbackSubmit}
+          onSkip={handleFeedbackSkip}
+          onCancel={() => setShowFeedback(false)}
+        />
+      )}
 
-      <SnoozeDialog
-        open={showSnooze}
-        onOpenChange={setShowSnooze}
-        onSnooze={handleSnooze}
-      />
+      {snoozeMounted && (
+        <SnoozeDialog
+          open={showSnooze}
+          onOpenChange={setShowSnooze}
+          onSnooze={handleSnooze}
+        />
+      )}
 
-      <IncompatibleSessionDialog
-        open={showIncompatibleSession}
-        onOpenChange={setShowIncompatibleSession}
-        onStartFresh={handleStartFreshSession}
-        error={incompatibleSessionError}
-      />
+      {incompatibleMounted && (
+        <IncompatibleSessionDialog
+          open={showIncompatibleSession}
+          onOpenChange={setShowIncompatibleSession}
+          onStartFresh={handleStartFreshSession}
+          error={incompatibleSessionError}
+        />
+      )}
 
-      <AgentFormDialog
-        agent={editingAgent}
-        open={!!editingAgentId}
-        onClose={() => setEditingAgentId(null)}
-        onSubmit={handleSaveAgent}
-      />
+      {agentFormMounted && (
+        <AgentFormDialog
+          agent={editingAgent}
+          open={!!editingAgentId}
+          onClose={() => setEditingAgentId(null)}
+          onSubmit={handleSaveAgent}
+        />
+      )}
     </>
   )
 }

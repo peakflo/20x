@@ -1,0 +1,1662 @@
+{
+ "scenarios": [
+  {
+   "name": "Fast pan across the whole canvas",
+   "panels": 48,
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 208.3,
+      "p95": 516.6,
+      "n": 12
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 66
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 66
+     }
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 225.0,
+      "p95": 550.0,
+      "n": 12
+     },
+     "pr748": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 66
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 66
+     }
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 75.7,
+      "p95": 75.7,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Panels that crossed the screen without drawing anything",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 18.0,
+      "p95": 18.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "lowerIsBetter": false,
+     "main": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "after": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 3
+     },
+     "pr748": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 3
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 201.4,
+      "p95": 202.0,
+      "n": 3
+     },
+     "after": {
+      "median": 188.0,
+      "p95": 188.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "Preview IPC calls",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 72.4,
+      "p95": 79.3,
+      "n": 3
+     },
+     "pr748": {
+      "median": 58.3,
+      "p95": 68.0,
+      "n": 3
+     },
+     "after": {
+      "median": 62.1,
+      "p95": 86.2,
+      "n": 3
+     }
+    },
+    {
+     "name": "Full views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "after": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Zoom out to fit all, then back in",
+   "panels": 48,
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 266.7,
+      "p95": 716.7,
+      "n": 54
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     }
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 433.4,
+      "p95": 783.3,
+      "n": 54
+     },
+     "pr748": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 12
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 12
+     }
+    },
+    {
+     "name": "Full task view drawn after zooming back in past 45%",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 18
+     },
+     "pr748": {
+      "median": 41.6,
+      "p95": 116.7,
+      "n": 18
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 18
+     }
+    },
+    {
+     "name": "Zoomed-out previews showing transcript lines",
+     "unit": "%",
+     "lowerIsBetter": false,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 30.0,
+      "p95": 30.0,
+      "n": 3
+     },
+     "after": {
+      "median": 100.0,
+      "p95": 100.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 19.4,
+      "p95": 19.8,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Panels that crossed the screen without drawing anything",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "lowerIsBetter": false,
+     "main": {
+      "median": 54.3,
+      "p95": 54.6,
+      "n": 3
+     },
+     "pr748": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "after": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 33.3,
+      "p95": 33.3,
+      "n": 3
+     },
+     "pr748": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "after": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 46.7,
+      "p95": 47.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 57.3,
+      "p95": 57.7,
+      "n": 3
+     },
+     "after": {
+      "median": 54.0,
+      "p95": 56.7,
+      "n": 3
+     }
+    },
+    {
+     "name": "Preview IPC calls",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 110.0,
+      "p95": 119.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 41.9,
+      "p95": 48.7,
+      "n": 3
+     },
+     "pr748": {
+      "median": 66.6,
+      "p95": 78.8,
+      "n": 3
+     },
+     "after": {
+      "median": 46.7,
+      "p95": 55.7,
+      "n": 3
+     }
+    },
+    {
+     "name": "Full views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "after": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Jump to a far panel",
+   "panels": 48,
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     }
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 33.3,
+      "p95": 33.3,
+      "n": 6
+     },
+     "pr748": {
+      "median": 16.7,
+      "p95": 33.2,
+      "n": 6
+     },
+     "after": {
+      "median": 16.8,
+      "p95": 29.2,
+      "n": 6
+     }
+    },
+    {
+     "name": "Preview IPC calls",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 100.9,
+      "p95": 109.6,
+      "n": 3
+     },
+     "pr748": {
+      "median": 87.6,
+      "p95": 120.8,
+      "n": 3
+     },
+     "after": {
+      "median": 77.4,
+      "p95": 78.6,
+      "n": 3
+     }
+    },
+    {
+     "name": "Full views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "after": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "First open of the canvas",
+   "panels": 48,
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 42.0,
+      "p95": 56.7,
+      "n": 6
+     },
+     "pr748": {
+      "median": 36.4,
+      "p95": 46.2,
+      "n": 6
+     },
+     "after": {
+      "median": 37.7,
+      "p95": 37.7,
+      "n": 6
+     }
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 112.2,
+      "p95": 140.0,
+      "n": 6
+     },
+     "pr748": {
+      "median": 86.4,
+      "p95": 112.9,
+      "n": 6
+     },
+     "after": {
+      "median": 87.7,
+      "p95": 116.8,
+      "n": 6
+     }
+    },
+    {
+     "name": "Preview IPC calls",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 81.0,
+      "p95": 95.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 76.7,
+      "p95": 95.9,
+      "n": 3
+     },
+     "after": {
+      "median": 53.0,
+      "p95": 95.6,
+      "n": 3
+     }
+    },
+    {
+     "name": "Full views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 4.0,
+      "p95": 4.0,
+      "n": 3
+     },
+     "after": {
+      "median": 4.0,
+      "p95": 4.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Fast pan across the whole canvas (120 panels, long transcripts)",
+   "panels": 120,
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 150.0,
+      "p95": 333.4,
+      "n": 12
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 114
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 114
+     }
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 166.7,
+      "p95": 366.7,
+      "n": 12
+     },
+     "pr748": {
+      "median": 16.7,
+      "p95": 50.0,
+      "n": 111
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 50.0,
+      "n": 114
+     }
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 81.8,
+      "p95": 81.8,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Panels that crossed the screen without drawing anything",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 34.0,
+      "p95": 34.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "lowerIsBetter": false,
+     "main": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 59.5,
+      "p95": 60.0,
+      "n": 3
+     },
+     "after": {
+      "median": 59.0,
+      "p95": 59.9,
+      "n": 3
+     }
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 3
+     },
+     "pr748": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 3
+     },
+     "after": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 322.8,
+      "p95": 335.6,
+      "n": 3
+     },
+     "after": {
+      "median": 302.6,
+      "p95": 313.3,
+      "n": 3
+     }
+    },
+    {
+     "name": "Preview IPC calls",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 3.0,
+      "p95": 3.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 50.3,
+      "p95": 63.2,
+      "n": 3
+     },
+     "pr748": {
+      "median": 85.3,
+      "p95": 89.1,
+      "n": 3
+     },
+     "after": {
+      "median": 82.0,
+      "p95": 110.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "Full views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "after": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Zoom out to fit all, then back in (120 panels, long transcripts)",
+   "panels": 120,
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 266.7,
+      "p95": 716.6,
+      "n": 54
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 54
+     }
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 491.6,
+      "p95": 800.0,
+      "n": 54
+     },
+     "pr748": {
+      "median": 25.0,
+      "p95": 33.4,
+      "n": 12
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 15
+     }
+    },
+    {
+     "name": "Full task view drawn after zooming back in past 45%",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 18
+     },
+     "pr748": {
+      "median": 50.0,
+      "p95": 150.0,
+      "n": 18
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 18
+     }
+    },
+    {
+     "name": "Zoomed-out previews showing transcript lines",
+     "unit": "%",
+     "lowerIsBetter": false,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 30.0,
+      "p95": 30.0,
+      "n": 3
+     },
+     "after": {
+      "median": 100.0,
+      "p95": 100.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 20.6,
+      "p95": 22.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Panels that crossed the screen without drawing anything",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "lowerIsBetter": false,
+     "main": {
+      "median": 52.3,
+      "p95": 52.3,
+      "n": 3
+     },
+     "pr748": {
+      "median": 59.7,
+      "p95": 59.7,
+      "n": 3
+     },
+     "after": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 33.3,
+      "p95": 33.4,
+      "n": 3
+     },
+     "pr748": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     },
+     "after": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 3
+     }
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 46.7,
+      "p95": 46.7,
+      "n": 3
+     },
+     "pr748": {
+      "median": 53.3,
+      "p95": 53.4,
+      "n": 3
+     },
+     "after": {
+      "median": 58.7,
+      "p95": 59.5,
+      "n": 3
+     }
+    },
+    {
+     "name": "Preview IPC calls",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 3.0,
+      "p95": 3.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 139.0,
+      "p95": 145.3,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 38.1,
+      "p95": 38.7,
+      "n": 3
+     },
+     "pr748": {
+      "median": 47.4,
+      "p95": 77.3,
+      "n": 3
+     },
+     "after": {
+      "median": 44.1,
+      "p95": 49.4,
+      "n": 3
+     }
+    },
+    {
+     "name": "Full views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "after": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "Jump to a far panel (120 panels, long transcripts)",
+   "panels": 120,
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 12
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 12
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 12
+     }
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 33.3,
+      "p95": 33.4,
+      "n": 12
+     },
+     "pr748": {
+      "median": 50.0,
+      "p95": 90.9,
+      "n": 12
+     },
+     "after": {
+      "median": 49.9,
+      "p95": 90.8,
+      "n": 12
+     }
+    },
+    {
+     "name": "Preview IPC calls",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 3.0,
+      "p95": 3.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 72.1,
+      "p95": 85.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 104.4,
+      "p95": 114.6,
+      "n": 3
+     },
+     "after": {
+      "median": 92.9,
+      "p95": 122.6,
+      "n": 3
+     }
+    },
+    {
+     "name": "Full views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     },
+     "after": {
+      "median": 8.0,
+      "p95": 8.0,
+      "n": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "First open of the canvas (120 panels, long transcripts)",
+   "panels": 120,
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 62.1,
+      "p95": 96.5,
+      "n": 6
+     },
+     "pr748": {
+      "median": 71.3,
+      "p95": 89.5,
+      "n": 6
+     },
+     "after": {
+      "median": 76.1,
+      "p95": 79.1,
+      "n": 6
+     }
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 128.8,
+      "p95": 196.4,
+      "n": 6
+     },
+     "pr748": {
+      "median": 121.3,
+      "p95": 156.2,
+      "n": 6
+     },
+     "after": {
+      "median": 126.0,
+      "p95": 145.8,
+      "n": 6
+     }
+    },
+    {
+     "name": "Preview IPC calls",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 3.0,
+      "p95": 3.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     }
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 88.8,
+      "p95": 93.2,
+      "n": 3
+     },
+     "pr748": {
+      "median": 75.8,
+      "p95": 105.6,
+      "n": 3
+     },
+     "after": {
+      "median": 59.3,
+      "p95": 127.9,
+      "n": 3
+     }
+    },
+    {
+     "name": "Full views mounted at the end",
+     "unit": "count",
+     "lowerIsBetter": true,
+     "main": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 3
+     },
+     "pr748": {
+      "median": 4.0,
+      "p95": 4.0,
+      "n": 3
+     },
+     "after": {
+      "median": 4.0,
+      "p95": 4.0,
+      "n": 3
+     }
+    }
+   ]
+  }
+ ],
+ "env": {
+  "machine": "Apple M1 Pro, 10 cores, 32 GB, macOS 27.2; Chromium (Playwright chromium-1259, headless), 1440x900 @2x; shared machine under load",
+  "scenes": {
+   "48": "48 task panels (8x6, 1020x780), every 3rd transcript 240 messages, others 60",
+   "120": "120 task panels (12x10), long transcripts: every 3rd 480 messages, others 160"
+  },
+  "build": "production Vite build of the real InfiniteCanvas/CanvasPanel/TaskWorkspace; electronAPI stubbed (transcript IPC 8 ms, preview IPC 2 ms)",
+  "runs": 3,
+  "method": "main, #748 (a990a581) and this round run in rotated order per run on the same browser session (fresh browser per batch); content times pooled per panel across runs, other metrics per run; rAF granularity (16.7 ms)"
+ }
+}

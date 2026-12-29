@@ -1,7 +1,7 @@
-import { memo, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useSyncExternalStore, type CSSProperties } from 'react'
 import { useTaskStore } from '@/stores/task-store'
 import { getCanvasTaskStatusStyle } from './canvas-status-style'
-import { getTaskPreview } from './task-preview-cache'
+import { getTaskPreview, requestTaskPreview, subscribeTaskPreview } from './task-preview-cache'
 
 /** Skip layout/paint of previews that are off screen (the canvas holds many). */
 const PREVIEW_STYLE: CSSProperties = {
@@ -20,8 +20,12 @@ export const TaskPanelPreview = memo(function TaskPanelPreview({ taskId }: { tas
   const title = useTaskStore((s) => s.tasks.find((t) => t.id === taskId)?.title)
   const status = useTaskStore((s) => s.tasks.find((t) => t.id === taskId)?.status)
   const description = useTaskStore((s) => s.tasks.find((t) => t.id === taskId)?.description)
+  const updatedAt = useTaskStore((s) => s.tasks.find((t) => t.id === taskId)?.updated_at)
   const style = getCanvasTaskStatusStyle(status)
-  const lines = getTaskPreview(taskId)
+  const subscribe = useCallback((listener: () => void) => subscribeTaskPreview(taskId, listener), [taskId])
+  const lines = useSyncExternalStore(subscribe, () => getTaskPreview(taskId))
+  // Tasks never opened in this session: fetch their last lines (batched).
+  useEffect(() => requestTaskPreview(taskId, updatedAt), [taskId, updatedAt])
 
   return (
     <div
@@ -40,6 +44,7 @@ export const TaskPanelPreview = memo(function TaskPanelPreview({ taskId }: { tas
           {lines.map((line, i) => (
             <p
               key={i}
+              data-canvas-preview-line=""
               className={`text-base leading-6 line-clamp-3 ${line.role === 'user' ? 'self-end max-w-[80%] rounded-xl bg-muted/40 px-3 py-2 text-foreground' : 'text-foreground/80'}`}
             >
               {line.text}

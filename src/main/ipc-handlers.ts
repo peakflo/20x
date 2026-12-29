@@ -826,6 +826,13 @@ export function registerIpcHandlers(
     return agentManager.getTranscriptSync(taskId, typeof sinceRev === 'number' ? sinceRev : undefined)
   })
 
+  // Canvas previews: the last few text lines of many tasks in one round trip,
+  // without loading (or backfilling) whole transcripts.
+  ipcMain.handle('agentSession:getTranscriptPreview', (_, taskIds: unknown, limit?: number) => {
+    const ids = Array.isArray(taskIds) ? taskIds.filter((id): id is string => typeof id === 'string') : []
+    return db.getTranscriptPreviews(ids, typeof limit === 'number' ? limit : 6)
+  })
+
   // Agent Config handlers
   ipcMain.handle('agentConfig:getProviders', async (_, serverUrl?: string, backendType?: string) => {
     return await agentManager.getProviders(serverUrl, undefined, backendType)

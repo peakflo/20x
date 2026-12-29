@@ -42,7 +42,7 @@ export function flattenPanelScrollers(root: HTMLElement): FlattenedScroller[] {
   for (const el of root.querySelectorAll<HTMLElement>(PANEL_SCROLLER_SELECTOR)) {
     // Hidden (kept-alive) task views are not painted: skip them, reading their
     // geometry would force a layout of the whole hidden transcript.
-    if (el.closest('[data-canvas-full-view="hidden"]')) continue
+    if (el.closest('[data-canvas-content-state="warm"], [data-canvas-content-state="cold"]')) continue
     // A container without overflowing content is not composited.
     if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) continue
     const cs = window.getComputedStyle(el)

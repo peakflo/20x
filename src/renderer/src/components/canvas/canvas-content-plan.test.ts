@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { classifyPanels, planContentModes, CONTENT_LOD_ZOOM, type PanelGeometry } from './canvas-content-plan'
+import {
+  classifyPanels,
+  planContentModes,
+  prewarmCandidates,
+  keepAliveForDevice,
+  CONTENT_LOD_ZOOM,
+  CONTENT_LOD_EXIT_ZOOM,
+  type PanelGeometry,
+} from './canvas-content-plan'
 
 const panel = (id: string, x: number, y = 0, width = 400, height = 300): PanelGeometry => ({ id, x, y, width, height })
 const vp = (x = 0, y = 0, zoom = 1) => ({ x, y, zoom })
@@ -73,5 +81,50 @@ describe('planContentModes', () => {
     const plan = planContentModes(['gone', 'a'], { visibility: { onScreen: ['a'], nearby: [] }, zoom: 1, panelIds: ['a'] })
     expect(plan.mounted).toEqual(['a'])
     expect(Object.keys(plan.modes)).toEqual(['a'])
+  })
+})
+
+describe('level-of-detail hysteresis', () => {
+  const input = (zoom: number, wasDetailed: boolean) => ({ visibility: { onScreen: ['a'], nearby: [] }, zoom, panelIds: ['a'], wasDetailed, mountsPerStep: 2 })
+
+  it('enters detail at the LOD zoom and leaves it only below the exit zoom', () => {
+    expect(planContentModes([], input(CONTENT_LOD_ZOOM - 0.01, false)).detailed).toBe(false)
+    expect(planContentModes([], input(CONTENT_LOD_ZOOM, false)).detailed).toBe(true)
+    // Wobbling just under the threshold while detailed keeps the full views shown.
+    const between = planContentModes(['a'], input((CONTENT_LOD_ZOOM + CONTENT_LOD_EXIT_ZOOM) / 2, true))
+    expect(between.detailed).toBe(true)
+    expect(between.modes.a).toBe('live')
+    expect(planContentModes(['a'], input(CONTENT_LOD_EXIT_ZOOM - 0.01, true)).detailed).toBe(false)
+  })
+})
+
+describe('prewarm', () => {
+  const panels = [panel('centre', 0, 0, 400, 300), panel('far', 20000, 0, 400, 300)]
+
+  it('lists the panels that will be on screen at the LOD zoom, around the same centre', () => {
+    // At zoom 0.3 centred on 'centre'.
+    const v = vp(400 - 200 * 0.3, 300 - 150 * 0.3, 0.3)
+    expect(prewarmCandidates(panels, v, 800, 600)).toEqual(['centre'])
+  })
+
+  it('is empty when detailed already or zoomed far out', () => {
+    expect(prewarmCandidates(panels, vp(0, 0, CONTENT_LOD_ZOOM), 800, 600)).toEqual([])
+    expect(prewarmCandidates(panels, vp(0, 0, 0.1), 800, 600)).toEqual([])
+  })
+
+  it('mounts prewarmed panels hidden (warm) while zoomed out', () => {
+    const plan = planContentModes([], { visibility: { onScreen: ['centre'], nearby: [] }, zoom: 0.3, panelIds: ['centre', 'far'], prewarm: ['centre'], mountsPerStep: 2 })
+    expect(plan.modes).toEqual({ centre: 'warm', far: 'cold' })
+    expect(plan.detailed).toBe(false)
+  })
+})
+
+describe('keepAliveForDevice', () => {
+  it('keeps fewer hidden full views on low-memory devices', () => {
+    expect(keepAliveForDevice(16)).toBe(8)
+    expect(keepAliveForDevice(8)).toBe(8)
+    expect(keepAliveForDevice(4)).toBe(4)
+    expect(keepAliveForDevice(2)).toBe(2)
+    expect(keepAliveForDevice(undefined)).toBe(6)
   })
 })

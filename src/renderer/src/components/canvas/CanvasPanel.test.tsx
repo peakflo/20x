@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, cleanup, act } from '@testing-library/react'
+import { render, cleanup, act, waitFor } from '@testing-library/react'
+import { readFileSync } from 'fs'
+import { resolve } from 'path'
+import { canvasContentStore } from './canvas-content-store'
 import { CanvasPanel } from './CanvasPanel'
 import { useCanvasStore, type CanvasPanelData } from '@/stores/canvas-store'
 import { useTaskStore } from '@/stores/task-store'
@@ -113,18 +116,58 @@ describe('CanvasPanel review unseen indicator', () => {
       useTaskStore.setState({ tasks: [makeTask()] })
       const { container } = render(<CanvasPanel panel={panel} contentMode="warm" />)
       expect(content(container).dataset.canvasContentMounted).toBe('true')
-      const full = container.querySelector('[data-canvas-full-view]') as HTMLElement
-      expect(full.dataset.canvasFullView).toBe('hidden')
-      expect(full.style.contentVisibility).toBe('hidden')
+      // globals.css hides the full view (content-visibility) from this attribute.
+      expect(content(container).dataset.canvasContentState).toBe('warm')
+      expect(container.querySelector('[data-canvas-full-view]')).toBeTruthy()
       expect(container.querySelector('[data-canvas-preview="true"]')).toBeTruthy()
     })
 
-    it('live: shows the full view without a preview', () => {
+    it('live: shows the full view (the preview is hidden by CSS)', () => {
       useTaskStore.setState({ tasks: [makeTask()] })
       const { container } = render(<CanvasPanel panel={panel} contentMode="live" />)
       expect(content(container).dataset.canvasContentMounted).toBe('true')
-      expect((container.querySelector('[data-canvas-full-view]') as HTMLElement).dataset.canvasFullView).toBe('shown')
-      expect(container.querySelector('[data-canvas-preview="true"]')).toBeNull()
+      expect(content(container).dataset.canvasContentState).toBe('live')
+      expect(container.querySelector('[data-canvas-full-view]')).toBeTruthy()
+    })
+
+    it('globals.css hides the warm full view and the live preview', () => {
+      const css = readFileSync(resolve(__dirname, '../../styles/globals.css'), 'utf8').replace(/\s+/g, ' ')
+      expect(css).toContain('[data-canvas-content-state="warm"] > [data-canvas-full-view] { content-visibility: hidden; }')
+      expect(css).toContain('[data-canvas-content-state="live"] > [data-canvas-full-view] ~ [data-canvas-preview] { display: none; }')
+    })
+
+    describe('managed by the canvas content store', () => {
+      afterEach(() => canvasContentStore.reset())
+
+      it('mounts on cold -> warm, flips live/warm as a DOM attribute without re-rendering, unmounts on cold', () => {
+        useTaskStore.setState({ tasks: [makeTask()] })
+        const { container } = render(<CanvasPanel panel={panel} contentManaged />)
+        expect(content(container).dataset.canvasContentMounted).toBe('false')
+
+        act(() => { canvasContentStore.apply({ [panel.id]: 'warm' }, true) })
+        expect(content(container).dataset.canvasContentMounted).toBe('true')
+        expect(content(container).dataset.canvasContentState).toBe('warm')
+        const full = container.querySelector('[data-canvas-full-view]')
+
+        // live <-> warm: attribute only, same full view element.
+        canvasContentStore.apply({ [panel.id]: 'live' })
+        expect(content(container).dataset.canvasContentState).toBe('live')
+        canvasContentStore.apply({ [panel.id]: 'warm' })
+        expect(content(container).dataset.canvasContentState).toBe('warm')
+        expect(container.querySelector('[data-canvas-full-view]')).toBe(full)
+
+        act(() => { canvasContentStore.apply({ [panel.id]: 'cold' }, true) })
+        expect(content(container).dataset.canvasContentMounted).toBe('false')
+        expect(container.querySelector('[data-canvas-full-view]')).toBeNull()
+      })
+
+      it('reports a transition mount as committed once it renders', async () => {
+        useTaskStore.setState({ tasks: [makeTask()] })
+        const { container } = render(<CanvasPanel panel={panel} contentManaged />)
+        act(() => { canvasContentStore.apply({ [panel.id]: 'warm' }) })
+        await waitFor(() => expect(content(container).dataset.canvasContentMounted).toBe('true'))
+        expect(canvasContentStore.uncommittedMounts()).toBe(0)
+      })
     })
   })
 })

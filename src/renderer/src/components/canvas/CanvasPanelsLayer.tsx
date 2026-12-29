@@ -1,8 +1,16 @@
-import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { CanvasPanelData, Viewport } from '@/stores/canvas-store'
 import { getLiveViewport, subscribeLiveViewport } from '@/stores/canvas-live-viewport'
 import { CanvasPanel } from './CanvasPanel'
-import { classifyPanels, isHeavyPanel, planContentModes, sameModes, type ContentPlan } from './canvas-content-plan'
+import {
+  classifyPanels,
+  isHeavyPanel,
+  keepAliveForDevice,
+  planContentModes,
+  prewarmCandidates,
+  type ContentPlan,
+} from './canvas-content-plan'
+import { canvasContentStore } from './canvas-content-store'
 
 interface CanvasPanelsLayerProps {
   panels: CanvasPanelData[]
@@ -16,23 +24,26 @@ interface CanvasPanelsLayerProps {
   commitViewport: () => void
 }
 
-const EMPTY_PLAN: ContentPlan = { modes: {}, mounted: [], pending: false }
+const EMPTY_PLAN: ContentPlan = { modes: {}, mounted: [], pending: false, detailed: false }
 /** The viewport counts as moving until this long after its last change. */
 const MOTION_SETTLE_MS = 120
 /** While moving, only mount after a frame that was on time (60 Hz, with slack). */
 const SMOOTH_FRAME_MS = 20
+const KEEP_ALIVE = keepAliveForDevice()
 
 /**
  * Renders the canvas panels and decides, from the LIVE viewport, which task /
  * transcript panels get their full view (see canvas-content-plan):
  * - it follows the viewport during a pan/zoom gesture (the store viewport is
- *   only committed when the gesture ends), so content appears while moving
- *   instead of after the gesture;
- * - it mounts ahead of the viewport (overscan) and a few panels per step,
- *   nearest first, as a transition, so React renders the new views in slices
- *   between frames instead of one long task;
+ *   only committed when the gesture ends), so content appears while moving;
+ * - it mounts ahead of the viewport (overscan, and ahead of zooming in past
+ *   the level-of-detail threshold), nearest first, a few views per step;
  * - it keeps recently seen views mounted (hidden) for an instant return.
- * Only panels whose mode changed re-render.
+ *
+ * The plan lives in `canvasContentStore`, not in React state: showing or
+ * hiding a mounted view is a DOM attribute write, and only the panels whose
+ * view mounts or unmounts re-render — as a transition while moving, at most
+ * one batch in flight, so React renders new views in slices between frames.
  */
 export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   panels,
@@ -43,7 +54,6 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   containerHeight,
   commitViewport,
 }: CanvasPanelsLayerProps) {
-  const [plan, setPlan] = useState<ContentPlan>(EMPTY_PLAN)
   const planRef = useRef<ContentPlan>(EMPTY_PLAN)
 
   const heavyPanels = useMemo(() => panels.filter(isHeavyPanel), [panels])
@@ -55,109 +65,79 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   const inputsRef = useRef({ heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight })
   inputsRef.current = { heavyPanels, heavyIds, selectedHeavyId, containerWidth, containerHeight }
 
-  // Motion tracking: while the viewport moves, mount at most one full view per
-  // frame, and none when the previous frame was already late — the preview
-  // covers the panel until the main thread has room.
-  const motionRef = useRef({ lastMoveAt: -Infinity, lastFrameAt: -Infinity, frameDt: 0 })
-  const noteFrame = (ts: number) => {
-    const m = motionRef.current
-    m.frameDt = ts - m.lastFrameAt
-    m.lastFrameAt = ts
-  }
-
-  const planFor = useCallback((viewport: Viewport, mountsPerStep?: number): ContentPlan => {
+  const planFor = useCallback((vp: Viewport, mountsPerStep?: number): ContentPlan => {
     const { heavyPanels: hp, heavyIds: ids, selectedHeavyId: pinned, containerWidth: cw, containerHeight: ch } = inputsRef.current
     return planContentModes(planRef.current.mounted, {
-      visibility: classifyPanels(hp, viewport, cw, ch),
-      zoom: viewport.zoom,
+      visibility: classifyPanels(hp, vp, cw, ch),
+      zoom: vp.zoom,
       pinnedId: pinned,
       panelIds: ids,
+      keepAlive: KEEP_ALIVE,
       mountsPerStep,
+      wasDetailed: planRef.current.detailed,
+      prewarm: prewarmCandidates(hp, vp, cw, ch),
     })
   }, [])
 
-  const retryRef = useRef<number | null>(null)
-  const recompute = useCallback(() => {
+  // Motion tracking: while the viewport moves, mount at most one full view per
+  // frame, none when the previous frame was already late, and none while the
+  // previous mount is still rendering — the preview covers the panel meanwhile.
+  const motionRef = useRef({ lastMoveAt: -Infinity, lastFrameAt: -Infinity, frameDt: 0 })
+  const frameRef = useRef<number | null>(null)
+
+  const step = useCallback(() => {
     const m = motionRef.current
-    const now = performance.now()
-    const moving = now - m.lastMoveAt < MOTION_SETTLE_MS
-    const mountsPerStep = moving ? (m.frameDt > 0 && m.frameDt <= SMOOTH_FRAME_MS ? 1 : 0) : undefined
+    const moving = performance.now() - m.lastMoveAt < MOTION_SETTLE_MS
+    const busy = canvasContentStore.uncommittedMounts() > 0
+    const mountsPerStep = busy ? 0 : moving ? (m.frameDt > 0 && m.frameDt <= SMOOTH_FRAME_MS ? 1 : 0) : undefined
     const next = planFor(getLiveViewport(), mountsPerStep)
-    const changed = !sameModes(next.modes, planRef.current.modes)
     planRef.current = next
-    if (changed) {
-      // The effect below steps again once this batch has committed.
-      startTransition(() => setPlan(next))
-    } else if (next.pending && retryRef.current == null) {
-      // Mounting was deferred (busy frame while moving): try next frame.
-      retryRef.current = requestAnimationFrame((ts) => {
-        retryRef.current = null
-        noteFrame(ts)
-        recomputeRef.current()
-      })
-    }
+    canvasContentStore.apply(next.modes)
+    if (next.pending) schedule()
   }, [planFor])
-  const recomputeRef = useRef(recompute)
-  recomputeRef.current = recompute
+
+  const stepRef = useRef(step)
+  stepRef.current = step
+  function schedule() {
+    if (frameRef.current != null) return
+    frameRef.current = requestAnimationFrame((ts) => {
+      frameRef.current = null
+      const m = motionRef.current
+      m.frameDt = ts - m.lastFrameAt
+      m.lastFrameAt = ts
+      stepRef.current()
+    })
+  }
 
   // A committed viewport (a jump: focus a panel, fit, minimap click…, or the
   // end of a gesture), the first container measurement, panel or selection
-  // changes: plan during this render, so the content mounts in the same
-  // commit, before paint. (The live viewport is only republished after the
-  // commit, so use the committed one.) Only the live-viewport path below
-  // renders new content as a transition.
-  const [plannedFor, setPlannedFor] = useState<{
-    viewport: Viewport
-    heavyPanels: CanvasPanelData[]
-    selectedHeavyId: string | null
-    containerWidth: number
-    containerHeight: number
-  } | null>(null)
-  if (
-    !plannedFor ||
-    plannedFor.viewport !== viewport ||
-    plannedFor.heavyPanels !== heavyPanels ||
-    plannedFor.selectedHeavyId !== selectedHeavyId ||
-    plannedFor.containerWidth !== containerWidth ||
-    plannedFor.containerHeight !== containerHeight
-  ) {
-    setPlannedFor({ viewport, heavyPanels, selectedHeavyId, containerWidth, containerHeight })
+  // changes: plan now and mount synchronously, before paint. (The live
+  // viewport is republished after this commit, so use the committed one.)
+  useLayoutEffect(() => {
     const next = planFor(viewport)
-    if (!sameModes(next.modes, planRef.current.modes)) setPlan(next)
     planRef.current = next
-  }
+    canvasContentStore.apply(next.modes, true)
+    if (next.pending) schedule()
+  }, [viewport, heavyPanels, selectedHeavyId, containerWidth, containerHeight, planFor])
 
   // Follow the live viewport, at most once per frame.
-  const frameRef = useRef<number | null>(null)
   useEffect(() => {
     const unsubscribe = subscribeLiveViewport(() => {
-      if (frameRef.current != null) return
       motionRef.current.lastMoveAt = performance.now()
-      if (frameRef.current != null) return
-      frameRef.current = requestAnimationFrame((ts) => {
-        frameRef.current = null
-        noteFrame(ts)
-        recompute()
-      })
+      schedule()
     })
     return () => {
       unsubscribe()
       if (frameRef.current != null) cancelAnimationFrame(frameRef.current)
-      if (retryRef.current != null) cancelAnimationFrame(retryRef.current)
       frameRef.current = null
-      retryRef.current = null
     }
-  }, [recompute])
+  }, [])
 
-  // Mount the next batch after the previous one committed (one batch per frame).
-  useEffect(() => {
-    if (!plan.pending) return
-    const id = requestAnimationFrame((ts) => {
-      noteFrame(ts)
-      recompute()
-    })
-    return () => cancelAnimationFrame(id)
-  }, [plan, recompute])
+  // A new canvas starts from an empty plan.
+  useLayoutEffect(() => () => {
+    canvasContentStore.reset()
+    planRef.current = EMPTY_PLAN
+  }, [])
 
   return (
     <>
@@ -167,7 +147,7 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
           panel={panel}
           commitPendingViewport={commitViewport}
           frozen={!visiblePanelIds.has(panel.id) && !(panel.type === 'task' && panel.id === selectedPanelId)}
-          contentMode={isHeavyPanel(panel) ? plan.modes[panel.id] ?? 'cold' : undefined}
+          contentManaged={isHeavyPanel(panel)}
         />
       ))}
     </>

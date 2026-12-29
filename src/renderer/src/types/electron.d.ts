@@ -341,6 +341,8 @@ interface ElectronAPI {
     learnFromSession: (sessionId: string, message: string) => Promise<SkillSyncResult>
     getRawTranscript: (taskId: string) => Promise<Array<{ role: string; parts: Array<{ type: string; content?: string; tool?: { name: string; status?: string; input?: string; output?: string; error?: string } }> }>>
     getTranscriptSync: (taskId: string, sinceRev?: number) => Promise<TranscriptSync>
+    /** Last `limit` text lines per task, newest first (canvas previews). */
+    getTranscriptPreview: (taskIds: string[], limit?: number) => Promise<Record<string, Array<{ role: string; content: string }>>>
   }
   agentConfig: {
     getProviders: (serverUrl?: string, backendType?: string) => Promise<{ providers: { id: string; name: string; models: unknown }[]; default: Record<string, string> } | null>

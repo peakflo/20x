@@ -1035,6 +1035,35 @@ describe('Durable transcript — timestamp provenance', () => {
   })
 })
 
+describe('Transcript previews (canvas)', () => {
+  it('returns the newest user/assistant text rows per task, newest first, limited', () => {
+    db.upsertTranscriptParts('t1', [
+      { id: 'a', role: 'user', content: 'first', receivedAt: 1000 },
+      { id: 'b', role: 'assistant', content: 'ran a tool', partType: 'tool', receivedAt: 2000 },
+      { id: 'c', role: 'system', content: 'internal', receivedAt: 3000 },
+      { id: 'd', role: 'assistant', content: '', receivedAt: 4000 },
+      { id: 'e', role: 'assistant', content: 'second', receivedAt: 5000 },
+      { id: 'f', role: 'user', content: 'third', partType: 'text', receivedAt: 6000 },
+    ])
+    db.upsertTranscriptParts('t2', [{ id: 'x', role: 'assistant', content: 'other task', receivedAt: 1000 }])
+
+    const out = db.getTranscriptPreviews(['t1', 't2', 'missing'], 2)
+    expect(out.t1).toEqual([{ role: 'user', content: 'third' }, { role: 'assistant', content: 'second' }])
+    expect(out.t2).toEqual([{ role: 'assistant', content: 'other task' }])
+    expect(out.missing).toEqual([])
+    expect(db.getTranscriptPreviews([], 6)).toEqual({})
+  })
+
+  it('reads each task from the (task_id, created_at, seq) index without sorting', () => {
+    const rawDb = (db as unknown as { db: import('better-sqlite3').Database }).db
+    const detail = (rawDb.prepare(`EXPLAIN QUERY PLAN SELECT role, content FROM transcript_parts
+       WHERE task_id = 't1' AND role IN ('user', 'assistant') AND (part_type IS NULL OR part_type = 'text') AND content <> ''
+       ORDER BY created_at DESC, seq DESC LIMIT 6`).all() as Array<{ detail: string }>).map((r) => r.detail).join(' | ')
+    expect(detail).toContain('idx_transcript_parts_task_created')
+    expect(detail).not.toContain('TEMP B-TREE')
+  })
+})
+
 describe('Durable transcript — rev cursor + delta (event-sourced)', () => {
   it('answers the global max rev and the snapshot order from indexes, not table scans', () => {
     // Every streamed write batch reads MAX(rev) across all tasks; without an

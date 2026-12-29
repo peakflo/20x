@@ -35,15 +35,27 @@ describe('flattenPanelScrollers', () => {
     expect(a.style.overflow).toBe('auto')
   })
 
-  it('skips scrollers inside hidden (kept-alive) task views without reading their geometry', () => {
-    const hidden = document.createElement('div')
-    hidden.setAttribute('data-canvas-full-view', 'hidden')
+  it.each(['warm', 'cold'])('skips scrollers inside %s (hidden, kept-alive) task views without reading their geometry', (state) => {
+    const content = document.createElement('div')
+    content.setAttribute('data-canvas-content-state', state)
+    const full = document.createElement('div')
+    full.setAttribute('data-canvas-full-view', '')
     const inner = scroller('overflow-y-auto', {})
     Object.defineProperty(inner, 'scrollHeight', { get: () => { throw new Error('forced layout') } })
-    hidden.append(inner)
-    const root = setup(hidden)
+    full.append(inner)
+    content.append(full)
+    const root = setup(content)
     expect(flattenPanelScrollers(root)).toHaveLength(0)
     expect(inner.style.overflow).toBe('')
+  })
+
+  it('flattens scrollers inside a live task view', () => {
+    const content = document.createElement('div')
+    content.setAttribute('data-canvas-content-state', 'live')
+    const inner = scroller('overflow-y-auto', { scrollHeight: 900, clientHeight: 300 })
+    content.append(inner)
+    const root = setup(content)
+    expect(flattenPanelScrollers(root)).toHaveLength(1)
   })
 
   it('ignores scrollers outside canvas panels and ones without overflow', () => {
