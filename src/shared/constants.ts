@@ -27,6 +27,9 @@ export enum TaskStatus {
   ModelError = 'model_error'
 }
 
+/** Closed/terminal statuses — see `isTaskClosed`. Exported for SQL `IN (...)` filters. */
+export const CLOSED_TASK_STATUSES = [TaskStatus.Completed, TaskStatus.Cancelled, TaskStatus.Expired] as const
+
 export function isTaskClosed(status: string): boolean {
   return status === TaskStatus.Completed || status === TaskStatus.Cancelled || status === TaskStatus.Expired
 }

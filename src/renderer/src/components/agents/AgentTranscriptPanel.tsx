@@ -1,6 +1,6 @@
 import React, { useId, useRef, useEffect, useLayoutEffect, useState, useMemo, useCallback } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { StopCircle, Loader2, Terminal, Send, ChevronRight, ChevronDown, Wrench, AlertTriangle, CheckCircle2, Circle, Clock, RotateCcw, ListTodo, FileText, ArrowDown, ArrowUp, Paperclip, Pencil, Search, X, Image as ImageIcon, GitPullRequest, MonitorPlay } from 'lucide-react'
+import { StopCircle, Loader2, Terminal, Send, ChevronRight, ChevronDown, Wrench, AlertTriangle, CheckCircle2, Circle, Clock, RotateCcw, ListTodo, FileText, ArrowDown, ArrowUp, Paperclip, Pencil, Search, X, Image as ImageIcon, GitPullRequest, MonitorPlay, Bot } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Markdown } from '@/components/ui/Markdown'
 import type { AgentMessage } from '@/hooks/use-agent-session'
@@ -14,6 +14,7 @@ import { canAcceptSuggestion, withPromptSuggestion } from '@shared/prompt-sugges
 import { useArtifactStore } from '@/stores/artifact-store'
 import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifacts'
 import { findChatScadArtifact } from '@shared/scad-chat'
+import { isSystemGeneratedMessage } from '@shared/system-authority'
 import { InlineScadPreview } from '@/components/artifacts/viewers/InlineScadPreview'
 import { VoiceMicButton } from '@/components/voice/VoiceMicButton'
 import { SpeakMessageButton } from '@/components/voice/SpeakMessageButton'
@@ -721,8 +722,11 @@ function MessageBubble({ message, onAnswer, canAnswerQuestion = false, searchQue
     return null
   }
 
-  const isUser = message.role === 'user'
-  const isSystem = message.role === 'system'
+  // Machine-authored prompts (heartbeat, coordinator wake-up) arrive with
+  // role=user but were not written by a human — never show them as the user's bubble.
+  const isAutomated = message.role === 'user' && isSystemGeneratedMessage(message.content)
+  const isUser = message.role === 'user' && !isAutomated
+  const isSystem = message.role === 'system' || isAutomated
   const isError = message.partType === 'error' || message.partType === 'retry'
   const scadArtifact = !isSystem && !isError && onOpenArtifact ? findChatScadArtifact(message, artifacts) : undefined
 
@@ -734,14 +738,22 @@ function MessageBubble({ message, onAnswer, canAnswerQuestion = false, searchQue
             ? 'w-full text-red-200 border-l border-red-500/40 pl-3 py-1'
             : isUser
               ? 'max-w-[90%] rounded-md px-3 py-2 bg-secondary text-foreground'
-              : isSystem
-                ? 'w-full text-yellow-200 border-l border-yellow-500/40 pl-3 py-1'
-                : 'w-full text-foreground/80 py-1'
+              : isAutomated
+                ? 'w-full text-muted-foreground border-l border-sky-500/40 bg-sky-500/5 pl-3 py-1'
+                : isSystem
+                  ? 'w-full text-yellow-200 border-l border-yellow-500/40 pl-3 py-1'
+                  : 'w-full text-foreground/80 py-1'
         }`}
+        data-automated-message={isAutomated || undefined}
       >
         {isError && (
           <span className="text-[10px] text-red-400 flex items-center gap-1 mb-1">
             <AlertTriangle className="h-3 w-3" /> Error
+          </span>
+        )}
+        {isAutomated && (
+          <span className="text-[10px] text-sky-400 flex items-center gap-1 mb-1">
+            <Bot className="h-3 w-3" /> Automated system message — not from a human
           </span>
         )}
         <Markdown size="sm" highlightQuery={searchQuery}>{message.content}</Markdown>

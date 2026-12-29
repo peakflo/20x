@@ -7,7 +7,7 @@ import { app, safeStorage } from 'electron'
 import { join } from 'path'
 import { existsSync, mkdirSync, rmSync } from 'fs'
 import { createId } from '@paralleldrive/cuid2'
-import { TaskStatus } from '../shared/constants'
+import { TaskStatus, CLOSED_TASK_STATUSES } from '../shared/constants'
 import { desktopBrandName } from './brand'
 import type { ReasoningEffort } from '../shared/reasoning-effort'
 import type { SpeedMode } from '../shared/ultrafast'
@@ -3620,15 +3620,15 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
       WHERE t.heartbeat_enabled = 1
         AND t.heartbeat_next_check_at IS NOT NULL
         AND t.heartbeat_next_check_at <= ?
-        AND t.status != ?
+        AND t.status NOT IN (?, ?, ?)
         AND (
           t.parent_task_id IS NULL
           OR NOT EXISTS (
-            SELECT 1 FROM tasks p WHERE p.id = t.parent_task_id AND p.status = ?
+            SELECT 1 FROM tasks p WHERE p.id = t.parent_task_id AND p.status IN (?, ?, ?)
           )
         )
       ORDER BY t.heartbeat_next_check_at ASC
-    `).all(now, TaskStatus.Completed, TaskStatus.Completed) as TaskRow[]
+    `).all(now, ...CLOSED_TASK_STATUSES, ...CLOSED_TASK_STATUSES) as TaskRow[]
     return rows.map(deserializeTask)
   }
 

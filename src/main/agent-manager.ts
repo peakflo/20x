@@ -489,6 +489,13 @@ export class AgentManager extends EventEmitter {
    *  several subtasks finishing at once produce a single wake-up). */
   private wakingParents: Set<string> = new Set()
 
+  /** Wake-up deliveries already sent, keyed by delivery id → timestamp. Stops the
+   *  same subtask state from being re-sent to a parent when several routes
+   *  (status update, session idle, auto-complete) report the same transition. */
+  private deliveredWakeups: Map<string, number> = new Map()
+  private static readonly WAKEUP_DEDUPE_WINDOW_MS = 30 * 60 * 1000 // 30 minutes
+  private static readonly WAKEUP_DEDUPE_MAX_ENTRIES = 500
+
   /** Sessions currently being re-registered for polling after late adapter data
    *  (dedupe guard so a burst of buffered messages produces a single wake-up). */
   private wakingSessions = new WeakMap<AgentSession, { pending: boolean }>()
@@ -4445,7 +4452,12 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     return sessionId
   }
 
-  async continueTask(taskId: string, message: string, attachments?: MessageAttachmentRef[], opts: { automatic?: boolean; caller?: string; agentId?: string } = {}): Promise<{ newSessionId: string }> {
+  async continueTask(
+    taskId: string,
+    message: string,
+    attachments?: MessageAttachmentRef[],
+    opts: { automatic?: boolean; caller?: string; agentId?: string; onSendError?: (error: unknown) => void } = {}
+  ): Promise<{ newSessionId: string }> {
     const resolved = await this.withTaskSessionLock(taskId, async () => {
       const live = this.findSessionByTaskId(taskId)
       const task = this.db.getTask(taskId)
@@ -4459,7 +4471,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     })
     const { sessionId, session } = resolved
     this.dispatchInitialTaskPrompt(sessionId)
-    this.doSendAdapterMessage(session, sessionId, message, attachments, opts.automatic ? { automatic: true } : {}).catch(error => this.handleSessionError(sessionId, session, error))
+    this.doSendAdapterMessage(session, sessionId, message, attachments, opts.automatic ? { automatic: true } : {}).catch(error => {
+      this.handleSessionError(sessionId, session, error)
+      opts.onSendError?.(error)
+    })
     return { newSessionId: sessionId }
   }
 
@@ -4713,7 +4728,7 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
   async notifyParentOfSubtaskCompletion(parentTaskId: string, subtaskId: string): Promise<void> {
     const parentTask = this.db.getTask(parentTaskId)
     if (!parentTask) return
-    if (parentTask.status === TaskStatus.Completed) return
+    if (isTaskClosed(parentTask.status)) return
 
     const live = this.findSessionByTaskId(parentTaskId)
     if (live && live.session.status !== 'idle') {
@@ -4744,16 +4759,18 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     if (this.wakingParents.has(parentTaskId)) return
     this.wakingParents.add(parentTaskId)
     try {
-      // Do not ask the coordinator to review completed subtasks again.
-      const pendingSubtasks = subtasks.filter((s) => s.status !== TaskStatus.Completed)
+      // Do not ask the coordinator to review closed (completed / cancelled /
+      // expired) subtasks again.
+      const pendingSubtasks = subtasks.filter((s) => !isTaskClosed(s.status))
       const summary = pendingSubtasks
         .map((s) => `- "${s.title}" (id: ${s.id}) → ${s.status}`)
         .join('\n') || 'No subtasks remain open.'
       // A subtask stuck in model_error will never move itself to
       // ready_for_review/completed — it needs the coordinator's attention,
-      // not more waiting — so it counts as terminal here too.
+      // not more waiting — so it counts as terminal here too. Closed children
+      // (completed / cancelled / expired) are terminal as well.
       const allTerminal = subtasks.every(
-        (s) => s.status === TaskStatus.ReadyForReview || s.status === TaskStatus.Completed || s.status === TaskStatus.ModelError
+        (s) => s.status === TaskStatus.ReadyForReview || s.status === TaskStatus.ModelError || isTaskClosed(s.status)
       )
       const instructions = allTerminal
         ? `Use \`get_task\` / \`list_subtasks\` via the task-management MCP server to ` +
@@ -4762,16 +4779,32 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         : `Use \`get_task\` / \`list_subtasks\` via the task-management MCP server to review the ready subtask's outputs, ` +
           `then continue coordination: start the next not_started subtask, create follow-up subtasks if more work ` +
           `is needed, or consolidate results and complete the task.`
+      const trigger = subtasks.find((s) => s.id === subtaskId)
       const header = allTerminal
         ? 'All subtasks of this task have reached a terminal state.'
-        : 'No subtask of this task is in agent_working anymore — the last one reached ready_for_review.'
+        : `No subtask of this task is in agent_working anymore — ` +
+          `${trigger ? `subtask ${trigger.id} just reached ${trigger.status}` : 'the last working subtask finished'}; ` +
+          `other subtasks are still open.`
+      // Dedupe on the exact subtask state (status + last update per child), so the
+      // same transition reported by several routes wakes the parent once, while a
+      // child that is reworked and returns to review still produces a new wake-up.
+      const stateFingerprint = subtasks
+        .map((s) => `${s.id}:${s.status}:${s.updated_at ?? ''}`)
+        .join('|')
+      const deliveryId = computeDeliveryId(parentTaskId, `${header}\n${summary}\n${stateFingerprint}`)
+      const now = Date.now()
+      this.pruneDeliveredWakeups(now)
+      if (this.deliveredWakeups.has(deliveryId)) {
+        console.log(`[AgentManager] Wake-up ${deliveryId} for parent ${parentTaskId} already delivered — skipping duplicate`)
+        return
+      }
       // Subtask titles are agent-authored text. Fencing them and stating the authority
       // boundary keeps a wake-up from reading as a human go-ahead for privileged work.
       const message = buildSystemMessage(
         {
           origin: SystemMessageOrigin.Coordinator,
           taskId: parentTaskId,
-          deliveryId: computeDeliveryId(parentTaskId, `${header}\n${summary}`),
+          deliveryId,
           generatedAt: new Date().toISOString()
         },
         header,
@@ -4779,9 +4812,44 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
         instructions
       )
       console.log(`[AgentManager] Waking parent coordinator ${parentTaskId}: no subtask in agent_working (${subtasks.length} subtask(s))`)
-      await this.sendByTaskId(parentTaskId, message)
+      // The adapter send is fire-and-forget inside continueTask, so resolving here does
+      // not mean the message was delivered. Reserve the id now (blocks duplicate routes)
+      // and release it if the session cannot resume or the adapter send fails later, so
+      // the id does not block a later wake-up for the dedupe window. Only a failure that
+      // throws before the send (session cannot resume) is retried by the next trigger: a
+      // failed adapter send puts the parent session into `error` via handleSessionError,
+      // and later triggers return early for a non-idle session, so the parent stays
+      // asleep until a human uses Continue.
+      const reservedAt = Date.now()
+      this.deliveredWakeups.set(deliveryId, reservedAt)
+      const release = (): void => {
+        if (this.deliveredWakeups.get(deliveryId) === reservedAt) this.deliveredWakeups.delete(deliveryId)
+      }
+      try {
+        await this.sendByTaskId(parentTaskId, message, undefined, {
+          onSendError: (error) => {
+            console.warn(`[AgentManager] Wake-up ${deliveryId} for parent ${parentTaskId} failed to send — parent session is now in error state and needs a manual Continue (no automatic retry):`, error)
+            release()
+          }
+        })
+      } catch (error) {
+        release()
+        throw error
+      }
     } finally {
       this.wakingParents.delete(parentTaskId)
+    }
+  }
+
+  /** Drop expired wake-up delivery ids and cap the map size (oldest first). */
+  private pruneDeliveredWakeups(now: number): void {
+    for (const [id, at] of this.deliveredWakeups) {
+      if (now - at > AgentManager.WAKEUP_DEDUPE_WINDOW_MS) this.deliveredWakeups.delete(id)
+    }
+    while (this.deliveredWakeups.size >= AgentManager.WAKEUP_DEDUPE_MAX_ENTRIES) {
+      const oldest = this.deliveredWakeups.keys().next().value
+      if (oldest === undefined) break
+      this.deliveredWakeups.delete(oldest)
     }
   }
 
@@ -5226,14 +5294,25 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
     // occurrence done while none of the actual work had run. Park it in review
     // instead; the parent is woken again by notifyParentOfSubtaskCompletion
     // once every child reaches a terminal state, and completes then.
-    const pendingSubtasks = this.db.getSubtasks(taskId).filter(
-      (subtask) =>
-        subtask.status !== TaskStatus.Completed && subtask.status !== TaskStatus.ReadyForReview
+    //
+    // Closed children (completed / cancelled / expired) and children in review
+    // do not block: a cancelled or expired child will never run, so waiting on
+    // it would park the parent forever. But if EVERY child was cancelled or
+    // expired, none of the delegated work actually ran — that is not a finished
+    // coordinator, so it is left for a human to review rather than auto-closed.
+    const subtasks = this.db.getSubtasks(taskId)
+    const pendingSubtasks = subtasks.filter(
+      (subtask) => !isTaskClosed(subtask.status) && subtask.status !== TaskStatus.ReadyForReview
     )
-    if (pendingSubtasks.length > 0) {
+    const allChildrenAbandoned =
+      subtasks.length > 0 &&
+      subtasks.every((subtask) => subtask.status === TaskStatus.Cancelled || subtask.status === TaskStatus.Expired)
+    if (pendingSubtasks.length > 0 || allChildrenAbandoned) {
       console.log(
-        `[AgentManager] Task ${taskId} completes without review, but ${pendingSubtasks.length} ` +
-        `subtask(s) have not finished — leaving it for review`
+        allChildrenAbandoned
+          ? `[AgentManager] Task ${taskId} completes without review, but every subtask was cancelled or expired — leaving it for review`
+          : `[AgentManager] Task ${taskId} completes without review, but ${pendingSubtasks.length} ` +
+            `subtask(s) have not finished — leaving it for review`
       )
       if (task.status !== TaskStatus.ReadyForReview) {
         this.db.updateTask(taskId, { status: TaskStatus.ReadyForReview })
@@ -5664,9 +5743,10 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
   async sendByTaskId(
     taskId: string,
     message: string,
-    attachments?: MessageAttachmentRef[]
+    attachments?: MessageAttachmentRef[],
+    opts: { onSendError?: (error: unknown) => void } = {}
   ): Promise<{ sessionId: string | null; newSessionId?: string }> {
-    const result = await this.continueTask(taskId, message, attachments, { caller: 'sendByTaskId' })
+    const result = await this.continueTask(taskId, message, attachments, { caller: 'sendByTaskId', onSendError: opts.onSendError })
     return { sessionId: result.newSessionId, ...result }
   }
 
@@ -7068,8 +7148,10 @@ Important:
 
   private canRunHeartbeatForTask(taskId: string): boolean {
     const task = this.db.getTask(taskId)
-    if (!task?.heartbeat_enabled || task.status === TaskStatus.Completed) return false
-    return !task.parent_task_id || this.db.getTask(task.parent_task_id)?.status !== TaskStatus.Completed
+    if (!task?.heartbeat_enabled || isTaskClosed(task.status)) return false
+    if (!task.parent_task_id) return true
+    const parent = this.db.getTask(task.parent_task_id)
+    return !parent || !isTaskClosed(parent.status)
   }
 
   /** Check whether the task workspace has useful heartbeat instructions. */
@@ -7086,6 +7168,13 @@ Important:
     }
   }
 
+  /** True when the task has a parent and that parent is completed, cancelled or expired. */
+  private isParentClosed(parentTaskId: string | null | undefined): boolean {
+    if (!parentTaskId) return false
+    const parent = this.db.getTask(parentTaskId)
+    return !!parent && isTaskClosed(parent.status)
+  }
+
   /** Auto-enable only when the agent added a useful heartbeat file in this turn. */
   private autoEnableHeartbeat(session: AgentSession): void {
     const taskId = session.taskId
@@ -7093,8 +7182,7 @@ Important:
     if (session.heartbeatDisableVersionAtTurnStart !== this.db.getSetting(`heartbeat-manual-disable:${taskId}`)) return
 
     const task = this.db.getTask(taskId)
-    if (!task || task.status === TaskStatus.Completed ||
-      (task.parent_task_id && this.db.getTask(task.parent_task_id)?.status === TaskStatus.Completed)) return
+    if (!task || isTaskClosed(task.status) || this.isParentClosed(task.parent_task_id)) return
 
     const defaultInterval = parseInt(this.db.getSetting('heartbeat_default_interval') || '30', 10)
     const nextCheck = new Date(Date.now() + defaultInterval * 60_000)
@@ -7645,8 +7733,8 @@ Important:
       const newQuestions = output.sessionId ? parts.filter(part => this.pushEvents.questionStarted(output.sessionId!, part)) : []
       if (output.taskId && newQuestions.length > 0) {
         const task = this.db.getTask(output.taskId)
-        const parentCompleted = task?.parent_task_id && this.db.getTask(task.parent_task_id)?.status === TaskStatus.Completed
-        if (task && !parentCompleted && !task.id.startsWith('heartbeat-') && task.id !== 'mastermind-session') {
+        const parentClosed = this.isParentClosed(task?.parent_task_id)
+        if (task && !parentClosed && !task.id.startsWith('heartbeat-') && task.id !== 'mastermind-session') {
           const isWindowInactive = !this.mainWindow || this.mainWindow.isDestroyed() || !this.mainWindow.isFocused()
           if (isWindowInactive) {
             for (let i = 0; i < newQuestions.length; i++) {
@@ -7682,8 +7770,8 @@ Important:
         const isWindowInactive = !this.mainWindow || this.mainWindow.isDestroyed() || !this.mainWindow.isFocused()
         if (pushEvent && taskId && isWindowInactive) {
           const task = this.db.getTask(taskId)
-          const parentCompleted = task?.parent_task_id && this.db.getTask(task.parent_task_id)?.status === TaskStatus.Completed
-          if (task && !parentCompleted && !taskId.startsWith('heartbeat-') && taskId !== 'mastermind-session') {
+          const parentClosed = this.isParentClosed(task?.parent_task_id)
+          if (task && !parentClosed && !taskId.startsWith('heartbeat-') && taskId !== 'mastermind-session') {
             void sendMobilePush(this.db, pushEvent, taskId, task.title).catch(error => console.error('[MobilePush] Send failed:', error))
           }
         }
@@ -7703,12 +7791,10 @@ Important:
               const task = taskId ? this.db.getTask(taskId) : undefined
               const taskTitle = task?.title
 
-              // Skip notifications for subtasks whose parent task is already completed
-              if (task?.parent_task_id) {
-                const parentTask = this.db.getTask(task.parent_task_id)
-                if (parentTask?.status === TaskStatus.Completed) {
-                  return
-                }
+              // Skip notifications for subtasks whose parent task is already closed
+              // (completed / cancelled / expired).
+              if (this.isParentClosed(task?.parent_task_id)) {
+                return
               }
 
               let title: string

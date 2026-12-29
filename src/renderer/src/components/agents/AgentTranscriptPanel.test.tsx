@@ -6,6 +6,7 @@ import { onShortcutFeedback } from '@/lib/keyboard-shortcuts'
 import { usePromptSuggestionStore } from '@/stores/prompt-suggestion-store'
 import { useArtifactStore } from '@/stores/artifact-store'
 import { ArtifactContentKind, ArtifactType, type Artifact } from '@shared/artifacts'
+import { SYSTEM_MESSAGE_MARKER } from '@shared/system-authority'
 
 const virtualizerOptions = vi.hoisted(() => vi.fn())
 const scrollToIndex = vi.hoisted(() => vi.fn())
@@ -350,6 +351,29 @@ describe('AgentTranscriptPanel message layout', () => {
     expect(agentMessage).not.toHaveClass('rounded-md')
     expect(userMessage).toHaveClass('rounded-md')
     expect(userMessage).toHaveClass('bg-secondary')
+  })
+
+  it('renders a machine-authored role=user prompt as an automated system message, not a user bubble', () => {
+    render(
+      <AgentTranscriptPanel
+        messages={[
+          {
+            id: 'auto-1',
+            role: 'user',
+            content: `${SYSTEM_MESSAGE_MARKER}\nHeartbeat findings body`,
+            timestamp: new Date(),
+            partType: 'text'
+          }
+        ]}
+        status={SessionStatus.IDLE}
+        onStop={() => undefined}
+      />
+    )
+
+    const bubble = screen.getByText(/Heartbeat findings body/).closest('.overflow-hidden')
+    expect(bubble).toHaveAttribute('data-automated-message', 'true')
+    expect(bubble).not.toHaveClass('bg-secondary')
+    expect(screen.getByText(/Automated system message — not from a human$/)).toBeInTheDocument()
   })
 
   it('stacks measured transcript rows in normal flow so a tall message cannot be overlaid', () => {
