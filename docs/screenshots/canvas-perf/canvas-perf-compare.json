@@ -1,0 +1,498 @@
+{
+ "scenarios": [
+  {
+   "name": "Fast pan across the whole canvas",
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "before": {
+      "median": 208.2,
+      "p95": 516.6,
+      "n": 24
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 132
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "before": {
+      "median": 225.0,
+      "p95": 550.0,
+      "n": 24
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 132
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "before": {
+      "median": 75.7,
+      "p95": 75.7,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Panels that crossed the screen without drawing anything",
+     "unit": "count",
+     "before": {
+      "median": 18.0,
+      "p95": 18.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "before": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 6
+     },
+     "after": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 6
+     },
+     "lowerIsBetter": false
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "before": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 6
+     },
+     "after": {
+      "median": 16.8,
+      "p95": 16.8,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "after": {
+      "median": 200.4,
+      "p95": 201.4,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "before": {
+      "median": 122.8,
+      "p95": 148.7,
+      "n": 6
+     },
+     "after": {
+      "median": 144.2,
+      "p95": 201.6,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    }
+   ]
+  },
+  {
+   "name": "Zoom out to fit all, then back in",
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "before": {
+      "median": 266.7,
+      "p95": 716.6,
+      "n": 108
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 108
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "before": {
+      "median": 466.6,
+      "p95": 800.0,
+      "n": 108
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 16.7,
+      "n": 24
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Full task view drawn after zooming back in past 45%",
+     "unit": "ms",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 36
+     },
+     "after": {
+      "median": 50.0,
+      "p95": 116.7,
+      "n": 36
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "On-screen panel frames with no content",
+     "unit": "%",
+     "before": {
+      "median": 21.1,
+      "p95": 21.7,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Panels that crossed the screen without drawing anything",
+     "unit": "count",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Average FPS during the gesture",
+     "unit": "fps",
+     "before": {
+      "median": 51.6,
+      "p95": 53.5,
+      "n": 6
+     },
+     "after": {
+      "median": 60.0,
+      "p95": 60.0,
+      "n": 6
+     },
+     "lowerIsBetter": false
+    },
+    {
+     "name": "p95 frame time during the gesture",
+     "unit": "ms",
+     "before": {
+      "median": 33.5,
+      "p95": 50.0,
+      "n": 6
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 16.8,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "React commits per second during the gesture",
+     "unit": "commits/s",
+     "before": {
+      "median": 46.6,
+      "p95": 46.7,
+      "n": 6
+     },
+     "after": {
+      "median": 54.5,
+      "p95": 56.1,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "before": {
+      "median": 2.0,
+      "p95": 2.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "before": {
+      "median": 130.5,
+      "p95": 151.5,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "before": {
+      "median": 129.1,
+      "p95": 158.0,
+      "n": 6
+     },
+     "after": {
+      "median": 135.5,
+      "p95": 152.8,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    }
+   ]
+  },
+  {
+   "name": "Jump to a far panel",
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 12
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 12
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "before": {
+      "median": 33.4,
+      "p95": 33.4,
+      "n": 12
+     },
+     "after": {
+      "median": 16.7,
+      "p95": 33.4,
+      "n": 12
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "before": {
+      "median": 154.4,
+      "p95": 168.5,
+      "n": 6
+     },
+     "after": {
+      "median": 149.9,
+      "p95": 181.5,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    }
+   ]
+  },
+  {
+   "name": "First open of the canvas",
+   "metrics": [
+    {
+     "name": "Content first paint (preview or full view) after a panel enters the screen",
+     "unit": "ms",
+     "before": {
+      "median": 38.0,
+      "p95": 48.0,
+      "n": 12
+     },
+     "after": {
+      "median": 37.2,
+      "p95": 45.4,
+      "n": 12
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Full task view drawn after a panel enters the screen",
+     "unit": "ms",
+     "before": {
+      "median": 88.1,
+      "p95": 114.7,
+      "n": 12
+     },
+     "after": {
+      "median": 89.6,
+      "p95": 95.3,
+      "n": 12
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Long tasks over 50 ms",
+     "unit": "count",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "Long task time over 50 ms tasks",
+     "unit": "ms",
+     "before": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "after": {
+      "median": 0.0,
+      "p95": 0.0,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    },
+    {
+     "name": "JS heap used at the end",
+     "unit": "MB",
+     "before": {
+      "median": 147.3,
+      "p95": 170.0,
+      "n": 6
+     },
+     "after": {
+      "median": 137.2,
+      "p95": 186.7,
+      "n": 6
+     },
+     "lowerIsBetter": true
+    }
+   ]
+  }
+ ],
+ "env": {
+  "machine": "Apple M1 Pro, 10 cores, 32 GB, macOS 27.2.1; Chromium 161 (Playwright, headless), 1440x900 @2x; shared machine under load (load average 25-70)",
+  "panels": 48,
+  "scene": "48 task panels (8x6 grid, 1020x780 each), real InfiniteCanvas/CanvasPanel/TaskWorkspace, production React build; every 3rd task has a 240-message transcript, others 60; transcript IPC stubbed with an 8 ms delay",
+  "runs": 6,
+  "method": "before/after runs interleaved (ABBA) on the same page and machine; content times pooled per panel across runs, other metrics per run; times are measured at rAF granularity (16.7 ms steps)",
+  "commitBefore": "755bf2c3",
+  "commitAfter": "a69e51ab"
+ }
+}
