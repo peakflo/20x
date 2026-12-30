@@ -22,6 +22,12 @@ interface CanvasPanelsLayerProps {
   containerWidth: number
   containerHeight: number
   commitViewport: () => void
+  /**
+   * False while another view (dashboard, tasks…) is shown: the canvas stays
+   * mounted under `visibility: hidden`, so plan and mount nothing until it is
+   * shown again.
+   */
+  active?: boolean
 }
 
 const EMPTY_PLAN: ContentPlan = { modes: {}, mounted: [], pending: false, detailed: false }
@@ -53,6 +59,7 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   containerWidth,
   containerHeight,
   commitViewport,
+  active = true,
 }: CanvasPanelsLayerProps) {
   const planRef = useRef<ContentPlan>(EMPTY_PLAN)
 
@@ -98,8 +105,10 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
 
   const stepRef = useRef(step)
   stepRef.current = step
+  const activeRef = useRef(active)
+  activeRef.current = active
   function schedule() {
-    if (frameRef.current != null) return
+    if (frameRef.current != null || !activeRef.current) return
     frameRef.current = requestAnimationFrame((ts) => {
       frameRef.current = null
       const m = motionRef.current
@@ -114,11 +123,18 @@ export const CanvasPanelsLayer = memo(function CanvasPanelsLayer({
   // changes: plan now and mount synchronously, before paint. (The live
   // viewport is republished after this commit, so use the committed one.)
   useLayoutEffect(() => {
+    if (!active) {
+      // Hidden: stop following the viewport. Views already mounted stay as
+      // they are (hidden with the canvas) for an instant return.
+      if (frameRef.current != null) cancelAnimationFrame(frameRef.current)
+      frameRef.current = null
+      return
+    }
     const next = planFor(viewport)
     planRef.current = next
     canvasContentStore.apply(next.modes, true)
     if (next.pending) schedule()
-  }, [viewport, heavyPanels, selectedHeavyId, containerWidth, containerHeight, planFor])
+  }, [active, viewport, heavyPanels, selectedHeavyId, containerWidth, containerHeight, planFor])
 
   // Follow the live viewport, at most once per frame.
   useEffect(() => {

@@ -197,7 +197,7 @@ describe('InfiniteCanvas', () => {
       height: 300,
     })
     render(<InfiniteCanvas />)
-    expect(screen.getByText('My Task Panel')).toBeTruthy()
+    expect(screen.getAllByText('My Task Panel').length).toBeGreaterThan(0)
     expect(screen.getByText('Task')).toBeTruthy()
   })
 
@@ -227,7 +227,7 @@ describe('InfiniteCanvas', () => {
       })
 
       const { container } = render(<InfiniteCanvas />)
-      expect(screen.getByText('Far Away Task')).toBeTruthy()
+      expect(screen.getAllByText('Far Away Task').length).toBeGreaterThan(0)
       await waitFor(() => {
         expect(container.querySelector('[data-canvas-content-mounted="false"]')).toBeTruthy()
       })
@@ -290,6 +290,93 @@ describe('InfiniteCanvas', () => {
     } finally {
       globalThis.ResizeObserver = originalResizeObserver
     }
+  })
+
+  describe('while another view is shown', () => {
+    // The canvas stays mounted (under `visibility: hidden`) in the dashboard
+    // and tasks views. Task previews used to set `visibility: visible`, which
+    // overrode the hidden ancestor and painted them over the other view.
+    let originalResizeObserver: typeof ResizeObserver
+    beforeEach(() => {
+      originalResizeObserver = globalThis.ResizeObserver
+      globalThis.ResizeObserver = class {
+        private callback: ResizeObserverCallback
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback
+        }
+        observe() {
+          this.callback([{ contentRect: { width: 800, height: 600 } } as ResizeObserverEntry], this as ResizeObserver)
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+      taskStoreState.tasks = [
+        makeTask({ id: 'task-a', title: 'Alpha task', description: 'Alpha description' }),
+        makeTask({ id: 'task-b', title: 'Beta task', description: 'Beta description' }),
+      ]
+      const { addPanel } = useCanvasStore.getState()
+      addPanel({ type: 'task', title: 'Alpha task', refId: 'task-a', x: 0, y: 0, width: 300, height: 250 })
+      addPanel({ type: 'task', title: 'Beta task', refId: 'task-b', x: 400, y: 0, width: 300, height: 250 })
+    })
+    afterEach(() => {
+      globalThis.ResizeObserver = originalResizeObserver
+    })
+
+    it('paints nothing from the canvas and mounts no task view', async () => {
+      const { container, rerender } = render(
+        <div data-testid="route" style={{ visibility: 'hidden' }}><InfiniteCanvas active={false} /></div>
+      )
+      const previews = [...container.querySelectorAll<HTMLElement>('[data-canvas-preview]')]
+      expect(previews).toHaveLength(2)
+      // Nothing inside the canvas may opt back into visibility.
+      for (const el of container.querySelectorAll<HTMLElement>('[style]')) {
+        if (el.dataset.testid === 'route') continue
+        expect(el.style.visibility).not.toBe('visible')
+      }
+      for (const preview of previews) expect(window.getComputedStyle(preview).visibility).toBe('hidden')
+      // No planning while hidden: both panels are on screen, yet no full view mounts.
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+      const contents = [...container.querySelectorAll<HTMLElement>('[data-canvas-content-mounted]')]
+      expect(contents.map((el) => el.dataset.canvasContentMounted)).toEqual(['false', 'false'])
+      expect(container.querySelector('[data-canvas-full-view]')).toBeNull()
+
+      // Shown again: on-screen task views mount at once.
+      rerender(<div data-testid="route" style={{ visibility: 'visible' }}><InfiniteCanvas active /></div>)
+      await waitFor(() => {
+        expect(contents.map((el) => el.dataset.canvasContentMounted)).toEqual(['true', 'true'])
+      })
+      expect(contents.map((el) => el.dataset.canvasContentState)).toEqual(['live', 'live'])
+    })
+
+    it('shows each task its own title and description in its preview', () => {
+      const { container } = render(<InfiniteCanvas active={false} />)
+      const panels = [...container.querySelectorAll<HTMLElement>('[data-canvas-panel]')]
+      expect(panels).toHaveLength(2)
+      const [alpha, beta] = panels.map((panel) => panel.querySelector<HTMLElement>('[data-canvas-preview]')!)
+      expect(alpha.textContent).toContain('Alpha task')
+      expect(alpha.textContent).toContain('Alpha description')
+      expect(alpha.textContent).not.toContain('Beta')
+      expect(beta.textContent).toContain('Beta task')
+      expect(beta.textContent).toContain('Beta description')
+      expect(beta.textContent).not.toContain('Alpha')
+    })
+
+    it('loads a completed task that is not in the working set instead of showing a blank preview', async () => {
+      const ensureTask = vi.fn(async () => null)
+      taskStoreState.ensureTask = ensureTask
+      try {
+        useCanvasStore.getState().addPanel({ type: 'task', title: 'Done task', refId: 'task-done', x: 800, y: 0, width: 300, height: 250 })
+        const { container } = render(<InfiniteCanvas active={false} />)
+        const panels = [...container.querySelectorAll<HTMLElement>('[data-canvas-panel]')]
+        const done = panels[2].querySelector<HTMLElement>('[data-canvas-preview]')!
+        // The panel's own title until the task is loaded.
+        expect(done.textContent).toContain('Done task')
+        await waitFor(() => expect(ensureTask).toHaveBeenCalledWith('task-done'))
+        expect(ensureTask).not.toHaveBeenCalledWith('task-a')
+      } finally {
+        taskStoreState.ensureTask = async () => null
+      }
+    })
   })
 
   it('uses task status color coding for task panels and minimap rectangles', () => {

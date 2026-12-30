@@ -726,7 +726,7 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
           style={hideContent ? FROZEN_CONTENT_STYLE : undefined}
         >
           {!suspendHeavyContent && panelContent}
-          {panel.type === 'task' && panel.refId && <TaskPanelPreview taskId={panel.refId} />}
+          {panel.type === 'task' && panel.refId && <TaskPanelPreview taskId={panel.refId} fallbackTitle={panel.title} />}
         </div>
       )}
 

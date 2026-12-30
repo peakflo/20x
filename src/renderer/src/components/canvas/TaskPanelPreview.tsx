@@ -3,9 +3,13 @@ import { useTaskStore } from '@/stores/task-store'
 import { getCanvasTaskStatusStyle } from './canvas-status-style'
 import { getTaskPreview, requestTaskPreview, subscribeTaskPreview } from './task-preview-cache'
 
-/** Skip layout/paint of previews that are off screen (the canvas holds many). */
+/**
+ * Skip layout/paint of previews that are off screen (the canvas holds many).
+ * Never set `visibility` here: the canvas stays mounted under
+ * `visibility: hidden` while another view is shown, and a `visible` override
+ * would paint the previews on top of that view.
+ */
 const PREVIEW_STYLE: CSSProperties = {
-  visibility: 'visible',
   contentVisibility: 'auto',
   containIntrinsicSize: 'auto 600px',
 }
@@ -16,16 +20,24 @@ const PREVIEW_STYLE: CSSProperties = {
  * off screen, zoomed out below CONTENT_LOD_ZOOM, or still queued to mount.
  * Large type so it stays readable when zoomed out.
  */
-export const TaskPanelPreview = memo(function TaskPanelPreview({ taskId }: { taskId: string }) {
-  const title = useTaskStore((s) => s.tasks.find((t) => t.id === taskId)?.title)
-  const status = useTaskStore((s) => s.tasks.find((t) => t.id === taskId)?.status)
-  const description = useTaskStore((s) => s.tasks.find((t) => t.id === taskId)?.description)
-  const updatedAt = useTaskStore((s) => s.tasks.find((t) => t.id === taskId)?.updated_at)
+export const TaskPanelPreview = memo(function TaskPanelPreview({ taskId, fallbackTitle }: { taskId: string; fallbackTitle?: string }) {
+  const task = useTaskStore((s) => s.tasks.find((t) => t.id === taskId))
+  const title = task?.title ?? fallbackTitle
+  const status = task?.status
+  const description = task?.description
+  const updatedAt = task?.updated_at
   const style = getCanvasTaskStatusStyle(status)
   const subscribe = useCallback((listener: () => void) => subscribeTaskPreview(taskId, listener), [taskId])
   const lines = useSyncExternalStore(subscribe, () => getTaskPreview(taskId))
   // Tasks never opened in this session: fetch their last lines (batched).
   useEffect(() => requestTaskPreview(taskId, updatedAt), [taskId, updatedAt])
+  // Completed tasks are not preloaded (see task-store): load this one, or its
+  // preview stays blank until the full view mounts.
+  const ensureTask = useTaskStore((s) => s.ensureTask)
+  const taskMissing = !task
+  useEffect(() => {
+    if (taskMissing && typeof ensureTask === 'function') void ensureTask(taskId)
+  }, [taskMissing, taskId, ensureTask])
 
   return (
     <div

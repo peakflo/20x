@@ -246,6 +246,15 @@ function getOffscreenBeacon(
   }
 }
 
+interface InfiniteCanvasProps {
+  /**
+   * False while another view is shown. The canvas stays mounted (under
+   * `visibility: hidden`) so browser and terminal panels survive navigation,
+   * but plans and mounts no panel content until it is shown again.
+   */
+  active?: boolean
+}
+
 /**
  * InfiniteCanvas — the main canvas screen.
  *
@@ -260,7 +269,7 @@ function getOffscreenBeacon(
  * - Panel connections (visual edges)
  * - Snap guides during drag
  */
-export function InfiniteCanvas() {
+export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
   const containerRef = useRef<HTMLDivElement>(null)
   const previousTaskStatusRef = useRef(new Map<string, TaskStatus>())
   const viewport = useCanvasStore((s) => s.viewport)
@@ -1104,6 +1113,7 @@ export function InfiniteCanvas() {
             containerWidth={containerSize.width}
             containerHeight={containerSize.height}
             commitViewport={commitViewport}
+            active={active}
           />
         </div>
 

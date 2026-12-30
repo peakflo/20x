@@ -71,6 +71,8 @@ export function AppLayout() {
   const sidebarView = useUIStore((s) => s.sidebarView)
   const setSidebarView = useUIStore((s) => s.setSidebarView)
   const activeModal = useUIStore((s) => s.activeModal)
+  /** The canvas stays mounted in every view; it is only shown (and does work) here. */
+  const canvasShown = sidebarView === 'canvas' && activeModal !== 'settings'
   const desktopBackdrop = useThemeStore((s) => s.desktopBackdrop)
   const glassOpacity = useThemeStore((s) => s.glassOpacity)
   const themeMode = useThemeStore((s) => s.mode)
@@ -899,10 +901,10 @@ export function AppLayout() {
             {/* Canvas — always mounted so iframes/terminals survive navigation */}
             <div
               className="absolute inset-0"
-              style={{ visibility: sidebarView === 'canvas' && activeModal !== 'settings' ? 'visible' : 'hidden' }}
+              style={{ visibility: canvasShown ? 'visible' : 'hidden' }}
             >
               <Suspense fallback={null}>
-                <InfiniteCanvas />
+                <InfiniteCanvas active={canvasShown} />
               </Suspense>
             </div>
 
