@@ -1880,6 +1880,9 @@ export function registerIpcHandlers(
 
   ipcMain.handle('enterprise:apiRequest', async (_, method: string, path: string, body?: unknown) => {
     if (!enterpriseAuth) throw new Error('Enterprise auth not available')
+    if (method === 'GET' && path === '/api/20x/ai-gateway/usage') {
+      return enterpriseAuth.getAiGatewayUsage()
+    }
     return await enterpriseAuth.apiRequest(method, path, body)
   })
 

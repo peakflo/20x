@@ -106,6 +106,7 @@ export class EnterpriseAuthInvalidError extends Error {
 type RefreshErrorLike = { message?: string; status?: number; code?: string; name?: string } | null
 
 interface EnterpriseAiGatewayVirtualKeyResponse {
+  tenantId?: string
   apiKey: string
   baseUrl: string
   keyName?: string | null
@@ -869,6 +870,47 @@ export class EnterpriseAuth {
     return jwt
   }
 
+  private usagePoll?: { scope: string; request: Promise<unknown> }
+
+  // Keep key recovery in the main process. The renderer only receives usage.
+  async getAiGatewayUsage(): Promise<unknown> {
+    const scope = this.gatewayScope()
+    if (!scope) return this.apiRequest('GET', '/api/20x/ai-gateway/usage')
+    if (this.usagePoll?.scope === scope) return this.usagePoll.request
+    const request = this.pollGatewayUsage(scope)
+    this.usagePoll = { scope, request }
+    try {
+      return await request
+    } finally {
+      if (this.usagePoll?.request === request) this.usagePoll = undefined
+    }
+  }
+
+  private gatewayScope(): string | null {
+    const tenant = this.db.getSetting(KEYS.TENANT_ID)
+    const user = this.db.getSetting(KEYS.USER_ID)
+    return tenant && user ? JSON.stringify([tenant, user]) : null
+  }
+
+  private async pollGatewayUsage(scope: string): Promise<unknown> {
+    const path = '/api/20x/ai-gateway/usage'
+    const usage = await this.apiRequest('GET', path) as { active?: boolean; keyStatus?: string } | null
+    if (scope !== this.gatewayScope()) return null
+    if (usage?.active !== true || usage.keyStatus !== 'retired') return usage
+
+    // Only a confirmed migration retirement can initiate a refresh. The
+    // ordinary virtual-key endpoint rechecks the subscription and company.
+    try {
+      await this.fetchAndStoreAiGatewayVirtualKey(true)
+      if (scope !== this.gatewayScope()) return null
+      const updated = await this.apiRequest('GET', path)
+      return scope === this.gatewayScope() ? updated : null
+    } catch {
+      this.logAuthEvent('ai_gateway_retired_key_refresh_failed')
+      return scope === this.gatewayScope() ? usage : null
+    }
+  }
+
   /**
    * Re-fetch and store the AI gateway virtual key from the backend.
    * Exposed publicly so callers (e.g. IPC handlers, adapter error recovery)
@@ -878,11 +920,17 @@ export class EnterpriseAuth {
     return this.fetchAndStoreAiGatewayVirtualKey()
   }
 
-  private async fetchAndStoreAiGatewayVirtualKey(): Promise<void> {
+  private async fetchAndStoreAiGatewayVirtualKey(requireTenant = false): Promise<void> {
+    const scope = this.gatewayScope()
+    const tenant = this.db.getSetting(KEYS.TENANT_ID)
     const result = await this.apiRequest('GET', '/api/20x/ai-gateway/virtual-key') as EnterpriseAiGatewayVirtualKeyResponse
 
     if (!result?.apiKey || !result?.baseUrl) {
       throw new Error('Failed to fetch AI gateway virtual key')
+    }
+
+    if (scope !== this.gatewayScope() || ((requireTenant || result.tenantId) && result.tenantId !== tenant)) {
+      throw new Error('AI gateway account changed')
     }
 
     this.logAuthEvent('ai_gateway_virtual_key_received', {
@@ -893,6 +941,7 @@ export class EnterpriseAuth {
     })
 
     const models = await this.fetchAiGatewayModels(result)
+    if (scope !== this.gatewayScope()) throw new Error('AI gateway account changed')
 
     this.logAuthEvent('ai_gateway_models_stored', {
       modelCount: models.length,

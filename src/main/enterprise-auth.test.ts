@@ -694,3 +694,71 @@ describe('EnterpriseAuth — selectTenant session restoration', () => {
     ).toBe(true)
   })
 })
+
+describe('desktop usage polling after key retirement', () => {
+  const retired = { active: true, usage: null, keyStatus: 'retired' }
+  const key = { tenantId: 'a', apiKey: 'new-secret', baseUrl: 'https://gateway.example' }
+  let db: MockDb
+  let auth: EnterpriseAuth
+
+  beforeEach(() => {
+    db = new MockDb()
+    db.setSetting('enterprise_tenant_id', 'a')
+    db.setSetting('enterprise_user_id', 'user')
+    auth = new EnterpriseAuth(db as never)
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ id: 'model' }] })))
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('coalesces concurrent polls, stores the replacement and only returns usage', async () => {
+    const fresh = { active: true, usage: { percentUsed: 5 } }
+    const api = vi.spyOn(auth, 'apiRequest').mockResolvedValueOnce(retired)
+      .mockResolvedValueOnce(key).mockResolvedValueOnce(fresh)
+    expect(await Promise.all([auth.getAiGatewayUsage(), auth.getAiGatewayUsage()])).toEqual([fresh, fresh])
+    expect(api.mock.calls.map(([, path]) => path)).toEqual([
+      '/api/20x/ai-gateway/usage', '/api/20x/ai-gateway/virtual-key', '/api/20x/ai-gateway/usage'
+    ])
+    expect(readEnterpriseAiGatewayConfig(db as never)?.apiKey).toBe(key.apiKey)
+  })
+
+  it.each([
+    { active: true, usage: null },
+    { ...retired, active: false },
+    { ...retired, keyStatus: 'blocked' },
+    { ...retired, keyStatus: 'unavailable' }
+  ])('does not request a key for %j', async (usage) => {
+    const api = vi.spyOn(auth, 'apiRequest').mockResolvedValue(usage)
+    expect(await auth.getAiGatewayUsage()).toEqual(usage)
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('respects a refusal and does not loop on a stale retirement notice', async () => {
+    const api = vi.spyOn(auth, 'apiRequest').mockResolvedValueOnce(retired)
+      .mockRejectedValueOnce(new Error('Forbidden'))
+    expect(await auth.getAiGatewayUsage()).toEqual(retired)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(readEnterpriseAiGatewayConfig(db as never)).toBeNull()
+  })
+
+  it('rejects a key for another company before fetching models', async () => {
+    vi.spyOn(auth, 'apiRequest').mockResolvedValueOnce(retired).mockResolvedValueOnce({ ...key, tenantId: 'b' })
+    await auth.getAiGatewayUsage()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(readEnterpriseAiGatewayConfig(db as never)).toBeNull()
+  })
+
+  it('discards late models if the account changed', async () => {
+    vi.spyOn(auth, 'apiRequest').mockResolvedValueOnce(retired).mockResolvedValueOnce(key)
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      db.setSetting('enterprise_user_id', 'another-user')
+      return Response.json({ data: [] })
+    })
+    expect(await auth.getAiGatewayUsage()).toBeNull()
+    expect(readEnterpriseAiGatewayConfig(db as never)).toBeNull()
+  })
+})
