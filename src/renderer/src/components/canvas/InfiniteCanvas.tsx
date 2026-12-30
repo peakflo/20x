@@ -709,11 +709,8 @@ export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
   const focusTaskFromOverview = useCallback((taskId: string): Viewport | null => {
     const state = useCanvasStore.getState()
     const panel = state.panels.find((p) => p.type === 'task' && p.refId === taskId)
-    if (!panel) {
-      // Not on the canvas yet: open it in the middle of the current view.
-      useUIStore.getState().openTaskOnCanvas(taskId)
-      return null
-    }
+    // The overview only lists tasks with a panel; it may have closed since.
+    if (!panel) return null
     state.setSelectedPanelId(panel.id)
     state.bringToFront(panel.id)
     const { width, height } = containerSizeRef.current

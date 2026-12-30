@@ -15,6 +15,13 @@ const makeTask = (id: string, over: Partial<WorkfloTask> = {}): WorkfloTask => (
   ...over,
 } as WorkfloTask)
 
+const panelFor = (taskId: string, x = 0) =>
+  ({ id: `p-${taskId}`, type: 'task' as const, refId: taskId, title: `Task ${taskId}`, x, y: 0, width: 1020, height: 780, zIndex: 1 })
+
+function setPanels(taskIds: string[]) {
+  useCanvasStore.setState({ panels: taskIds.map((id, i) => panelFor(id, i * 1100)) })
+}
+
 function setTasks(tasks: WorkfloTask[]) {
   useTaskStore.setState({ tasks })
 }
@@ -40,6 +47,7 @@ const activeTitle = () => options().find((o) => o.getAttribute('aria-selected') 
 describe('UnreadOverview', () => {
   beforeEach(() => {
     useCanvasStore.setState({ unreadOverviewOpen: false, panels: [], viewport: { x: 0, y: 0, zoom: 1 } })
+    setPanels(['old', 'new', 'seen', 'working'])
     setTasks([
       makeTask('old', { review_entered_at: '2026-12-01T09:00:00Z' }),
       makeTask('new', { review_entered_at: '2026-12-02T09:00:00Z' }),
@@ -55,26 +63,53 @@ describe('UnreadOverview', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('opens with every unread task, newest review first, the first one active', () => {
-    useCanvasStore.setState({
-      panels: [{ id: 'p-new', type: 'task', refId: 'new', title: 'Task new', x: 0, y: 0, width: 1020, height: 780, zIndex: 1 }],
-    })
+  it('opens with every unread task on the canvas, newest review first, the first one active', () => {
     renderOverview()
     open()
     expect(screen.getByRole('dialog', { name: 'Unread tasks' })).toBeTruthy()
     expect(options().map((o) => o.getAttribute('aria-label'))).toEqual(['Task new', 'Task old'])
     expect(activeTitle()).toBe('Task new')
-    // Only the task without a canvas panel says so.
-    expect(options()[0].textContent).not.toContain('not on canvas')
-    expect(options()[1].textContent).toContain('not on canvas')
   })
 
-  it('shows an empty state when nothing is unread', () => {
+  it('shows only unread tasks that have a panel on the canvas', () => {
+    setPanels(['on-canvas', 'read-on-canvas'])
+    setTasks([
+      makeTask('on-canvas'),
+      makeTask('off-canvas', { review_entered_at: '2026-12-05T00:00:00Z' }),
+      makeTask('read-on-canvas', { review_seen_at: '2026-12-03T00:00:00Z' }),
+    ])
+    renderOverview()
+    open()
+    // Unread with a panel: shown. Unread without a panel, or read with one: not shown.
+    expect(options().map((o) => o.getAttribute('aria-label'))).toEqual(['Task on-canvas'])
+    expect(screen.getByRole('dialog').textContent).not.toContain('not on canvas')
+  })
+
+  it('shows the empty state when the only unread tasks are off the canvas', () => {
+    setPanels(['seen'])
+    renderOverview()
+    open()
+    expect(options()).toHaveLength(0)
+    expect(screen.getByText('No unread tasks on the canvas')).toBeTruthy()
+  })
+
+  it('shows the empty state when nothing is unread', () => {
     setTasks([makeTask('seen', { review_seen_at: '2026-12-03T00:00:00Z' })])
     renderOverview()
     open()
-    expect(screen.getByText("You're all caught up")).toBeTruthy()
+    expect(screen.getByText('No unread tasks on the canvas')).toBeTruthy()
     expect(options()).toHaveLength(0)
+  })
+
+  it('updates the list when a panel is added to or removed from the canvas', () => {
+    setPanels(['new'])
+    renderOverview()
+    open()
+    expect(options().map((o) => o.getAttribute('aria-label'))).toEqual(['Task new'])
+    act(() => setPanels(['new', 'old']))
+    expect(options().map((o) => o.getAttribute('aria-label'))).toEqual(['Task new', 'Task old'])
+    act(() => setPanels(['old']))
+    expect(options().map((o) => o.getAttribute('aria-label'))).toEqual(['Task old'])
   })
 
   it('closes on Escape', () => {

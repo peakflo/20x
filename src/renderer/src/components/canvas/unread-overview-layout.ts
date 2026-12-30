@@ -109,16 +109,6 @@ export function panelScreenRect(panel: Rect, viewport: Viewport): Rect {
 }
 
 /**
- * Where a task with no canvas panel appears: picking it opens a panel in the
- * middle of the view, so it flies there.
- */
-export function centredPanelRect(viewport: Viewport, containerWidth: number, containerHeight: number): Rect {
-  const width = DEFAULT_PANEL_WIDTH * viewport.zoom
-  const height = DEFAULT_PANEL_HEIGHT * viewport.zoom
-  return { x: (containerWidth - width) / 2, y: (containerHeight - height) / 2, width, height }
-}
-
-/**
  * The FLIP "invert" transform: applied to an element laid out at `to`, it
  * draws the element at `from`. Needs `transform-origin: 0 0`.
  */

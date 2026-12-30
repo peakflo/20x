@@ -9,7 +9,6 @@ import { TaskPanelPreview } from './TaskPanelPreview'
 import {
   OVERVIEW_ANIMATION_MS,
   OVERVIEW_EASING,
-  centredPanelRect,
   flipTransform,
   moveOverviewIndex,
   overviewGrid,
@@ -23,9 +22,8 @@ interface UnreadOverviewProps {
   containerWidth: number
   containerHeight: number
   /**
-   * Focus the picked task on the canvas. Returns the viewport the canvas is
-   * flying to, or null when the task has no panel yet (one opens in the middle
-   * of the current view).
+   * Focus the picked task's panel on the canvas. Returns the viewport the
+   * canvas is flying to, or null when the panel is gone.
    */
   onFocusTask: (taskId: string) => Viewport | null
 }
@@ -42,8 +40,9 @@ function byReviewEnteredDesc(a: WorkfloTask, b: WorkfloTask): number {
   return (b.review_entered_at ?? '').localeCompare(a.review_entered_at ?? '')
 }
 
-function selectUnreadTasks(tasks: WorkfloTask[]): WorkfloTask[] {
-  return tasks.filter(isReviewUnseen).sort(byReviewEnteredDesc)
+/** Unread tasks that have a panel on the canvas, newest review first. */
+export function selectUnreadTasks(tasks: WorkfloTask[], panelTaskIds: ReadonlySet<string>): WorkfloTask[] {
+  return tasks.filter((task) => panelTaskIds.has(task.id) && isReviewUnseen(task)).sort(byReviewEnteredDesc)
 }
 
 interface ItemRefs {
@@ -52,8 +51,9 @@ interface ItemRefs {
 }
 
 /**
- * Mission Control for unread work (G U). Every task waiting for review flies
- * from its place on the canvas into a grid of previews. Arrow keys or the
+ * Mission Control for unread work on the canvas (G U). Every task waiting for
+ * review that has a panel on the canvas flies from its panel into a grid of
+ * previews; unread tasks without a panel are left out. Arrow keys or the
  * mouse pick one; Enter or a click flies the canvas to it. Escape, a click on
  * the backdrop or G U again closes the overview.
  *
@@ -65,7 +65,11 @@ export const UnreadOverview = memo(function UnreadOverview({ containerWidth, con
   const setOpen = useCanvasStore((s) => s.setUnreadOverviewOpen)
   const panels = useCanvasStore((s) => s.panels)
   const allTasks = useTaskStore((s) => s.tasks)
-  const unread = useMemo(() => selectUnreadTasks(allTasks), [allTasks])
+  const panelTaskIds = useMemo(
+    () => new Set(panels.filter((p) => p.type === 'task' && p.refId).map((p) => p.refId!)),
+    [panels]
+  )
+  const unread = useMemo(() => selectUnreadTasks(allTasks, panelTaskIds), [allTasks, panelTaskIds])
 
   // Stays true through the closing animation, after `open` went false.
   const [shown, setShown] = useState(open)
@@ -150,7 +154,6 @@ export const UnreadOverview = memo(function UnreadOverview({ containerWidth, con
       if (!cell || !refs) return
       const picked = exit?.taskId === task.id
       const to = panelRectFor(task.id, viewport)
-        ?? (picked ? centredPanelRect(viewport, containerWidth, containerHeight) : null)
       animate(refs.label, [{ opacity: 1 }, { opacity: 0 }], { duration: OVERVIEW_ANIMATION_MS / 2 })
       if (!to) {
         animate(refs.thumb, [{ transform: 'none', opacity: 1 }, { transform: 'scale(0.92)', opacity: 0 }])
@@ -244,7 +247,6 @@ export const UnreadOverview = memo(function UnreadOverview({ containerWidth, con
 
   if (!open && !shown) return null
 
-  const panelTaskIds = new Set(panels.filter((p) => p.type === 'task' && p.refId).map((p) => p.refId!))
   const activeTask = unread[activeIndex]
   const scale = grid.cells[0] ? grid.cells[0].width / DEFAULT_PANEL_WIDTH : 0
 
@@ -280,8 +282,8 @@ export const UnreadOverview = memo(function UnreadOverview({ containerWidth, con
 
       {unread.length === 0 ? (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-center">
-          <p className="text-base font-medium text-foreground">You're all caught up</p>
-          <p className="text-sm text-muted-foreground">No tasks are waiting for your review.</p>
+          <p className="text-base font-medium text-foreground">No unread tasks on the canvas</p>
+          <p className="text-sm text-muted-foreground">No task on the canvas is waiting for your review.</p>
           <p className="mt-2 text-xs text-muted-foreground"><Kbd>Esc</Kbd> or <Kbd>G</Kbd><Kbd>U</Kbd> to close</p>
         </div>
       ) : (
@@ -322,7 +324,6 @@ export const UnreadOverview = memo(function UnreadOverview({ containerWidth, con
                 >
                   <span className="h-2 w-2 shrink-0 rounded-full bg-pink-400" aria-hidden="true" />
                   <span className={`truncate ${active ? 'text-foreground font-medium' : 'text-muted-foreground'}`}>{task.title}</span>
-                  {!panelTaskIds.has(task.id) && <span className="shrink-0 text-[11px] text-muted-foreground/70">· not on canvas</span>}
                 </div>
               </div>
             )

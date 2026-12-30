@@ -4,7 +4,6 @@ import {
   OVERVIEW_HEADER,
   OVERVIEW_MAX_THUMB_WIDTH,
   OVERVIEW_THUMB_ASPECT,
-  centredPanelRect,
   easeOverview,
   flipTransform,
   interpolateViewport,
@@ -94,12 +93,6 @@ describe('FLIP geometry', () => {
     const from = { x: 0, y: 50, width: 400, height: 300 }
     expect(flipTransform(from, to)).toBe('translate(-100px, -50px) scale(2, 2)')
     expect(flipTransform(to, to)).toBe('translate(0px, 0px) scale(1, 1)')
-  })
-
-  it('centres a new panel in the view', () => {
-    const rect = centredPanelRect({ x: 0, y: 0, zoom: 0.5 }, 1200, 800)
-    expect(rect.x + rect.width / 2).toBeCloseTo(600)
-    expect(rect.y + rect.height / 2).toBeCloseTo(400)
   })
 })
 
