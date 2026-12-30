@@ -106,6 +106,41 @@ describe('serializeTranscriptForDebug', () => {
     expect(result.length).toBeLessThan(longContent.length)
   })
 
+  it.each([
+    ['split surrogate pair', 'x'.repeat(1999) + '😀abc', 'x'.repeat(1999) + '\n… (truncated, 5 more chars)'],
+    ['pair before boundary', 'x'.repeat(1998) + '😀z', 'x'.repeat(1998) + '😀\n… (truncated, 1 more chars)'],
+    ['pair after boundary', 'x'.repeat(2000) + '😀', 'x'.repeat(2000) + '\n… (truncated, 2 more chars)'],
+    ['exact limit', 'x'.repeat(1998) + '😀', 'x'.repeat(1998) + '😀'],
+    ['short text', 'Hi 😀', 'Hi 😀'],
+    ['negative numeric text', '-1000000', '-1000000'],
+    ['far over limit', 'x'.repeat(10000), 'x'.repeat(2000) + '\n… (truncated, 8000 more chars)']
+  ])('preserves code points in message content: %s', (_label, content, expected) => {
+    const result = serializeTranscriptForDebug([makeMessage({ content })], {
+      status: SessionStatus.IDLE,
+      messageCount: 1
+    })
+
+    expect(result).toContain(`  ${expected}\n\n=== End Debug ===`)
+  })
+
+  it('preserves a code point at the task summary boundary', () => {
+    const messages = [makeMessage({
+      content: '',
+      taskProgress: {
+        taskId: 'sub-1',
+        status: 'completed',
+        description: 'Done',
+        summary: 'x'.repeat(499) + '😀z'
+      }
+    })]
+    const result = serializeTranscriptForDebug(messages, {
+      status: SessionStatus.IDLE,
+      messageCount: 1
+    })
+
+    expect(result).toContain(`    summary: ${'x'.repeat(499)}\n… (truncated, 3 more chars)`)
+  })
+
   it('should only include last 50 UI messages', () => {
     const messages = Array.from({ length: 80 }, (_, i) =>
       makeMessage({ id: `msg-${i}`, content: `Message ${i}` })
