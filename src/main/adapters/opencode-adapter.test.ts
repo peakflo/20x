@@ -1,3 +1,4 @@
+import { gatewayCredential } from './gateway-credential'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { OpencodeAdapter, describeOpencodeServerError } from './opencode-adapter'
 import { SessionStatusType } from './coding-agent-adapter'
@@ -31,6 +32,71 @@ describe('describeOpencodeServerError', () => {
 
   it('passes other messages through unchanged', () => {
     expect(describeOpencodeServerError(new Error('OpenCode server not accessible at http://x:1'))).toBe('OpenCode server not accessible at http://x:1')
+  })
+})
+
+describe('OpenCode gateway key rotation', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  function setup() {
+    let tenant = 'tenant'
+    const db = { getSetting: () => tenant }
+    const config = { agentId: 'a', taskId: 't', workspaceDir: '/tmp', model: 'peakflo/test' }
+    const key = vi.spyOn(enterpriseAiGateway, 'readEnterpriseAiGatewayConfig')
+      .mockReturnValue({ apiKey: 'old', baseUrl: 'https://gateway.example' })
+    const adapter = new OpencodeAdapter(db)
+    const internal = adapter as any
+    internal.serverCredential = gatewayCredential(db)
+    internal.serverInstance = { close: vi.fn() }
+    internal.serverUrl = 'http://127.0.0.1:4096'
+    internal.clients.set('same-session', {})
+    internal.sessionMcpConfigs.set('same-session', { tool: { type: 'stdio' } })
+    const attach = vi.spyOn(internal, 'attachAndVerifyMcpServers').mockResolvedValue({ failed: [] })
+    const send = vi.spyOn(internal, 'executePromptWithRetry').mockResolvedValue(undefined)
+    vi.spyOn(internal, 'reconcileSessionUsage').mockResolvedValue(undefined)
+    vi.spyOn(internal, 'maybeRefreshGoLimits').mockReturnValue(undefined)
+    const stop = vi.spyOn(adapter, 'stopServer').mockResolvedValue()
+    vi.spyOn(internal, 'findAccessibleServer').mockResolvedValue(null)
+    const start = vi.spyOn(internal, 'ensureServerRunning').mockImplementation(async () => {
+      internal.serverCredential = gatewayCredential(db)
+    })
+    const rotate = () => key.mockReturnValue({ apiKey: 'new', baseUrl: 'https://gateway.example' })
+    const submit = () => adapter.sendPrompt('same-session', [], config)
+    return { rotate, submit, stop, start, attach, send, internal, switchTenant: () => { tenant = 'other' } }
+  }
+
+  it('loads the new key once and reattaches MCP before the first follow-up on the original session', async () => {
+    const { rotate, submit, stop, start, attach, send } = setup()
+    rotate()
+    await submit()
+    expect(send).toHaveBeenCalledOnce()
+    expect(send.mock.calls[0][1]).toBe('same-session')
+    expect(attach).toHaveBeenCalledBefore(send)
+    await submit()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(start).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:4096', true)
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves active prompts and externally owned servers alone', async () => {
+    const { rotate, submit, internal, stop, send } = setup()
+    rotate()
+    internal.promptAborts.set('other', new AbortController())
+    await expect(submit()).rejects.toThrow('active OpenCode')
+    internal.promptAborts.clear()
+    internal.serverInstance = null
+    await expect(submit()).rejects.toThrow('external OpenCode')
+    expect(stop).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('never moves an existing conversation to another tenant', async () => {
+    const { rotate, submit, switchTenant, stop, send } = setup()
+    rotate()
+    switchTenant()
+    await expect(submit()).rejects.toThrow('account changed')
+    expect(stop).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
   })
 })
 

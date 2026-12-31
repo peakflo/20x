@@ -1,3 +1,4 @@
+import { gatewayChanged, gatewayCredential } from './gateway-credential'
 import { Agent as UndiciAgent } from 'undici'
 import { mkdirSync, writeFileSync, rmSync, existsSync, unlinkSync, readFileSync } from 'fs'
 import { join, delimiter } from 'path'
@@ -90,6 +91,9 @@ type McpAttachResult = { attached: string[]; failed: string[] }
 export class OpencodeAdapter implements CodingAgentAdapter {
   /** Callback set by agent-manager to trigger an immediate poll cycle */
   onDataAvailable?: (sessionId: string) => void
+  private serverCredential: ReturnType<typeof gatewayCredential> = null
+  private rotatingGateway: Promise<void> | null = null
+  private restartUrl: string | null = null
   private sdkLoading: Promise<void> | null = null
   private serverInstance: unknown = null
   private serverUrl: string | null = null
@@ -132,7 +136,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
   private sessionWorkspaceDirs: Map<string, string> = new Map()
   /** Per-session MCP server configs — retained for re-registration on session resume
    *  (e.g. after 20x restart when stdio MCP server processes are dead). */
-  private sessionMcpConfigs: Map<string, Record<string, { type: string; url?: string; headers?: Record<string, string>; command?: string; args?: string[]; env?: Record<string, string> }>> = new Map()
+  private sessionMcpConfigs: Map<string, Record<string, McpServerConfig>> = new Map()
   /** Per-session names of MCP servers that could not be attached. Read by the
    *  agent-manager so the session documentation does not advertise tools that
    *  are not there. */
@@ -876,7 +880,9 @@ export class OpencodeAdapter implements CodingAgentAdapter {
     }
   }
 
-  private async ensureServerRunning(targetUrl: string = DEFAULT_SERVER_URL): Promise<void> {
+  private async ensureServerRunning(targetUrl: string = DEFAULT_SERVER_URL, restarting = false): Promise<void> {
+    if (!restarting && this.rotatingGateway) await this.rotatingGateway
+    if (!restarting && this.restartUrl) throw new Error('Retry the previous chat to finish refreshing OpenCode.')
     if (this.serverUrl) {
       if (this.serverUrl === targetUrl) {
         return
@@ -906,7 +912,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
 
     this.serverStarting = (async () => {
       try {
-        const accessibleUrl = await this.findAccessibleServer(targetUrl)
+        const accessibleUrl = restarting ? null : await this.findAccessibleServer(targetUrl)
         if (accessibleUrl) {
           this.serverUrl = accessibleUrl
           this.serverInstance = null
@@ -920,6 +926,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
             fetch: quickTimeoutFetch as unknown as typeof fetch
           })
 
+          this.serverCredential = gatewayCredential(this.db)
           // Push merged config (with auth.json keys injected) once on first connection
           // so custom providers like routerAI are properly authenticated.
           // This is the ONLY automatic config push; subsequent pushes happen only via
@@ -953,6 +960,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
           extraConfig.plugin = [...this.pluginFilePaths]
           console.log('[OpencodeAdapter] Passing plugins to server config:', this.pluginFilePaths)
         }
+        const credential = gatewayCredential(this.db)
         const mergedConfig = buildMergedOpencodeConfig(extraConfig, this.db)
 
         console.log(`[OpencodeAdapter] Creating opencode instance at ${hostname}:${port} via SDK v2 createOpencode`)
@@ -964,6 +972,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
         })
 
         this.serverInstance = server
+        this.serverCredential = credential
         this.serverUrl = server.url
         this.sharedClient = client
         // Create a separate client with bounded timeout for quick operations
@@ -1050,7 +1059,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
     this.promptClients.set(ocSessionId, promptClient)
     this.sessionPermissionModes.set(ocSessionId, config.permissionMode || 'ask')
     if (config.workspaceDir) this.sessionWorkspaceDirs.set(ocSessionId, config.workspaceDir)
-    if (config.mcpServers) this.sessionMcpConfigs.set(ocSessionId, config.mcpServers as Record<string, { type: string; url?: string; headers?: Record<string, string>; command?: string; args?: string[]; env?: Record<string, string> }>)
+    if (config.mcpServers) this.sessionMcpConfigs.set(ocSessionId, config.mcpServers)
     this.setMcpAttachFailures(ocSessionId, attachResult.failed)
 
     return ocSessionId
@@ -1214,7 +1223,7 @@ export class OpencodeAdapter implements CodingAgentAdapter {
     }
     this.sessionPermissionModes.set(sessionId, config.permissionMode || 'ask')
     if (config.workspaceDir) this.sessionWorkspaceDirs.set(sessionId, config.workspaceDir)
-    if (config.mcpServers) this.sessionMcpConfigs.set(sessionId, config.mcpServers as Record<string, { type: string; url?: string; headers?: Record<string, string>; command?: string; args?: string[]; env?: Record<string, string> }>)
+    if (config.mcpServers) this.sessionMcpConfigs.set(sessionId, config.mcpServers)
     this.writeTillDoneSessionConfig(sessionId, config.tillDone !== false)
 
     // Fetch existing messages
@@ -1270,7 +1279,47 @@ export class OpencodeAdapter implements CodingAgentAdapter {
     return messages
   }
 
+  // OPENCODE_CONFIG_CONTENT wins over PATCH /config. Only recycle a server
+  // we own, between turns, on its original port. Native session IDs and
+  // client URLs survive; runtime MCP registrations need to be restored.
+  private async reloadGateway(): Promise<void> {
+    if (this.serverStarting || this.promptAborts.size || [...this.pendingPermissions.values()].some(queue => queue.length)) {
+      throw new Error('Wait for active OpenCode turns to finish before refreshing the Peakflo key.')
+    }
+    if (!this.restartUrl) {
+      if (!this.serverInstance || !this.serverUrl) {
+        throw new Error('Refresh the Peakflo key on the external OpenCode server before continuing.')
+      }
+      this.restartUrl = this.serverUrl
+      await this.stopServer()
+    }
+    const url = this.restartUrl
+    // The SDK sends SIGTERM without waiting for the listener to close.
+    for (let i = 0; await this.findAccessibleServer(url); i++) {
+      if (i >= 20) throw new Error('The old OpenCode server is still stopping. Try again.')
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    gatewayChanged(this.serverCredential, this.db) // verify the original account before respawning
+    await this.ensureServerRunning(url, true)
+    this.restartUrl = null
+    for (const [id, servers] of this.sessionMcpConfigs) {
+      const client = this.clients.get(id)
+      if (!client) continue
+      const result = await this.attachAndVerifyMcpServers(client, servers, this.sessionWorkspaceDirs.get(id), 'gateway refresh')
+      this.setMcpAttachFailures(id, result.failed)
+    }
+  }
+
   async sendPrompt(sessionId: string, parts: MessagePart[], config: SessionConfig): Promise<void> {
+    const peakflo = config.model?.startsWith(ENTERPRISE_AI_GATEWAY_PROVIDER_ID + '/')
+    const changed = peakflo && gatewayChanged(this.serverCredential, this.db)
+    if (!this.rotatingGateway && (this.restartUrl || changed)) {
+      this.rotatingGateway = this.reloadGateway().finally(() => { this.rotatingGateway = null })
+    }
+    if (this.rotatingGateway) {
+      await this.rotatingGateway
+      if (peakflo && gatewayChanged(this.serverCredential, this.db)) throw new Error('Peakflo key changed during refresh.')
+    }
     // Use the no-timeout prompt client for session.prompt() which runs indefinitely.
     // Falls back to the default client if promptClients entry is missing (shouldn't happen).
     const ocClient = this.promptClients.get(sessionId) || this.clients.get(sessionId)

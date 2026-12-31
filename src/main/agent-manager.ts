@@ -28,6 +28,7 @@ import { getTaskApiPort, waitForTaskApiServer } from './task-api-server'
 import { buildTaskMcpUrl } from './task-mcp-endpoint'
 import { guardChildStreams, writeToChildStdin } from './child-stream-guards'
 import { randomUUID } from 'crypto'
+import { ENTERPRISE_AI_GATEWAY_PROVIDER_ID } from './enterprise-ai-gateway'
 import { registerSecretSession, unregisterSecretSession, getSecretBrokerPort, writeSecretShellWrapper } from './secret-broker'
 import { registerMcpProxyTarget, getMcpAuthProxyPort } from './mcp-auth-proxy'
 import { analytics } from './analytics-service'
@@ -5980,6 +5981,14 @@ If a PR, deploy, or linked issue should be checked after this task, write \`hear
       session.taskId,
       session.workspaceDir || process.cwd()
     )
+
+    // Live chats skip startAdapterSession. Wait for any confirmed retirement
+    // to be handled before sending the user's message, once, on the same chat.
+    if (!opts.automatic && opts.redisplay !== false && this.enterpriseAuth &&
+        sessionConfig.model?.startsWith(ENTERPRISE_AI_GATEWAY_PROVIDER_ID + '/')) {
+      await this.enterpriseAuth.prepareGatewayMessage()
+      if (this.sessions.get(sessionId) !== session) return
+    }
 
     // Default lean; escalate to full when task-management failed to attach.
     // Re-checked on every send rather than trusting a value frozen at

@@ -5,6 +5,7 @@
  * per live session and converts Pi events to the shared adapter message shape.
  */
 
+import { gatewayChanged, gatewayCredential } from './gateway-credential'
 import { nodeWorkerRuntime } from '../node-worker-runtime'
 import { spawn, execFile } from 'child_process'
 import type { ChildProcessWithoutNullStreams } from 'child_process'
@@ -233,6 +234,7 @@ interface PendingRequest {
 }
 
 interface PiSession {
+  gateway: ReturnType<typeof gatewayCredential>
   id: string
   process: ChildProcessWithoutNullStreams
   config: SessionConfig
@@ -566,6 +568,7 @@ export class PiAdapter implements CodingAgentAdapter {
       promptMayBeCommandOnly: false,
       closing: false,
       mcpConfigPath,
+      gateway: null,
       createdInApp: false,
       lastModel: null,
     }
@@ -594,6 +597,7 @@ export class PiAdapter implements CodingAgentAdapter {
   private async spawnSession(config: SessionConfig, resumeId?: string): Promise<PiSession> {
     const executable = await this.findPiExecutable()
     const gateway = this.installPeakfloGateway()
+    const credential = gatewayCredential(this.db)
     const mcpConfigPath = this.buildMcpConfig(config)
     const permissionExtension = this.installPermissionExtension()
 
@@ -622,6 +626,7 @@ export class PiAdapter implements CodingAgentAdapter {
 
     const tempId = resumeId || randomUUID()
     const session = this.createSessionState(tempId, child, config, mcpConfigPath)
+    session.gateway = credential
     session.createdInApp = !resumeId
     this.sessions.set(tempId, session)
     this.attachProcess(session)
@@ -1074,9 +1079,22 @@ export class PiAdapter implements CodingAgentAdapter {
     })
   }
 
-  async sendPrompt(sessionId: string, parts: MessagePart[], _config: SessionConfig): Promise<void> {
-    const session = this.sessions.get(sessionId)
+  async sendPrompt(sessionId: string, parts: MessagePart[], config: SessionConfig): Promise<void> {
+    let session = this.sessions.get(sessionId)
     if (!session) throw new Error(`Session not found: ${sessionId}`)
+    // Pi reads the key from its process environment. Reopen the same native
+    // conversation only after rotation, never interrupt an in-flight turn.
+    if (config.model?.startsWith(ENTERPRISE_AI_GATEWAY_PROVIDER_ID + '/') && gatewayChanged(session.gateway, this.db)) {
+      if (session.closing || session.status === 'busy' || session.pendingUiRequests.size) {
+        throw new Error('Wait for the current Pi turn to finish before refreshing the Peakflo key.')
+      }
+      const previous = session.gateway
+      await this.destroySession(sessionId)
+      gatewayChanged(previous, this.db) // account may have changed while the child exited
+      await this.resumeSession(sessionId, config)
+      session = this.sessions.get(sessionId)
+      if (!session || gatewayChanged(session.gateway, this.db)) throw new Error('Could not resume Pi with the refreshed key.')
+    }
     const message = parts.filter((part) => part.type === MessagePartType.TEXT && part.text).map((part) => part.text).join('\n')
     if (!message) throw new Error('No text content in prompt parts')
     if (session.config.suggestNextPrompt) this.syncSuggestionFlag(session.config)

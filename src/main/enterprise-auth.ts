@@ -611,6 +611,10 @@ export class EnterpriseAuth {
       headers
     }
 
+    if (path === '/api/20x/ai-gateway/usage' || path === '/api/20x/ai-gateway/virtual-key') {
+      fetchOptions.signal = AbortSignal.timeout(20_000)
+    }
+
     if (body !== undefined && normalizedMethod !== 'GET') {
       headers['Content-Type'] = 'application/json'
       fetchOptions.body = JSON.stringify(body)
@@ -886,6 +890,23 @@ export class EnterpriseAuth {
     }
   }
 
+  /** Reuse the signed-in usage poll, including its single-flight retirement check.
+   * Never infer retirement from a provider 401 or replay a submitted chat message. */
+  async prepareGatewayMessage(): Promise<void> {
+    const scope = this.gatewayScope()
+    if (!scope) throw new Error('Sign in to your Peakflo workspace to send this message.')
+    let result: { keyStatus?: string } | null
+    try {
+      result = await this.getAiGatewayUsage() as { keyStatus?: string } | null
+    } catch {
+      // Do not forward HTTP error bodies or request a replacement on failure.
+      throw new Error('Could not check the Peakflo key. Try sending again.')
+    }
+    if (scope !== this.gatewayScope() || !result) throw new Error('AI gateway account changed.')
+    if (result.keyStatus === 'blocked') throw new Error('This AI gateway key is blocked.')
+    if (result.keyStatus === 'retired') throw new Error('Unable to refresh the retired AI gateway key. Try again.')
+  }
+
   private gatewayScope(): string | null {
     const tenant = this.db.getSetting(KEYS.TENANT_ID)
     const user = this.db.getSetting(KEYS.USER_ID)
@@ -965,6 +986,7 @@ export class EnterpriseAuth {
 
     const response = await fetch(url, {
       method: 'GET',
+      signal: AbortSignal.timeout(15_000),
       headers: {
         Authorization: `Bearer ${config.apiKey}`
       }

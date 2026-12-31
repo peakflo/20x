@@ -1,3 +1,5 @@
+import { gatewayCredential } from './gateway-credential'
+import { readEnterpriseAiGatewayConfig } from '../enterprise-ai-gateway'
 import { nodeWorkerRuntime } from '../node-worker-runtime'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { EventEmitter } from 'events'
@@ -80,6 +82,38 @@ function fakeSession(process = fakeProcess()): any {
 describe('PiAdapter', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('reopens the same idle Pi session with the replacement and submits only once', async () => {
+    const db = { getSetting: () => 'account' }
+    const adapter = new PiAdapter(db)
+    const sessions = (adapter as any).sessions
+    const previous = fakeSession()
+    const current = fakeSession()
+    const config = { ...previous.config, model: 'peakflo/model-one' }
+    try {
+      vi.mocked(readEnterpriseAiGatewayConfig).mockReturnValue({ baseUrl: 'https://gateway.example', apiKey: 'old' })
+      previous.gateway = gatewayCredential(db)
+      sessions.set(previous.id, previous)
+      vi.mocked(readEnterpriseAiGatewayConfig).mockReturnValue({ baseUrl: 'https://gateway.example', apiKey: 'new' })
+      current.gateway = gatewayCredential(db)
+      current.status = 'idle'
+      const destroy = vi.spyOn(adapter, 'destroySession').mockResolvedValue()
+      const resume = vi.spyOn(adapter, 'resumeSession').mockImplementation(async id => {
+        sessions.set(id, current)
+        return []
+      })
+      const send = () => adapter.sendPrompt(previous.id, [{ type: MessagePartType.TEXT, text: 'continue' }], config)
+      await expect(send()).rejects.toThrow('current Pi turn')
+      expect(destroy).not.toHaveBeenCalled()
+      previous.status = 'idle'
+      await send()
+      expect(resume).toHaveBeenCalledExactlyOnceWith(previous.id, config)
+      expect(previous.process.stdin.write).not.toHaveBeenCalled()
+      expect(current.process.stdin.write).toHaveBeenCalledOnce()
+    } finally {
+      vi.mocked(readEnterpriseAiGatewayConfig).mockReturnValue(null)
+    }
   })
 
   it.skipIf(isWindows)('uses the native Pi session file and applies model selection through RPC', async () => {
