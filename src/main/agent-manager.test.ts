@@ -925,6 +925,22 @@ describe('AgentManager skill file paths', () => {
         }
       }
 
+      it.each(['peakflo/model', 'other/model'])('checks retirement before sending a live %s follow-up once', async model => {
+        manager = new AgentManager(makeTaskDb())
+        const session = makeSession()
+        ;(manager as any).sessions.set('session-1', session)
+        vi.spyOn(manager as any, 'buildSessionConfig').mockResolvedValue({ model })
+        vi.spyOn(manager as any, 'sendToRenderer').mockImplementation(() => undefined)
+        const prepareGatewayMessage = vi.fn(async () => {
+          expect(session.adapter.sendPrompt).not.toHaveBeenCalled()
+        })
+        manager.setEnterpriseAuth({ prepareGatewayMessage } as any)
+        await (manager as any).doSendAdapterMessage(session, 'session-1', 'continue')
+        expect(prepareGatewayMessage).toHaveBeenCalledTimes(model.startsWith('peakflo/') ? 1 : 0)
+        expect(session.adapter.sendPrompt).toHaveBeenCalledOnce()
+        expect(session.adapter.sendPrompt).toHaveBeenCalledWith('session-1', expect.any(Array), { model })
+      })
+
       it('notifies task lists when a follow-up message moves a task out of review', async () => {
         const db = makeTaskDb() as any
         const task = { ...db.getTask(), status: TaskStatus.ReadyForReview }

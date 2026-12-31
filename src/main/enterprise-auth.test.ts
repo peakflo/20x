@@ -714,6 +714,34 @@ describe('desktop usage polling after key retirement', () => {
     vi.restoreAllMocks()
   })
 
+  it('joins an in-flight usage poll before the next chat message', async () => {
+    const api = vi.spyOn(auth, 'apiRequest').mockResolvedValueOnce(retired)
+      .mockResolvedValueOnce(key).mockResolvedValueOnce({ active: true, usage: {} })
+    await Promise.all([auth.getAiGatewayUsage(), auth.prepareGatewayMessage(), auth.prepareGatewayMessage()])
+    expect(api.mock.calls.map(([, path]) => path)).toEqual([
+      '/api/20x/ai-gateway/usage', '/api/20x/ai-gateway/virtual-key', '/api/20x/ai-gateway/usage'
+    ])
+    expect(readEnterpriseAiGatewayConfig(db as never)?.apiKey).toBe(key.apiKey)
+  })
+
+  it('never replaces a security block on send', async () => {
+    const api = vi.spyOn(auth, 'apiRequest').mockResolvedValueOnce({ active: true, keyStatus: 'blocked' })
+    await expect(auth.prepareGatewayMessage()).rejects.toThrow('blocked')
+    expect(api).toHaveBeenCalledOnce()
+  })
+
+  it('stops the send if renewal is denied or the account changes', async () => {
+    const api = vi.spyOn(auth, 'apiRequest').mockResolvedValueOnce(retired)
+      .mockRejectedValueOnce(new Error('Forbidden'))
+    await expect(auth.prepareGatewayMessage()).rejects.toThrow('retired')
+    api.mockImplementationOnce(async () => {
+      db.setSetting('enterprise_tenant_id', 'other')
+      return retired
+    })
+    await expect(auth.prepareGatewayMessage()).rejects.toThrow('account changed')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('coalesces concurrent polls, stores the replacement and only returns usage', async () => {
     const fresh = { active: true, usage: { percentUsed: 5 } }
     const api = vi.spyOn(auth, 'apiRequest').mockResolvedValueOnce(retired)
