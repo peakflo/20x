@@ -42,6 +42,7 @@ import { EnterpriseHeartbeat } from './enterprise-heartbeat'
 import { EnterpriseStateSync } from './enterprise-state-sync'
 import { UI_COMMAND_CHANNEL } from '../shared/ui-commands'
 import { handleRoute, setTaskApiAgentController, setTaskApiNotifier, setTaskApiUiCommandSender, setTaskApiUiState, setTaskAutomationTrigger, setTranscriptProvider, stopTaskApiServer } from './task-api-server'
+import { callToolForScope, FULL_ACCESS_SCOPE } from './mcp-servers/task-management-core'
 import { startSecretBroker, stopSecretBroker, writeSecretShellWrapper } from './secret-broker'
 import { startMcpAuthProxy, stopMcpAuthProxy } from './mcp-auth-proxy'
 import { startMobileApiServer, stopMobileApiServer, broadcastToMobileClients, setMobileApiNotifier, setMobileApiTaskAutomationTrigger } from './mobile-api-server'
@@ -1109,7 +1110,8 @@ app.whenReady().then(async () => {
     db,
     agents: agentManager,
     notify: broadcastVoiceEvent,
-    notifyRenderer: sendVoiceEventToRenderer
+    notifyRenderer: sendVoiceEventToRenderer,
+    taskMcpCall: (name, args) => callToolForScope(name, args, FULL_ACCESS_SCOPE, (route, params) => handleRoute(db!, route, params))
   })
   void voiceSessionManager.initialize()
   watchAgentAnswersForSpeech(agentManager, db)

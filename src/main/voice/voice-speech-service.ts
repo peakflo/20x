@@ -152,6 +152,7 @@ export class VoiceSpeechService {
   /** Sample rate of the loaded engine, learned when it reports ready. */
   private sampleRate = 0
   private onSpeakingChange: ((speaking: boolean) => void) | null = null
+  private lfm3: { pythonPath: string; modelDir: string } | null = null
 
   constructor(private options: VoiceSpeechServiceOptions & { modelRootDir: string }) {
     this.models =
@@ -180,6 +181,11 @@ export class VoiceSpeechService {
   /** The local engine shares the runtime speech recognition installs. */
   setRuntimeModulePath(modulePath: string | null): void {
     this.worker.setRuntimeModulePath(modulePath)
+  }
+
+  setLfm3Model(pythonPath: string, modelDir: string): void {
+    this.lfm3 = { pythonPath, modelDir }
+    if (this.engine() === 'lfm3') void this.prepare()
   }
 
   shutdown(): void {
@@ -230,6 +236,7 @@ export class VoiceSpeechService {
   }
 
   private defaultVoiceId(): string {
+    if (this.engine() === 'lfm3') return 'lfm3:default'
     if (this.engine() === 'system') {
       return pickDefaultSystemVoice(this.systemVoices)?.id ?? ''
     }
@@ -345,6 +352,15 @@ export class VoiceSpeechService {
           return
         }
         this.worker.load({ engine: 'system', systemVoice: name })
+        return
+      }
+
+      if (this.engine() === 'lfm3') {
+        if (!this.lfm3) {
+          this.status = { state: 'model_missing', message: 'Select and download LFM3 Audio in Voice settings first.' }
+          return
+        }
+        this.worker.load({ engine: 'lfm3', lfm3: this.lfm3 })
         return
       }
 
@@ -753,6 +769,9 @@ export class VoiceSpeechService {
   /** Every speaker the user can choose right now. */
   availableVoices(): VoiceTtsVoice[] {
     if (this.engine() === 'system') return this.systemVoices
+    if (this.engine() === 'lfm3') {
+      return [{ id: 'lfm3:default', label: 'LFM3 Audio', engine: 'lfm3', speakerId: 0, modelId: 'lfm3-audio-2b-mlx-4bit', language: 'en', description: 'Unified speech model' }]
+    }
     return localVoicesForModel(this.modelId())
   }
 

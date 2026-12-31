@@ -9,9 +9,17 @@
  * is refused. `VoiceModelManager` will not download an entry whose checksum is
  * empty, so an unverified model can never reach a user.
  *
- * Every entry is a streaming transducer with the same four roles, so the worker
- * loads them all through one code path. The files are stored under fixed local
- * names, whatever they are called upstream.
+ * Sherpa entries are streaming transducers with the same four roles. Unified
+ * audio entries provide their own model files to a separate inference worker.
+ * The Sherpa files are stored under fixed local names, whatever they are called upstream.
+ *
+ * How to record a checksum: download the file from the exact pinned URL and
+ * run `shasum -a 256` on it. Never copy a hash from a branch page such as
+ * `main`: upstream can change the file after the pinned revision. Do not use
+ * the Hugging Face tree API `oid` for small files either: it is a git blob
+ * SHA-1. Only `lfs.oid` is a SHA-256. To check the whole catalogue against the
+ * network, run:
+ *   VOICE_MANIFEST_ONLINE=1 pnpm test:main src/main/voice/voice-model-manifest.online.test.ts
  */
 
 import type { VoiceModelManifestEntry } from '../../shared/voice'
@@ -151,6 +159,41 @@ export const VOICE_MODEL_MANIFEST: VoiceModelManifestEntry[] = [
       },
     ],
     roles: { ...ROLES },
+  },
+
+  {
+    id: 'lfm3-audio-2b-mlx-4bit',
+    family: 'lfm3-audio-mlx',
+    label: 'LFM3 Audio 2B — Apple Silicon',
+    description: 'Unified speech input and speech output. Hold to speak; answers can control task-management tools.',
+    languages: ['ar', 'da', 'de', 'el', 'en', 'fi', 'fr', 'he', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'es', 'sv', 'tr', 'zh'],
+    license: 'LFM Open License v1.0',
+    licenseUrl: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/blob/main/LICENSE',
+    minMemoryBytes: 8 * GB,
+    files: [
+      { name: 'model.safetensors', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/model.safetensors', sha256: 'ac01db0824e35fcfa15373ea2702ae383450b60c1e8c887f8f528766d21486f7', sizeBytes: 1_584_638_733 },
+      { name: 'audio_tokenizer/model.safetensors', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/audio_tokenizer/model.safetensors', sha256: '45984a872fdcf0b94cd0ec68822bbf26f0c6fcb580cfaba0f7fa3ee60355137f', sizeBytes: 147_143_540 },
+      { name: 'audio_tokenizer/config.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/audio_tokenizer/config.json', sha256: '13ac10473c6cf45618a3e9603f529c889683c9e28fa77e0d4f0ca6e686d0cbf4', sizeBytes: 801 },
+      { name: 'model.safetensors.index.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/model.safetensors.index.json', sha256: 'ec567254f66b8c577cb163c911e9398fa63f523a017ce68ed9c3ccc9efe4fb92', sizeBytes: 69_858 },
+      { name: 'tokenizer.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/tokenizer.json', sha256: '41927bd314d17d7d7fadb44e10cd0919f7b71528d7741596d8cbd15c6945ec44', sizeBytes: 17_908_634 },
+      { name: 'tokenizer_config.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/tokenizer_config.json', sha256: '42f2b5f6d78447d5643e7390eb1b49e5d4fcacbb8eb4d6652f2dc9760caf1b0e', sizeBytes: 675 },
+      { name: 'special_tokens_map.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/special_tokens_map.json', sha256: '7946f864cbfb62a1b041bda937244210a1a87f4a6cab3a48b791131b2cd57f88', sizeBytes: 92 },
+      { name: 'config.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/config.json', sha256: '13735a2a1f8b3f851b1408b347ad2e7fc4693878a0811f99369dbe1b25b19ae2', sizeBytes: 13_890 },
+      { name: 'processor_config.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/processor_config.json', sha256: 'c5cbf344413ace2f8a8d3518f7eaf1a64c9bea9767999a6ad8266e8d7dca5666', sizeBytes: 773 },
+      { name: 'preprocessor_config.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/preprocessor_config.json', sha256: '6c991f650c2ec718ffe752c78ac2af66b2085b05b25bff3b8fef57310cc100ee', sizeBytes: 466 },
+      { name: 'generation_config.json', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/generation_config.json', sha256: 'fa4a9e00378a7c93d199787e6a219bdf48d4bbe85f563b6450c461de5f394853', sizeBytes: 382 },
+      { name: 'chat_template.jinja', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/chat_template.jinja', sha256: '8769fc2ac03684665a009b1908fee359e418329019dd83dbc57152167e448099', sizeBytes: 9_328 },
+      { name: 'modeling_lfm3_audio.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/modeling_lfm3_audio.py', sha256: '8d7225d892b8b09edbe2285a8add883ce46e28c4027edc2b8c59b501eeadb9e0', sizeBytes: 91_241 },
+      { name: 'processing_lfm3_audio.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/processing_lfm3_audio.py', sha256: 'fc87b2d078f292cb45a317395f9dc69aefb98ac383ae68cc16686025e87bbc38', sizeBytes: 18_723 },
+      { name: 'modeling_lfm3.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/modeling_lfm3.py', sha256: 'e8cd5254ea99ce6bd731b57b10908c2e8b5010ce8315341f895a38484885eeab', sizeBytes: 42_359 },
+      { name: 'modeling_liquid_codec.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/modeling_liquid_codec.py', sha256: '5ca87e1b6e0549b40dc90fad5ee9d55620e9defb78c67e19c5937208c8e14f74', sizeBytes: 17_884 },
+      { name: 'configuration_lfm3.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/configuration_lfm3.py', sha256: '176cced35657aedfea7d7002221360582d1c05fcaca882c21508bc3a73b282e5', sizeBytes: 6_113 },
+      { name: 'configuration_lfm3_audio.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/configuration_lfm3_audio.py', sha256: '820dd7b7aaf5c70677569b282ba4e3c31866a03e25c06d5744ba6e0b465e9a32', sizeBytes: 12_973 },
+      { name: 'configuration_liquid_codec.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/configuration_liquid_codec.py', sha256: 'ad89deb17164b8ae9a59d9c86545fd01ad281786c8702850aff9042e5f94a463', sizeBytes: 5_401 },
+      { name: 'feature_extraction_lfm3_audio.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/feature_extraction_lfm3_audio.py', sha256: '494061ef2db58af5fe3d4964afd36e334225b7ca8db546e740272da38841f70d', sizeBytes: 13_394 },
+      { name: 'lfm3_conv.py', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/lfm3_conv.py', sha256: '80d4a985382a22774212759248a6b4c737bfbf9c2a47b3dd7f797dda748e4bb4', sizeBytes: 8_532 },
+      { name: 'LICENSE', url: 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-MLX-4bit/resolve/f73a8a6666f3160377d20b4119035b23d6533cc6/LICENSE', sha256: '4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c', sizeBytes: 10_574 },
+    ],
   },
 ]
 
