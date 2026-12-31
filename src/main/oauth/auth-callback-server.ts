@@ -257,7 +257,19 @@ export class AuthCallbackServer {
         message.textContent = 'There was a problem connecting to 20x Cloud.';
         if (detail) {
           errorDetail.style.display = 'block';
-          errorDetail.innerHTML = '<strong>Error:</strong> ' + err + (detail ? '<br><strong>Details:</strong> ' + detail : '');
+          // textContent only: err/detail come from the URL and must never be parsed as HTML.
+          errorDetail.textContent = '';
+          const errLabel = document.createElement('strong');
+          errLabel.textContent = 'Error:';
+          errorDetail.appendChild(errLabel);
+          errorDetail.appendChild(document.createTextNode(' ' + err));
+          if (detail) {
+            errorDetail.appendChild(document.createElement('br'));
+            const detailLabel = document.createElement('strong');
+            detailLabel.textContent = 'Details:';
+            errorDetail.appendChild(detailLabel);
+            errorDetail.appendChild(document.createTextNode(' ' + detail));
+          }
         }
       }
 

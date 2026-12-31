@@ -11,7 +11,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { createTestDb } from '../../test/helpers/db-test-helper'
 import { makeTask } from '../../test/helpers/task-fixtures'
 import type { DatabaseManager } from './database'
-import { startTaskApiServer, stopTaskApiServer, setTaskApiNotifier } from './task-api-server'
+import { startTaskApiServer, stopTaskApiServer, setTaskApiNotifier, getTaskApiToken } from './task-api-server'
 import { buildTaskMcpUrl, parseScopeFromUrl } from './task-mcp-endpoint'
 
 let db: DatabaseManager
@@ -27,7 +27,9 @@ afterEach(() => {
 
 async function connect(url: string): Promise<Client> {
   const client = new Client({ name: 'test-client', version: '1.0.0' })
-  await client.connect(new StreamableHTTPClientTransport(new URL(url)))
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers: { Authorization: `Bearer ${getTaskApiToken()}` } }
+  }))
   return client
 }
 
@@ -88,7 +90,7 @@ describe('MCP endpoint over HTTP', () => {
   it('answers the plain JSON-RPC probe that Settings uses for its status check', async () => {
     const port = await startTaskApiServer(db)
     const url = buildTaskMcpUrl(port)
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${getTaskApiToken()}` }
 
     const init = await fetch(url, {
       method: 'POST', headers,

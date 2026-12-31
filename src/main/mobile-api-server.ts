@@ -149,9 +149,15 @@ export function startMobileApiServer(
       }
     })
 
-    listener.listen(port, '0.0.0.0', () => {
+    // Loopback by default. The server speaks plain HTTP and its bearer token
+    // would be sniffable on a shared LAN, so LAN access is an explicit opt-in
+    // (setting `mobile_allow_lan` = 'true' or TWENTYX_MOBILE_ALLOW_LAN=1). The
+    // Cloudflare tunnel and custom-URL reverse proxies reach it via 127.0.0.1.
+    const allowLan = db.getSetting('mobile_allow_lan') === 'true' || process.env.TWENTYX_MOBILE_ALLOW_LAN === '1'
+    const bindHost = allowLan ? '0.0.0.0' : '127.0.0.1'
+    listener.listen(port, bindHost, () => {
       const boundPort = (listener.address() as AddressInfo).port
-      console.log(`[MobileAPI] Started on port ${boundPort} — http://0.0.0.0:${boundPort}`)
+      console.log(`[MobileAPI] Started on port ${boundPort} — http://${bindHost}:${boundPort}`)
       resolve(boundPort)
     })
 

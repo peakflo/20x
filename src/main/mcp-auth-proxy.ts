@@ -25,6 +25,7 @@ import { request as httpsRequest } from 'https'
 import { randomBytes } from 'crypto'
 import { Notification } from 'electron'
 import type { EnterpriseAuth } from './enterprise-auth'
+import { isEnterpriseApiUrl } from './enterprise-url'
 
 let server: HttpServer | null = null
 let port: number | null = null
@@ -59,6 +60,14 @@ export function getMcpAuthProxyPort(): number | null {
  */
 export function registerMcpProxyTarget(targetUrl: string, label?: string): string | null {
   if (!port) return null
+
+  // The proxy attaches the user's enterprise JWT to every forwarded request, so
+  // it must never be pointed at a host other than the enterprise API. Otherwise a
+  // synced/imported MCP server entry could exfiltrate the token.
+  if (!authRef || !isEnterpriseApiUrl(targetUrl, authRef.getApiUrl())) {
+    console.warn('[McpAuthProxy] Refusing to register a target outside the enterprise API origin')
+    return null
+  }
 
   // Reuse existing registration for the same target URL
   const existingId = targetsByUrl.get(targetUrl)
@@ -182,6 +191,14 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     }
     // else: no sub-path — use targetBase as-is (no trailing slash added)
     targetUrl.search = reqUrl.search
+
+    // Dot-segments in the sub-path must not climb out of the registered target.
+    if (!isEnterpriseApiUrl(targetUrl.toString(), authRef?.getApiUrl())
+        || !targetUrl.pathname.startsWith(new URL(targetBase).pathname.replace(/\/$/, ''))) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'invalid_proxy_path' }))
+      return
+    }
 
     // Get fresh JWT
     if (!authRef) {

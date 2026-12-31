@@ -40,7 +40,10 @@ async function callApi(route: string, params: Record<string, unknown> = {}): Pro
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(process.env.TASK_API_TOKEN ? { Authorization: `Bearer ${process.env.TASK_API_TOKEN}` } : {})
+      },
       body: JSON.stringify(params)
     })
     return res.json()

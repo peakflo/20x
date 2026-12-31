@@ -44,6 +44,7 @@ import { UI_COMMAND_CHANNEL } from '../shared/ui-commands'
 import { handleRoute, setTaskApiAgentController, setTaskApiNotifier, setTaskApiUiCommandSender, setTaskApiUiState, setTaskAutomationTrigger, setTranscriptProvider, stopTaskApiServer } from './task-api-server'
 import { startSecretBroker, stopSecretBroker, writeSecretShellWrapper } from './secret-broker'
 import { startMcpAuthProxy, stopMcpAuthProxy } from './mcp-auth-proxy'
+import { isAppUrl as isAppUrlCheck, isPermissionAllowed } from './app-url'
 import { startMobileApiServer, stopMobileApiServer, broadcastToMobileClients, setMobileApiNotifier, setMobileApiTaskAutomationTrigger } from './mobile-api-server'
 import { registerUpdaterIpc, initAutoUpdater, isUpdateDownloaded, getPendingVersion } from './auto-updater'
 import { initCrashLogger } from './crash-logger'
@@ -495,11 +496,19 @@ function createWindow(): void {
   // but if anything ever drives the main window off-app, block it here.
   //
   // Layer 1: will-navigate (catches user-initiated navigations — NOT CDP)
+  const devServerUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] ?? null : null
+  const rendererDirFileUrl = pathToFileURL(join(__dirname, '../renderer')).href
+  const isAppUrl = (url: string): boolean => isAppUrlCheck(url, { devServerUrl, rendererDirFileUrl })
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    const appOrigins = ['http://localhost:', 'file://']
-    const isAppUrl = appOrigins.some((origin) => url.startsWith(origin))
-    if (!isAppUrl) {
+    if (!isAppUrl(url)) {
       console.warn(`[Main] Blocked navigation of main window to: ${url}`)
+      event.preventDefault()
+    }
+  })
+
+  mainWindow.webContents.on('will-redirect', (event, url) => {
+    if (!isAppUrl(url)) {
+      console.warn(`[Main] Blocked redirect of main window to: ${url}`)
       event.preventDefault()
     }
   })
@@ -511,9 +520,7 @@ function createWindow(): void {
     : null // file:// URL set after loadFile
   const mw = mainWindow // capture non-null reference for closure
   mw.webContents.on('did-navigate', (_event, url) => {
-    const appOrigins = ['http://localhost:', 'file://']
-    const isAppUrl = appOrigins.some((origin) => url.startsWith(origin))
-    if (!isAppUrl) {
+    if (!isAppUrl(url)) {
       console.warn(`[Main] Main window navigated to non-app URL: ${url} — recovering...`)
       if (appUrl) {
         mw.loadURL(appUrl)
@@ -1221,10 +1228,13 @@ app.whenReady().then(async () => {
   // Every other media request (camera, screen, and any embedded web content) is
   // refused. This is the single permission handler for the default session.
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const isAppWindow = mainWindow != null && contents === mainWindow.webContents
     if (permission !== 'media') {
-      // Everything else keeps the behaviour this app had before the handler
-      // existed, so no embedded content loses a permission it already used.
-      callback(true)
+      // Deny by default. Only a short allowlist is granted: the app window gets
+      // clipboard/notifications/fullscreen; embedded web content gets only
+      // sanitized clipboard writes and fullscreen. Geolocation, MIDI, USB,
+      // serial, HID, clipboard-read for pages, etc. are refused.
+      callback(isPermissionAllowed(permission, isAppWindow))
       return
     }
     const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes ?? []
@@ -1232,8 +1242,11 @@ app.whenReady().then(async () => {
       callback(false)
       return
     }
-    const isAppWindow = mainWindow != null && contents === mainWindow.webContents
     callback(isAppWindow && voiceSessionManager?.isEnabled() === true)
+  })
+  session.defaultSession.setPermissionCheckHandler((contents, permission) => {
+    if (permission === 'media') return false
+    return isPermissionAllowed(permission, mainWindow != null && contents === mainWindow.webContents)
   })
   // Agent webviews have separate storage and receive no privileged permissions.
   getAgentBrowserSession().setPermissionRequestHandler((_contents, _permission, callback) => callback(false))

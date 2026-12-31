@@ -16,8 +16,10 @@
  *   /mcp?task=<id>&parent=<id>                  subtask set, parent + siblings only
  *   /mcp?...&artifact=<id>                      pins artifact writes to one task
  *
- * The parameters are an address, not a credential. The Task API server they
- * reach has no authentication either, and it listens only on 127.0.0.1.
+ * The parameters are an address, not a credential. The credential is the
+ * per-launch bearer token the Task API server requires on every request (sent
+ * as an Authorization header from the session's MCP config); the server also
+ * listens only on 127.0.0.1 and rejects foreign Host / Origin headers.
  *
  * Each request is handled statelessly: one transport and one Server per request.
  * That needs no session table, so a resumed agent keeps working with the same
