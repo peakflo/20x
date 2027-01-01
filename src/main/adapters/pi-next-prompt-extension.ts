@@ -20,7 +20,7 @@ export const PI_NEXT_PROMPT_FLAG_ENV = 'TWENTYX_NEXT_PROMPT_FLAG'
 export const PI_NEXT_PROMPT_KEY = '20x-next-prompt'
 
 export const PI_NEXT_PROMPT_TEXT =
-  'Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.'
+  'Predict the next message the user is most likely to send in this conversation. Always give your single best guess, even if unsure. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools.'
 
 /**
  * First Pi release with everything the extension needs: `agent_settled` with
