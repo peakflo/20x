@@ -61,6 +61,12 @@ function setup(opts: { version?: string | null; suggest?: boolean; sample?: (met
 }
 
 describe('Codex next-prompt suggestion', () => {
+  it('asks for a best guess instead of allowing an empty reply', () => {
+    // Live: with a "reply with nothing" escape hatch, Codex answered nothing on 3 of 4 turns.
+    expect(NEXT_PROMPT_SAMPLE_PROMPT).toMatch(/best guess/i)
+    expect(NEXT_PROMPT_SAMPLE_PROMPT).not.toMatch(/reply with nothing/i)
+  })
+
   it('samples after a completed turn and emits the text', async () => {
     const { got, complete, samples, flush } = setup()
     complete()

@@ -137,7 +137,7 @@ interface AppServerSession {
 export const CODEX_MIN_SAMPLE_VERSION = '0.164.0'
 
 export const NEXT_PROMPT_SAMPLE_PROMPT =
-  'Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.'
+  'Predict the next message the user is most likely to send in this conversation. Always give your single best guess, even if unsure. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools.'
 
 /** Pulls the first `major.minor.patch` out of a version or user-agent string. */
 export function parseCodexVersion(value: unknown): string | null {
