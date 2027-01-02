@@ -9,6 +9,7 @@
  *    newer run starts first, so it only shows for the latest completed run
  *  - never a repeat of a previous prompt that carried attachments
  *  - cleared on send, new turn, session end, /clear and agent/harness switch
+ *  - never for a task that runs on an enterprise runner, even one already held
  */
 
 import { PROMPT_SUGGESTION_CHANNEL, type PromptSuggestionEvent } from '../shared/prompt-suggestion'
@@ -56,9 +57,11 @@ const UNATTENDED_STATUSES = new Set(['triaging', 'agent_learning'])
  * Nobody is typing in background or unattended sessions: delegated children,
  * heartbeat and recurring runs, triage/learning sessions and auto-started tasks.
  * The Mastermind chat has no task row but a user types there, so it is allowed.
- * Enterprise runner sessions (#703) add their own exclusion where they start.
+ * A session that runs on an enterprise runner (`onRunner`, from the same
+ * routing that picks its adapter) gets none.
  */
-export function isAttendedTask(taskId: string, task: TaskLike | null | undefined): boolean {
+export function isAttendedTask(taskId: string, task: TaskLike | null | undefined, onRunner = false): boolean {
+  if (onRunner) return false
   if (taskId.startsWith('heartbeat-')) return false
   if (taskId === 'mastermind-session') return true
   if (!task) return false
@@ -101,7 +104,8 @@ export class PromptSuggestionService {
 
   constructor(
     private readonly emit: (channel: string, event: PromptSuggestionEvent) => void,
-    private readonly scrub: (text: string, sessionId: string) => string = (text) => scrubSuggestionText(text)
+    private readonly scrub: (text: string, sessionId: string) => string = (text) => scrubSuggestionText(text),
+    private readonly runsOnRunner: (taskId: string, sessionId: string) => boolean = () => false
   ) {}
 
   /** Feeds agent status changes so each suggestion can be tied to its run. */
@@ -170,6 +174,8 @@ export class PromptSuggestionService {
     const runId = this.currentRunId(input.sessionId)
     if (!runId) return false
     const run = this.runs.get(input.sessionId)!
+    // A held suggestion whose task has since moved to a runner is dropped here.
+    if (this.runsOnRunner(run.taskId, input.sessionId)) return false
     let text = (input.text ?? '').trim()
     if (!text) return false
     if (!this.passesFilters(input)) return false
@@ -190,7 +196,9 @@ export class PromptSuggestionService {
   /** Latest live suggestion for a task, for a renderer that mounted after the event. */
   getForTask(taskId: string): PromptSuggestionEvent | null {
     for (const suggestion of this.suggestions.values()) {
-      if (suggestion.taskId === taskId && suggestion.runId === this.currentRunId(suggestion.sessionId)) return suggestion
+      if (suggestion.taskId === taskId && suggestion.runId === this.currentRunId(suggestion.sessionId)) {
+        return this.runsOnRunner(taskId, suggestion.sessionId) ? null : suggestion
+      }
     }
     return null
   }

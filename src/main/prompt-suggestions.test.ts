@@ -177,3 +177,11 @@ describe('scrubSuggestionText', () => {
     expect(scrubSuggestionText('a b a', ['a'])).toBe('a b a')
   })
 })
+
+describe('isAttendedTask and enterprise runners', () => {
+  it('is false for any task whose session runs on a runner, the Mastermind chat included', () => {
+    expect(isAttendedTask('t1', {}, true)).toBe(false)
+    expect(isAttendedTask('mastermind-session', null, true)).toBe(false)
+    expect(isAttendedTask('t1', {}, false)).toBe(true)
+  })
+})
