@@ -422,12 +422,6 @@ body, .theme-transition {
   backdrop-filter: none;
 }
 :is([data-canvas-gesturing] [data-canvas-panel], [data-canvas-panel][data-canvas-moving="true"]) .glass-send:not(:disabled) { background: var(--primary); }
-/* Canvas content modes (canvas-content-store): a mounted full view is hidden
-   with content-visibility while `warm`, so it costs no style, layout or paint;
-   the preview after it is dropped once the full view is `live`. Flipping the
-   attribute needs no React render. */
-[data-canvas-content-state="warm"] > [data-canvas-full-view] { content-visibility: hidden; }
-[data-canvas-content-state="live"] > [data-canvas-full-view] ~ [data-canvas-preview] { display: none; }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass-send:disabled { background: var(--glass-solid); }
   .glass-task-detail-bar, .glass-panel, .glass-popover, .glass-control, .glass-action, .glass-filter-block, .glass-attachment-chip, .glass-todo-summary, .glass-surface { background-color: var(--glass-solid); box-shadow: none; }
@@ -557,6 +551,16 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
   background: rgba(var(--canvas-status-rgb), 0.9);
   animation: canvas-status-jump-popup 1.4s ease-in-out infinite;
 }
+
+/* Canvas content modes (canvas-content-store): a mounted full view is hidden
+   with content-visibility while `warm`, so it costs no style, layout or paint;
+   the preview after it is dropped once the full view is `live`. Flipping the
+   attribute needs no React render.
+   Deliberately outside every @layer: layered rules lose to Tailwind utilities
+   whatever their specificity, and the preview's `flex` utility would keep it
+   drawn on top of the live view (see canvas-content-modes.test.ts). */
+[data-canvas-content-state="warm"] > [data-canvas-full-view] { content-visibility: hidden; }
+[data-canvas-content-state="live"] > [data-canvas-full-view] ~ [data-canvas-preview] { display: none; }
 
 /* ── Recording ──────────────────────────────────────────────────────────────
    While the microphone is live the three chrome strips shift — the top bar,

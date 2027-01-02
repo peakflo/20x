@@ -1,4 +1,5 @@
 import type { AgentMessage } from '@/stores/agent-store'
+import { isSystemGeneratedMessage } from '@shared/system-authority'
 
 /**
  * Last few transcript lines per task for the canvas previews.
@@ -15,15 +16,21 @@ import type { AgentMessage } from '@/stores/agent-store'
  * fetches again. Components subscribe per task (`subscribeTaskPreview`).
  */
 export interface TaskPreviewLine {
-  role: AgentMessage['role']
+  role: 'user' | 'assistant'
+  /** The message text as written (Markdown, line breaks kept). */
   text: string
 }
 
 const MAX_TASKS = 300
-const MAX_LINES = 4
-const MAX_CHARS = 320
-/** Ask main for a few more rows than lines shown: blanks are dropped here. */
-const FETCH_LIMIT = 6
+/** The last messages of the conversation; older ones would be clipped at the top anyway. */
+export const PREVIEW_MAX_MESSAGES = 6
+/**
+ * Bounds memory for huge messages only: far more than a panel can show, so
+ * the preview clips at the panel edge, never in the middle of what is visible.
+ */
+const MAX_CHARS = 4000
+/** Ask main for a few more rows than messages shown: automated ones are dropped here. */
+const FETCH_LIMIT = PREVIEW_MAX_MESSAGES + 4
 /** Tasks per IPC round trip. */
 const BATCH_SIZE = 40
 /** Collect requests for this long so one round trip serves a whole screen. */
@@ -49,18 +56,35 @@ const inFlight = new Map<string, string>()
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 
 function clip(text: string): string {
-  const collapsed = text.replace(/\s+/g, ' ').trim()
-  return collapsed.length > MAX_CHARS ? `${collapsed.slice(0, MAX_CHARS)}…` : collapsed
+  const trimmed = text.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+  return trimmed.length > MAX_CHARS ? trimmed.slice(0, MAX_CHARS) : trimmed
 }
 
+/**
+ * What the live transcript shows as a chat bubble from the user or the agent:
+ * plain text parts only. Tool calls and their input/output, reasoning, task
+ * progress (which carries the worker's command), todos, questions, errors,
+ * system lines and machine-authored prompts are left out.
+ */
+export function isPreviewMessage(m: Pick<AgentMessage, 'role' | 'content' | 'partType' | 'tool' | 'taskProgress'>): boolean {
+  if (m.role !== 'user' && m.role !== 'assistant') return false
+  if (m.partType !== undefined && m.partType !== 'text') return false
+  if (m.tool || m.taskProgress) return false
+  return isPreviewText(m.role, m.content)
+}
+
+function isPreviewText(role: string, content: string | null | undefined): boolean {
+  if (!content || !content.trim()) return false
+  return !(role === 'user' && isSystemGeneratedMessage(content))
+}
+
+/** The last chat messages, oldest first (newest at the bottom, as in the live view). */
 export function previewLinesFrom(messages: readonly AgentMessage[]): TaskPreviewLine[] {
   const lines: TaskPreviewLine[] = []
-  for (let i = messages.length - 1; i >= 0 && lines.length < MAX_LINES; i--) {
+  for (let i = messages.length - 1; i >= 0 && lines.length < PREVIEW_MAX_MESSAGES; i--) {
     const m = messages[i]
-    if (m.role === 'system' || m.tool) continue
-    const text = clip(m.content)
-    if (!text) continue
-    lines.push({ role: m.role, text })
+    if (!isPreviewMessage(m)) continue
+    lines.push({ role: m.role as TaskPreviewLine['role'], text: clip(m.content) })
   }
   return lines.reverse()
 }
@@ -68,12 +92,12 @@ export function previewLinesFrom(messages: readonly AgentMessage[]): TaskPreview
 /** Rows from `getTranscriptPreview` (newest first) → preview lines (oldest first). */
 export function previewLinesFromRows(rows: ReadonlyArray<{ role: string; content: string }>): TaskPreviewLine[] {
   const lines: TaskPreviewLine[] = []
+  // Main returns only user/assistant text parts (see Database.getTranscriptPreviews).
   for (const row of rows) {
-    if (lines.length >= MAX_LINES) break
+    if (lines.length >= PREVIEW_MAX_MESSAGES) break
     if (row.role !== 'user' && row.role !== 'assistant') continue
-    const text = clip(row.content ?? '')
-    if (!text) continue
-    lines.push({ role: row.role, text })
+    if (!isPreviewText(row.role, row.content)) continue
+    lines.push({ role: row.role, text: clip(row.content) })
   }
   return lines.reverse()
 }

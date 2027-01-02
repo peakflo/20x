@@ -348,6 +348,24 @@ describe('InfiniteCanvas', () => {
       expect(contents.map((el) => el.dataset.canvasContentState)).toEqual(['live', 'live'])
     })
 
+    it('shows on-screen task views live at rest once zoomed in past 45%, and hides nothing it should show', async () => {
+      useCanvasStore.setState({ viewport: { x: 0, y: 0, zoom: 0.3 } })
+      const { container } = render(<InfiniteCanvas />)
+      const contents = [...container.querySelectorAll<HTMLElement>('[data-canvas-content-mounted]')]
+      // Zoomed out: no live view (previews only, maybe pre-warmed and hidden).
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+      expect(contents.map((el) => el.dataset.canvasContentState)).not.toContain('live')
+
+      await act(async () => useCanvasStore.getState().setViewport({ zoom: 0.5 }))
+      await waitFor(() => {
+        expect(contents.map((el) => el.dataset.canvasContentState)).toEqual(['live', 'live'])
+      })
+      // The live view sits before the preview, so the CSS rule can drop it.
+      for (const el of contents) {
+        expect(el.querySelector(':scope > [data-canvas-full-view] ~ [data-canvas-preview]')).toBeTruthy()
+      }
+    })
+
     it('shows each task its own title and description in its preview', () => {
       const { container } = render(<InfiniteCanvas active={false} />)
       const panels = [...container.querySelectorAll<HTMLElement>('[data-canvas-panel]')]

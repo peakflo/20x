@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useSyncExternalStore, type CSSProperties 
 import { useTaskStore } from '@/stores/task-store'
 import { getCanvasTaskStatusStyle } from './canvas-status-style'
 import { getTaskPreview, requestTaskPreview, subscribeTaskPreview } from './task-preview-cache'
+import { PreviewMarkdown } from './preview-markdown'
 
 /**
  * Skip layout/paint of previews that are off screen (the canvas holds many).
@@ -18,7 +19,11 @@ const PREVIEW_STYLE: CSSProperties = {
  * Cheap stand-in for a task panel's full view (a few dozen DOM nodes instead
  * of thousands). Shown at once while the full view is not mounted or hidden:
  * off screen, zoomed out below CONTENT_LOD_ZOOM, or still queued to mount.
- * Large type so it stays readable when zoomed out.
+ *
+ * A smaller, read-only copy of the transcript: the last user and agent
+ * messages (no tool calls, progress or system lines), styled and aligned like
+ * the live view's bubbles, newest at the bottom; older ones are clipped at the
+ * top edge.
  */
 export const TaskPanelPreview = memo(function TaskPanelPreview({ taskId, fallbackTitle }: { taskId: string; fallbackTitle?: string }) {
   const task = useTaskStore((s) => s.tasks.find((t) => t.id === taskId))
@@ -52,15 +57,17 @@ export const TaskPanelPreview = memo(function TaskPanelPreview({ taskId, fallbac
       </div>
       {description && <p className="text-base text-muted-foreground line-clamp-3 whitespace-pre-line">{description}</p>}
       {lines && lines.length > 0 && (
-        <div className="flex flex-col gap-3 min-h-0">
-          {lines.map((line, i) => (
-            <p
-              key={i}
-              data-canvas-preview-line=""
-              className={`text-base leading-6 line-clamp-3 ${line.role === 'user' ? 'self-end max-w-[80%] rounded-xl bg-muted/40 px-3 py-2 text-foreground' : 'text-foreground/80'}`}
-            >
-              {line.text}
-            </p>
+        <div className="flex-1 min-h-0 overflow-hidden flex flex-col justify-end gap-3">
+          {lines.map((line, i) => line.role === 'user' ? (
+            <div key={i} data-canvas-preview-line="" data-role="user" className="shrink-0 flex justify-end">
+              <div className="max-w-[90%] min-w-0 overflow-hidden rounded-md px-3 py-2 bg-secondary text-foreground">
+                <PreviewMarkdown text={line.text} />
+              </div>
+            </div>
+          ) : (
+            <div key={i} data-canvas-preview-line="" data-role="assistant" className="shrink-0 w-full min-w-0 text-foreground/80 py-1">
+              <PreviewMarkdown text={line.text} />
+            </div>
           ))}
         </div>
       )}
