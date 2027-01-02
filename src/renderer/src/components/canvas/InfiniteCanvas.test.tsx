@@ -262,6 +262,94 @@ describe('InfiniteCanvas', () => {
     })
   })
 
+  describe('unread overview', () => {
+    const originalResizeObserver = globalThis.ResizeObserver
+    beforeEach(() => {
+      globalThis.ResizeObserver = class {
+        private callback: ResizeObserverCallback
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback
+        }
+        observe() {
+          this.callback([{ contentRect: { width: 800, height: 600 } } as ResizeObserverEntry], this as ResizeObserver)
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+      useCanvasStore.setState({ unreadOverviewOpen: false })
+      taskStoreState.tasks = [
+        makeTask({ id: 'task-unread', title: 'Unread Task', status: TaskStatus.ReadyForReview, review_entered_at: '2026-12-01T00:00:00Z', review_seen_at: null }),
+        makeTask({ id: 'task-busy', title: 'Busy Task', status: TaskStatus.AgentWorking }),
+      ]
+    })
+    afterEach(() => {
+      globalThis.ResizeObserver = originalResizeObserver
+    })
+
+    it('picking a task closes the overview, selects its panel and flies the canvas to it', async () => {
+      const id = useCanvasStore.getState().addPanel({
+        type: 'task', title: 'Unread Task', refId: 'task-unread', x: 4000, y: 2500, width: 1020, height: 780,
+      })
+      render(<InfiniteCanvas />)
+      act(() => useCanvasStore.getState().setUnreadOverviewOpen(true))
+      expect(screen.getAllByRole('option').map((o) => o.getAttribute('aria-label'))).toEqual(['Unread Task'])
+
+      fireEvent.keyDown(document.activeElement ?? window, { key: 'Enter' })
+      expect(useCanvasStore.getState().unreadOverviewOpen).toBe(false)
+      expect(useCanvasStore.getState().selectedPanelId).toBe(id)
+
+      const panel = useCanvasStore.getState().panels.find((p) => p.id === id)!
+      await waitFor(() => {
+        const vp = useCanvasStore.getState().viewport
+        // Panel centre lands in the middle of the 800x600 canvas.
+        expect((panel.x + panel.width / 2) * vp.zoom + vp.x).toBeCloseTo(400)
+        expect((panel.y + panel.height / 2) * vp.zoom + vp.y).toBeCloseTo(300)
+      })
+    })
+
+    it('jumps without animation when reduced motion is preferred', () => {
+      const original = window.matchMedia
+      window.matchMedia = ((query: string) => ({ matches: query.includes('reduce'), media: query })) as unknown as typeof window.matchMedia
+      try {
+        useCanvasStore.getState().addPanel({
+          type: 'task', title: 'Unread Task', refId: 'task-unread', x: 4000, y: 2500, width: 1020, height: 780,
+        })
+        render(<InfiniteCanvas />)
+        act(() => useCanvasStore.getState().setUnreadOverviewOpen(true))
+        fireEvent.click(screen.getByRole('option'))
+        // Synchronous: no frames needed.
+        expect(useCanvasStore.getState().viewport.x).toBeLessThan(-1000)
+        expect(screen.queryByRole('dialog')).toBeNull()
+      } finally {
+        window.matchMedia = original
+      }
+    })
+
+    it('marks the task picked with G U seen after the dwell, and nothing while the overview is open', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      taskStoreState.markReviewSeen.mockClear()
+      try {
+        useCanvasStore.getState().addPanel({
+          type: 'task', title: 'Unread Task', refId: 'task-unread', x: 4000, y: 2500, width: 1020, height: 780,
+        })
+        render(<InfiniteCanvas />)
+        act(() => useCanvasStore.getState().setUnreadOverviewOpen(true))
+        act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS * 3) })
+        expect(taskStoreState.markReviewSeen).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByRole('option'))
+        act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS - 100) })
+        expect(taskStoreState.markReviewSeen).not.toHaveBeenCalled()
+        act(() => { vi.advanceTimersByTime(200) })
+        expect(taskStoreState.markReviewSeen).toHaveBeenCalledWith('task-unread')
+      } finally {
+        vi.useRealTimers()
+        vi.restoreAllMocks()
+      }
+    })
+  })
+
   it('should render panels when they exist', () => {
     useCanvasStore.getState().addPanel({
       type: 'task',

@@ -5,6 +5,7 @@ import {
   DEFAULT_PANEL_HEIGHT,
   panViewport,
   zoomViewportAtPoint,
+  focusViewportFor,
 } from '@/stores/canvas-store'
 import type { CanvasPanelData, Viewport } from '@/stores/canvas-store'
 import { getLiveViewport, setLiveViewport } from '@/stores/canvas-live-viewport'
@@ -22,6 +23,8 @@ import { CanvasConnections } from './CanvasConnections'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { flattenPanelScrollers, restorePanelScrollers, type FlattenedScroller } from './flatten-panel-scrollers'
 import { CanvasMinimap } from './CanvasMinimap'
+import { UnreadOverview } from './UnreadOverview'
+import { OVERVIEW_ANIMATION_MS, easeOverview, interpolateViewport, prefersReducedMotion } from './unread-overview-layout'
 import { ArrowDown, ArrowDownLeft, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUp, ArrowUpLeft, ArrowUpRight, Move, ZoomIn, ZoomOut, RotateCcw, Maximize2, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { TaskStatus } from '@/types'
@@ -659,8 +662,66 @@ export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
     useCanvasStore.getState().setViewport(liveViewportRef.current)
   }, [flushViewportUpdate])
 
+  // ── Animated viewport flight (unread overview → picked task) ──
+  // Runs through the same imperative path as a gesture: the transform is
+  // written per frame, content follows the live viewport, and the store is
+  // committed once at the end. Any wheel or drag takes over at once.
+  const flightRafRef = useRef<number | null>(null)
+  const containerSizeRef = useRef(containerSize)
+  containerSizeRef.current = containerSize
+  const cancelViewportFlight = useCallback(() => {
+    if (flightRafRef.current == null) return
+    cancelAnimationFrame(flightRafRef.current)
+    flightRafRef.current = null
+  }, [])
+
+  const flyViewportTo = useCallback((target: Viewport) => {
+    cancelViewportFlight()
+    commitViewport()
+    const { width, height } = containerSizeRef.current
+    if (prefersReducedMotion() || width < 10 || height < 10) {
+      useCanvasStore.getState().setViewport(target)
+      return
+    }
+    const from = liveViewportRef.current
+    beginGesture()
+    let start: number | null = null
+    const step = (now: number) => {
+      if (start == null) start = now
+      const t = Math.min(1, (now - start) / OVERVIEW_ANIMATION_MS)
+      const next = t >= 1 ? target : interpolateViewport(from, target, easeOverview(t), width, height)
+      liveViewportRef.current = next
+      viewportDirtyRef.current = true
+      applyViewportToDom(next)
+      if (t < 1) {
+        flightRafRef.current = requestAnimationFrame(step)
+      } else {
+        flightRafRef.current = null
+        commitViewport()
+      }
+    }
+    flightRafRef.current = requestAnimationFrame(step)
+  }, [applyViewportToDom, beginGesture, cancelViewportFlight, commitViewport])
+
+  useEffect(() => cancelViewportFlight, [cancelViewportFlight])
+
+  /** The unread overview picked a task: select its panel and fly to it. */
+  const focusTaskFromOverview = useCallback((taskId: string): Viewport | null => {
+    const state = useCanvasStore.getState()
+    const panel = state.panels.find((p) => p.type === 'task' && p.refId === taskId)
+    // The overview only lists tasks with a panel; it may have closed since.
+    if (!panel) return null
+    state.setSelectedPanelId(panel.id)
+    state.bringToFront(panel.id)
+    const { width, height } = containerSizeRef.current
+    const target = focusViewportFor(panel, width, height)
+    if (target) flyViewportTo(target)
+    return target
+  }, [flyViewportTo])
+
   useEffect(() => {
     if (!pendingViewCommand) return
+    cancelViewportFlight()
     commitViewport()
 
     // The outcome settles the requester's promise, so an agent tool call is
@@ -693,7 +754,7 @@ export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
       return false
     })()
     useCanvasStore.getState().clearViewCommand(applied)
-  }, [pendingViewCommand, fitToContent, resetViewport, zoomTo, focusPanel, commitViewport])
+  }, [pendingViewCommand, fitToContent, resetViewport, zoomTo, focusPanel, commitViewport, cancelViewportFlight])
 
   const scheduleViewportUpdate = useCallback(() => {
     if (viewportRafRef.current != null) return
@@ -766,6 +827,7 @@ export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
     (e: WheelEvent) => {
       const container = containerRef.current
       if (!container) return
+      cancelViewportFlight()
 
       // Check if the wheel event is inside a scrollable panel element.
       // If so, let the panel scroll naturally instead of panning the canvas.
@@ -815,7 +877,7 @@ export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
       if (wheelIdleTimerRef.current != null) clearTimeout(wheelIdleTimerRef.current)
       wheelIdleTimerRef.current = setTimeout(commitViewport, WHEEL_IDLE_MS)
     },
-    [queuePan, queueZoom, beginGesture, commitViewport]
+    [queuePan, queueZoom, beginGesture, commitViewport, cancelViewportFlight]
   )
 
   useEffect(() => {
@@ -830,6 +892,7 @@ export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
     (e: React.MouseEvent) => {
       // Flush a still-pending wheel gesture so anything reading the store
       // viewport below (and on the next interaction) sees the current value.
+      cancelViewportFlight()
       commitViewport()
 
       // Close context menu on any click
@@ -882,7 +945,7 @@ export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
         panStartRef.current = { x: e.clientX, y: e.clientY }
       }
     },
-    [spaceHeld, contextMenu, commitViewport, beginGesture]
+    [spaceHeld, contextMenu, commitViewport, beginGesture, cancelViewportFlight]
   )
 
   const handleMouseMove = useCallback(
@@ -1269,6 +1332,13 @@ export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
         containerWidth={containerSize.width}
         containerHeight={containerSize.height}
         commitPendingViewport={commitViewport}
+      />
+
+      {/* ── Unread overview (G U) ── */}
+      <UnreadOverview
+        containerWidth={containerSize.width}
+        containerHeight={containerSize.height}
+        onFocusTask={focusTaskFromOverview}
       />
 
       {/* ── Drawing: toolbar (bottom-center) + selection properties (top-center) ──

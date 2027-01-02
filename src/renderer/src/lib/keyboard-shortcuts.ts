@@ -14,7 +14,7 @@ export enum TaskShortcutAction {
 export type ChordCommand =
   | { type: 'view'; view: 'dashboard' | 'tasks' | 'skills' }
   | { type: 'task'; action: TaskShortcutAction }
-  | { type: 'canvas' | 'parent' | 'subtasks' | 'taskAudio' | 'mastermindAudio' }
+  | { type: 'canvas' | 'parent' | 'subtasks' | 'taskAudio' | 'mastermindAudio' | 'unreadOverview' }
 
 const CHORD_COMMANDS: Record<string, ChordCommand> = {
   gd: { type: 'view', view: 'dashboard' },
@@ -22,6 +22,7 @@ const CHORD_COMMANDS: Record<string, ChordCommand> = {
   gs: { type: 'view', view: 'skills' },
   gc: { type: 'canvas' },
   gp: { type: 'parent' },
+  gu: { type: 'unreadOverview' },
   od: { type: 'task', action: TaskShortcutAction.OPEN_DETAILS },
   oc: { type: 'task', action: TaskShortcutAction.OPEN_CHANGES },
   oo: { type: 'task', action: TaskShortcutAction.OPEN_OUTPUT },
@@ -129,6 +130,7 @@ export const KEYBOARD_SHORTCUT_GROUPS = [
       { keys: ['G', 'D'], label: 'Go to Dashboard' },
       { keys: ['G', 'C'], label: 'Open selected task on Canvas or go to Canvas' },
       { keys: ['G', 'P'], label: 'Go to parent task' },
+      { keys: ['G', 'U'], label: 'Show unread tasks on Canvas (again to close)' },
       { keys: ['G', 'T'], label: 'Go to Tasks' },
       { keys: ['G', 'S'], label: 'Go to Skills' },
       { keys: ['/'], label: 'Focus search' },

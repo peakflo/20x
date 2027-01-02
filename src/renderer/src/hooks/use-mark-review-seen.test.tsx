@@ -54,4 +54,23 @@ describe('useMarkReviewSeen visibility', () => {
     act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS * 5) })
     expect(markReviewSeen).not.toHaveBeenCalled()
   })
+
+  it('does not mark a canvas task while the unread overview covers the canvas, and does once it closes', () => {
+    const root = document.createElement('div')
+    root.setAttribute('data-canvas-root', 'true')
+    const overlay = document.createElement('div')
+    overlay.setAttribute('data-canvas-unread-overview', 'open')
+    root.appendChild(overlay)
+    document.body.appendChild(root)
+    try {
+      render(<Probe rect={{ left: 100, top: 100, right: 600, bottom: 500, width: 500, height: 400 }} />, { container: root.appendChild(document.createElement('div')) })
+      act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS * 3) })
+      expect(markReviewSeen).not.toHaveBeenCalled()
+      overlay.remove()
+      act(() => { vi.advanceTimersByTime(REVIEW_SEEN_DWELL_MS + 10) })
+      expect(markReviewSeen).toHaveBeenCalledWith('t1')
+    } finally {
+      root.remove()
+    }
+  })
 })

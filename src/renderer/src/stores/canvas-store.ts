@@ -166,6 +166,29 @@ export function clampZoom(zoom: number): number {
  * Mac trackpads send small deltas (~2-4px) per event; mice send larger (~100px).
  * The intensity is clamped so a single event never exceeds a ~15% step.
  */
+/** Padding around a panel that `focusPanel` keeps in view (canvas px). */
+export const FOCUS_PANEL_PAD = 80
+
+/**
+ * Viewport that centres `panel` in a `containerWidth` x `containerHeight`
+ * canvas, zoomed to fit it with FOCUS_PANEL_PAD around it, never above 100%.
+ * Null when the container is not laid out or the result is not finite.
+ */
+export function focusViewportFor(
+  panel: Pick<CanvasPanelData, 'x' | 'y' | 'width' | 'height'>,
+  containerWidth: number,
+  containerHeight: number
+): Viewport | null {
+  if (!containerWidth || !containerHeight || containerWidth < 10 || containerHeight < 10) return null
+  const contentW = panel.width + FOCUS_PANEL_PAD * 2
+  const contentH = panel.height + FOCUS_PANEL_PAD * 2
+  const zoom = Math.max(MIN_ZOOM, Math.min(1, containerWidth / contentW, containerHeight / contentH))
+  const x = containerWidth / 2 - (panel.x + panel.width / 2) * zoom
+  const y = containerHeight / 2 - (panel.y + panel.height / 2) * zoom
+  if (!isFinite(x) || !isFinite(y) || !isFinite(zoom)) return null
+  return { x, y, zoom }
+}
+
 export function zoomViewportAtPoint(
   viewport: Viewport,
   delta: number,
@@ -272,6 +295,14 @@ interface CanvasState {
   /** Takes the pending command off the queue; `applied` settles its promise. */
   clearViewCommand: (applied?: boolean) => void
 
+  /**
+   * Whether the unread overview (G U) is open over the canvas (transient).
+   * It shows every task waiting for review in a grid; picking one focuses it.
+   */
+  unreadOverviewOpen: boolean
+  setUnreadOverviewOpen: (open: boolean) => void
+  toggleUnreadOverview: () => void
+
   // Persistence
   isLoaded: boolean
   loadCanvas: () => Promise<void>
@@ -350,6 +381,7 @@ export const useCanvasStore = create<CanvasState>()(subscribeWithSelector((set, 
   proximityEdge: null,
   liveDrag: null,
   pendingViewCommand: null,
+  unreadOverviewOpen: false,
   isLoaded: false,
 
   loadCanvas: async () => {
@@ -463,23 +495,12 @@ export const useCanvasStore = create<CanvasState>()(subscribeWithSelector((set, 
     const { panels, nextZIndex } = get()
     const panel = panels.find((p) => p.id === id)
     if (!panel) return
-    if (!containerWidth || !containerHeight || containerWidth < 10 || containerHeight < 10) return
-
-    const PAD = 80
-    const contentW = panel.width + PAD * 2
-    const contentH = panel.height + PAD * 2
-    const zoom = Math.max(MIN_ZOOM, Math.min(1, containerWidth / contentW, containerHeight / contentH))
-
-    const centerX = panel.x + panel.width / 2
-    const centerY = panel.y + panel.height / 2
-    const x = containerWidth / 2 - centerX * zoom
-    const y = containerHeight / 2 - centerY * zoom
-
-    if (!isFinite(x) || !isFinite(y) || !isFinite(zoom)) return
+    const viewport = focusViewportFor(panel, containerWidth, containerHeight)
+    if (!viewport) return
 
     // Bring panel to front too
     set((s) => ({
-      viewport: { x, y, zoom },
+      viewport,
       panels: s.panels.map((p) => (p.id === id ? { ...p, zIndex: nextZIndex } : p)),
       nextZIndex: nextZIndex + 1,
     }))
@@ -579,6 +600,12 @@ export const useCanvasStore = create<CanvasState>()(subscribeWithSelector((set, 
     if (!get().pendingViewCommand) return
     set({ pendingViewCommand: null })
   },
+
+  setUnreadOverviewOpen: (open) => {
+    if (get().unreadOverviewOpen === open) return
+    set({ unreadOverviewOpen: open })
+  },
+  toggleUnreadOverview: () => set((s) => ({ unreadOverviewOpen: !s.unreadOverviewOpen })),
 
   // Panel selection
   setSelectedPanelId: (id) => {

@@ -186,6 +186,20 @@ describe('keyboard shortcuts', () => {
     ]))
   })
 
+  it('routes G U to the unread overview and lists it in the help', () => {
+    expect(getChordCommand('g', 'u')).toEqual({ type: 'unreadOverview' })
+    expect(getChordCommand('G', 'U')).toEqual({ type: 'unreadOverview' })
+    const shortcuts = KEYBOARD_SHORTCUT_GROUPS.flatMap((group) => [...group.shortcuts])
+    expect(shortcuts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ keys: ['G', 'U'], label: 'Show unread tasks on Canvas (again to close)' })
+    ]))
+  })
+
+  it('never lists the same keys for two shortcuts', () => {
+    const keys = KEYBOARD_SHORTCUT_GROUPS.flatMap((group) => group.shortcuts.map((s) => s.keys.join('+')))
+    expect(new Set(keys).size).toBe(keys.length)
+  })
+
   it('routes the related navigation chords', () => {
     expect(getChordCommand('G', 'P')).toEqual({ type: 'parent' })
     expect(getChordCommand('g', 'c')).toEqual({ type: 'canvas' })

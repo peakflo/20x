@@ -9,6 +9,8 @@ function isElementShown(el: HTMLElement | null | undefined): boolean {
   // The canvas stays mounted under `visibility: hidden` while another view is
   // open; a task panel there must not count as looked at.
   if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true })) return false
+  // The unread overview covers the canvas: panels under it are not looked at.
+  if (el.closest('[data-canvas-root]') && document.querySelector('[data-canvas-unread-overview]')) return false
   return isMostlyOnScreen(el)
 }
 

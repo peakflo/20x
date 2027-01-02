@@ -14,6 +14,7 @@ import {
   connectedTaskIdsForArtifactPanel,
   openArtifactPanel,
   artifactConnectionMessage,
+  focusViewportFor,
 } from './canvas-store'
 import type { CanvasPanelData } from './canvas-store'
 
@@ -689,5 +690,35 @@ describe('canvas-store artifact panels', () => {
     const { panels, edges } = useCanvasStore.getState()
     expect(panels).toHaveLength(0)
     expect(edges).toHaveLength(0)
+  })
+})
+
+describe('focusViewportFor', () => {
+  it('centres the panel and fits it with padding, never zooming past 100%', () => {
+    const vp = focusViewportFor({ x: 2000, y: 1000, width: 1020, height: 780 }, 1440, 900)!
+    expect(vp.zoom).toBeCloseTo(900 / (780 + 160))
+    expect(720 - (2000 + 510) * vp.zoom).toBeCloseTo(vp.x)
+    expect(450 - (1000 + 390) * vp.zoom).toBeCloseTo(vp.y)
+    expect(focusViewportFor({ x: 0, y: 0, width: 100, height: 100 }, 1440, 900)!.zoom).toBe(1)
+  })
+
+  it('returns null for a container that is not laid out', () => {
+    expect(focusViewportFor({ x: 0, y: 0, width: 100, height: 100 }, 0, 900)).toBeNull()
+  })
+})
+
+describe('unread overview state', () => {
+  beforeEach(() => useCanvasStore.setState({ unreadOverviewOpen: false }))
+
+  it('opens, closes and toggles', () => {
+    const { toggleUnreadOverview, setUnreadOverviewOpen } = useCanvasStore.getState()
+    toggleUnreadOverview()
+    expect(useCanvasStore.getState().unreadOverviewOpen).toBe(true)
+    toggleUnreadOverview()
+    expect(useCanvasStore.getState().unreadOverviewOpen).toBe(false)
+    setUnreadOverviewOpen(true)
+    expect(useCanvasStore.getState().unreadOverviewOpen).toBe(true)
+    setUnreadOverviewOpen(false)
+    expect(useCanvasStore.getState().unreadOverviewOpen).toBe(false)
   })
 })
