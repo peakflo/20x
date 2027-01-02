@@ -107,6 +107,12 @@ interface TaskWorkspaceProps {
   onOpenFullView?: () => void
   /** Override the layout — which panels to show. Default: 'both' */
   panelLayout?: TaskWorkspaceLayout
+  /**
+   * Mark a task in review seen after it has been open for a moment (default).
+   * The canvas turns this off: there a task is marked seen only when its panel
+   * is selected (see InfiniteCanvas), never because it is merely visible.
+   */
+  markSeenWhenOpen?: boolean
 }
 
 function TaskWorkspaceComponent({
@@ -124,7 +130,8 @@ function TaskWorkspaceComponent({
   onOpenArtifactInWindow,
   onBack,
   onOpenFullView,
-  panelLayout = 'both'
+  panelLayout = 'both',
+  markSeenWhenOpen = true
 }: TaskWorkspaceProps) {
   const { session, start, resume, abort, stop, sendMessage, approve } = useAgentSession(task?.id)
   // Per-field selectors: a selector-less useStore() subscribes to the whole
@@ -168,7 +175,7 @@ function TaskWorkspaceComponent({
   const submittedQuestionIdsRef = useRef(new Set<string>())
   const workspaceBodyRef = useRef<HTMLDivElement>(null)
   // Opening a task in review for a moment marks it seen (desktop + mobile share it).
-  useMarkReviewSeen(task, workspaceBodyRef)
+  useMarkReviewSeen(markSeenWhenOpen ? task : undefined, workspaceBodyRef)
   const resizingRef = useRef(false)
   const [transcriptWidth, setTranscriptWidth] = useState(() => {
     const stored = readStoredTranscriptWidth()
