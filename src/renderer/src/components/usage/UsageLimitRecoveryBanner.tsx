@@ -29,7 +29,7 @@ export function UsageLimitRecoveryBanner({ taskId, floatingHeader = false }: { t
     let cancelled = false
     setRecovery(null)
     usageApi.getLimitRecovery(taskId)
-      .then((value) => { if (!cancelled) setRecovery(value) })
+      .then((value) => { if (!cancelled) setRecovery(value ?? null) })
       .catch(() => undefined)
     let off: () => void = () => undefined
     try {
@@ -45,12 +45,16 @@ export function UsageLimitRecoveryBanner({ taskId, floatingHeader = false }: { t
     }
   }, [taskId])
 
+  // The countdown only needs a clock while it is shown (every mounted task
+  // workspace has this banner; most never show it).
+  const shown = !!recovery && (recovery.status === 'waiting' || recovery.status === 'failed')
   useEffect(() => {
+    if (!shown) return
     const timer = setInterval(() => setTick((n) => n + 1), CLOCK_TICK_MS)
     return () => clearInterval(timer)
-  }, [])
+  }, [shown])
 
-  if (!recovery || (recovery.status !== 'waiting' && recovery.status !== 'failed')) return null
+  if (!recovery || !shown) return null
 
   const toggle = async (autoResume: boolean): Promise<void> => {
     setPending(true)

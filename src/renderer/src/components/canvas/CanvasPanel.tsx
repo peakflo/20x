@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, useEffect, memo, useMemo, lazy, Suspense, type CSSProperties } from 'react'
+import { useCallback, useRef, useState, useEffect, useLayoutEffect, memo, useMemo, lazy, Suspense, startTransition, type CSSProperties } from 'react'
 import {
   useCanvasStore,
   calculateSnap,
@@ -21,6 +21,9 @@ import { AppPanelContent } from './AppPanelContent'
 import { WebPagePanelContent } from './WebPagePanelContent'
 import { BrowserPanelContent } from './BrowserPanelContent'
 import { ArtifactPanelContent } from './ArtifactPanelContent'
+import { TaskPanelPreview } from './TaskPanelPreview'
+import type { ContentMode } from './canvas-content-plan'
+import { canvasContentStore, writeContentState } from './canvas-content-store'
 import {
   getCanvasTaskStatusStyle,
   shouldPulseCanvasTaskStatusTransition,
@@ -41,11 +44,28 @@ import {
  */
 const FROZEN_CONTENT_STYLE: CSSProperties = { visibility: 'hidden', contain: 'layout paint' }
 
+/**
+ * A task/transcript view kept mounted but not shown ("warm"). Unlike
+ * `visibility: hidden`, `content-visibility: hidden` skips style and layout of
+ * the whole subtree, so hiding/showing a large transcript costs almost
+ * nothing, and DOM, React state and scroll position are kept.
+ */
+
 interface CanvasPanelProps {
   panel: CanvasPanelData
   commitPendingViewport?: () => void
   /** When true, the panel is off-viewport — heavy content (iframes, terminals) is hidden */
   frozen?: boolean
+  /**
+   * Task/transcript panels on the canvas: whether the full view is mounted
+   * and shown (see canvas-content-plan). Without it they follow `frozen`.
+   */
+  contentMode?: ContentMode
+  /**
+   * Content modes come from `canvasContentStore` (set by CanvasPanelsLayer):
+   * shown/hidden is a DOM attribute and only mounting re-renders the panel.
+   */
+  contentManaged?: boolean
 }
 
 /**
@@ -55,7 +75,7 @@ interface CanvasPanelProps {
  * Memoized so that only the panel whose data changed re-renders — prevents
  * iframes/terminals from being remounted when a *different* panel moves.
  */
-export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewport, frozen = false }: CanvasPanelProps) {
+export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewport, frozen = false, contentMode, contentManaged = false }: CanvasPanelProps) {
   const bringToFront = useCanvasStore((s) => s.bringToFront)
   const updatePanel = useCanvasStore((s) => s.updatePanel)
   const removePanel = useCanvasStore((s) => s.removePanel)
@@ -420,6 +440,33 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
   }, [panel.type, panel.refId]))
   const taskReviewSeen = panel.type === 'task' && taskStatus === TaskStatus.ReadyForReview && !taskReviewUnseen
 
+  // ── Content mode from the canvas content store (CanvasPanelsLayer) ──
+  // Only mount/unmount re-renders this panel (as a transition while the
+  // viewport moves, so React renders the new view in slices); shown/hidden
+  // is written straight to the content container's attribute.
+  const managed = contentManaged && (panel.type === 'task' || panel.type === 'transcript')
+  const [storeMounted, setStoreMounted] = useState(() => canvasContentStore.isMounted(panel.id))
+  useLayoutEffect(() => {
+    if (!managed) return
+    setStoreMounted(canvasContentStore.isMounted(panel.id))
+    return canvasContentStore.subscribeMount(panel.id, (mounted, urgent) => {
+      if (urgent) setStoreMounted(mounted)
+      else startTransition(() => setStoreMounted(mounted))
+    })
+  }, [managed, panel.id])
+  useLayoutEffect(() => {
+    if (managed && storeMounted) canvasContentStore.markCommitted(panel.id)
+  }, [managed, storeMounted, panel.id])
+  const contentElRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    if (!managed) return
+    return canvasContentStore.subscribeMode(panel.id, (m) => writeContentState(contentElRef.current, m))
+  }, [managed, panel.id])
+  const setContentEl = useCallback((el: HTMLDivElement | null) => {
+    contentElRef.current = el
+    if (el && managed) writeContentState(el, canvasContentStore.getMode(panel.id) ?? 'cold')
+  }, [managed, panel.id])
+
   useEffect(() => {
     if (panel.type !== 'task') {
       previousTaskStatusRef.current = undefined
@@ -515,7 +562,36 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
   // mirroring a routed chat UI where only the active conversation is mounted.
   // Browser and terminal panels stay mounted because unmounting would destroy
   // their live webContents/PTY sessions.
-  const suspendHeavyContent = frozen && (panel.type === 'task' || panel.type === 'transcript')
+  const isHeavy = panel.type === 'task' || panel.type === 'transcript'
+  const mode: ContentMode | undefined = !isHeavy
+    ? undefined
+    : managed
+      ? (storeMounted ? canvasContentStore.getMode(panel.id) ?? 'warm' : 'cold')
+      : (contentMode ?? (frozen ? 'cold' : 'live'))
+  const suspendHeavyContent = mode === 'cold'
+  // Hidden content keeps its DOM (and scroll position) but costs no paint.
+  const hideContent = !mode && frozen
+  const memoContent = (
+    <MemoizedPanelContent
+      type={panel.type}
+      id={panel.id}
+      refId={panel.refId}
+      artifactTaskId={panel.artifactTaskId}
+      url={panel.url}
+      title={panel.title}
+      taskLayout={taskLayout}
+      browserSessionId={panel.browserSessionId}
+      streamPort={panel.streamPort}
+      paused={panel.type === 'browser' ? frozen : undefined}
+    />
+  )
+  // Shown or hidden by the content container's state attribute (globals.css):
+  // `warm` hides it with content-visibility, `live` hides the preview after it.
+  const panelContent = mode ? (
+    <div className="h-full" data-canvas-full-view="">
+      {memoContent}
+    </div>
+  ) : memoContent
 
   return (
     <div
@@ -643,24 +719,14 @@ export const CanvasPanel = memo(function CanvasPanel({ panel, commitPendingViewp
       {/* Content area */}
       {!isCollapsed && (
         <div
+          ref={setContentEl}
           data-canvas-content-mounted={suspendHeavyContent ? 'false' : 'true'}
-          className={`flex-1 overflow-hidden min-h-0 ${panel.type === 'task' || panel.type === 'transcript' || panel.type === 'webpage' || panel.type === 'terminal' || panel.type === 'browser' || panel.type === 'artifact' || (panel.type === 'app' && panel.refId) ? '' : 'p-3 overflow-auto'}`}
-          style={frozen ? FROZEN_CONTENT_STYLE : undefined}
+          data-canvas-content-state={managed ? undefined : mode}
+          className={`relative flex-1 overflow-hidden min-h-0 ${panel.type === 'task' || panel.type === 'transcript' || panel.type === 'webpage' || panel.type === 'terminal' || panel.type === 'browser' || panel.type === 'artifact' || (panel.type === 'app' && panel.refId) ? '' : 'p-3 overflow-auto'}`}
+          style={hideContent ? FROZEN_CONTENT_STYLE : undefined}
         >
-          {!suspendHeavyContent && (
-            <MemoizedPanelContent
-              type={panel.type}
-              id={panel.id}
-              refId={panel.refId}
-              artifactTaskId={panel.artifactTaskId}
-              url={panel.url}
-              title={panel.title}
-              taskLayout={taskLayout}
-              browserSessionId={panel.browserSessionId}
-              streamPort={panel.streamPort}
-              paused={panel.type === 'browser' ? frozen : undefined}
-            />
-          )}
+          {!suspendHeavyContent && panelContent}
+          {panel.type === 'task' && panel.refId && <TaskPanelPreview taskId={panel.refId} fallbackTitle={panel.title} />}
         </div>
       )}
 

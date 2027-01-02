@@ -16,7 +16,7 @@ import { unionBox } from './drawing/figure-geometry'
 import { DrawingLayer, pasteImageAt } from './drawing/DrawingLayer'
 import { DrawingToolbar } from './drawing/DrawingToolbar'
 import { DrawingProperties } from './drawing/DrawingProperties'
-import { CanvasPanel } from './CanvasPanel'
+import { CanvasPanelsLayer } from './CanvasPanelsLayer'
 import { CanvasConnections } from './CanvasConnections'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { flattenPanelScrollers, restorePanelScrollers, type FlattenedScroller } from './flatten-panel-scrollers'
@@ -246,6 +246,15 @@ function getOffscreenBeacon(
   }
 }
 
+interface InfiniteCanvasProps {
+  /**
+   * False while another view is shown. The canvas stays mounted (under
+   * `visibility: hidden`) so browser and terminal panels survive navigation,
+   * but plans and mounts no panel content until it is shown again.
+   */
+  active?: boolean
+}
+
 /**
  * InfiniteCanvas — the main canvas screen.
  *
@@ -260,7 +269,7 @@ function getOffscreenBeacon(
  * - Panel connections (visual edges)
  * - Snap guides during drag
  */
-export function InfiniteCanvas() {
+export function InfiniteCanvas({ active = true }: InfiniteCanvasProps = {}) {
   const containerRef = useRef<HTMLDivElement>(null)
   const previousTaskStatusRef = useRef(new Map<string, TaskStatus>())
   const viewport = useCanvasStore((s) => s.viewport)
@@ -1095,15 +1104,17 @@ export function InfiniteCanvas() {
           {/* Drawing layer — figures above edges, below panels */}
           <DrawingLayer />
 
-          {/* Render panels — off-viewport panels are frozen (content hidden) */}
-          {panels.map((panel) => (
-            <CanvasPanel
-              key={panel.id}
-              panel={panel}
-              commitPendingViewport={commitViewport}
-              frozen={!visiblePanelIds.has(panel.id) && !(panel.type === 'task' && panel.id === selectedPanelId)}
-            />
-          ))}
+          {/* Render panels — content follows the live viewport (see CanvasPanelsLayer) */}
+          <CanvasPanelsLayer
+            panels={panels}
+            viewport={viewport}
+            visiblePanelIds={visiblePanelIds}
+            selectedPanelId={selectedPanelId}
+            containerWidth={containerSize.width}
+            containerHeight={containerSize.height}
+            commitViewport={commitViewport}
+            active={active}
+          />
         </div>
 
         {/* Click target for background */}

@@ -211,7 +211,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getRawTranscript: (taskId: string): Promise<Array<{ role: string; parts: Array<{ type: string; content?: string; tool?: { name: string; status?: string; input?: string; output?: string; error?: string } }> }>> =>
       ipcRenderer.invoke('agentSession:getRawTranscript', taskId),
     getTranscriptSync: (taskId: string, sinceRev?: number): Promise<unknown> =>
-      ipcRenderer.invoke('agentSession:getTranscriptSync', taskId, sinceRev)
+      ipcRenderer.invoke('agentSession:getTranscriptSync', taskId, sinceRev),
+    getTranscriptPreview: (taskIds: string[], limit?: number): Promise<Record<string, Array<{ role: string; content: string }>>> =>
+      ipcRenderer.invoke('agentSession:getTranscriptPreview', taskIds, limit)
   },
   agentConfig: {
     getProviders: (serverUrl?: string, backendType?: string): Promise<{ providers: { id: string; name: string; models: unknown }[]; default: Record<string, string> } | null> =>

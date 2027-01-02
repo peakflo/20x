@@ -7,6 +7,7 @@ import { useUIStore } from '@/stores/ui-store'
 import { useTaskCompletion } from '@/hooks/use-task-completion'
 import type { FileAttachment } from '@/types'
 import type { Artifact } from '@shared/artifacts'
+import { rememberTaskPreview } from './task-preview-cache'
 
 interface TaskPanelContentProps {
   panelId: string
@@ -27,6 +28,18 @@ export function TaskPanelContent({ panelId, taskId, panelLayout = 'both' }: Task
   useEffect(() => {
     if (taskMissing) void ensureTask(taskId)
   }, [taskMissing, taskId, ensureTask])
+  // Keep the last transcript lines for the canvas preview, which is shown
+  // once this full view is unmounted (agent-store then drops the messages).
+  useEffect(() => {
+    let last = useAgentStore.getState().sessions.get(taskId)?.messages
+    if (last) rememberTaskPreview(taskId, last)
+    return useAgentStore.subscribe((state) => {
+      const messages = state.sessions.get(taskId)?.messages
+      if (!messages || messages === last) return
+      last = messages
+      rememberTaskPreview(taskId, messages)
+    })
+  }, [taskId])
   const agents = useAgentStore((s) => s.agents)
   const updateTask = useTaskStore((s) => s.updateTask)
   const updatePanel = useCanvasStore((s) => s.updatePanel)

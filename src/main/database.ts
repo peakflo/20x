@@ -2952,6 +2952,26 @@ Remember: Be helpful, concise, and proactive. Learn from history, but adapt to c
     }
   }
 
+  /**
+   * Last `limit` user/assistant text parts per task, newest first, for canvas
+   * previews. One indexed LIMIT query per task (idx_transcript_parts_task_created,
+   * read backwards), so it stays cheap however long the transcript is.
+   */
+  getTranscriptPreviews(taskIds: readonly string[], limit: number): Record<string, Array<{ role: string; content: string }>> {
+    const out: Record<string, Array<{ role: string; content: string }>> = {}
+    if (!this.ensureDbOpen() || taskIds.length === 0) return out
+    const n = Math.max(1, Math.min(20, Math.floor(limit) || 1))
+    const stmt = this.db.prepare(
+      `SELECT role, content FROM transcript_parts
+       WHERE task_id = ? AND role IN ('user', 'assistant') AND (part_type IS NULL OR part_type = 'text') AND content <> ''
+       ORDER BY created_at DESC, seq DESC LIMIT ?`
+    )
+    for (const taskId of taskIds.slice(0, 200)) {
+      out[taskId] = stmt.all(taskId, n) as Array<{ role: string; content: string }>
+    }
+    return out
+  }
+
   /** Current max rev for a task (0 when empty). */
   getTranscriptMaxRev(taskId: string): number {
     if (!this.ensureDbOpen()) return 0

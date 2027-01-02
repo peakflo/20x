@@ -119,7 +119,10 @@ vi.mock('@/stores/task-store', () => {
 })
 
 vi.mock('@/stores/agent-store', () => ({
-  useAgentStore: (selector: (state: { agents: never[] }) => unknown) => selector({ agents: [] }),
+  useAgentStore: Object.assign(
+    (selector: (state: { agents: never[] }) => unknown) => selector({ agents: [] }),
+    { getState: () => ({ agents: [], sessions: new Map() }), subscribe: () => () => {} }
+  ),
 }))
 
 vi.mock('@/stores/ui-store', () => ({

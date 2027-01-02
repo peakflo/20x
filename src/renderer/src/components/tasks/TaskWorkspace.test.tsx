@@ -18,6 +18,11 @@ vi.mock('@/components/agents/AgentTranscriptPanel', () => ({
   )
 }))
 
+const dialogRenders = vi.hoisted(() => ({ gh: 0, agentForm: 0, skills: 0 }))
+vi.mock('@/components/github/GhCliSetupDialog', () => ({ GhCliSetupDialog: () => { dialogRenders.gh++; return null } }))
+vi.mock('@/components/settings/forms/AgentFormDialog', () => ({ AgentFormDialog: () => { dialogRenders.agentForm++; return null } }))
+vi.mock('@/components/skills/SkillSelectorDialog', () => ({ SkillSelectorDialog: () => { dialogRenders.skills++; return null } }))
+
 vi.mock('@/components/github/RepoSelectorDialog', () => ({
   RepoSelectorDialog: ({ open, onConfirm }: { open: boolean; onConfirm: (repos: Array<{ fullName: string; defaultBranch: string }>, org: string, provider: 'github' | 'gitlab') => void }) => (
     open
@@ -961,5 +966,20 @@ describe('TaskWorkspace – stale triage session cleanup', () => {
     await waitFor(() => {
       expect(window.electronAPI.agentSession.start).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('TaskWorkspace dialogs', () => {
+  // A canvas mounts many workspaces; closed dialogs (and their store
+  // subscriptions) must not render until first opened. Opening after the lazy
+  // mount is covered by "opens the snooze dialog for the selected task".
+  it('does not render closed dialogs', () => {
+    dialogRenders.gh = dialogRenders.agentForm = dialogRenders.skills = 0
+    try {
+      renderWorkspace(makeRendererTask())
+      expect(dialogRenders).toEqual({ gh: 0, agentForm: 0, skills: 0 })
+    } finally {
+      cleanup()
+    }
   })
 })

@@ -12,7 +12,11 @@ interface GhCliSetupDialogProps {
 }
 
 export function GhCliSetupDialog({ open, onOpenChange, onComplete }: GhCliSetupDialogProps) {
-  const { ghCliStatus, checkGhCli, startGhAuth } = useSettingsStore()
+  // Select only what this dialog reads: a bare useSettingsStore() re-renders on
+  // every settings change, in every mounted task workspace.
+  const ghCliStatus = useSettingsStore((s) => s.ghCliStatus)
+  const checkGhCli = useSettingsStore((s) => s.checkGhCli)
+  const startGhAuth = useSettingsStore((s) => s.startGhAuth)
   const [isChecking, setIsChecking] = useState(false)
   const [isAuthenticating, setIsAuthenticating] = useState(false)
   const [deviceCode, setDeviceCode] = useState<string | null>(null)
